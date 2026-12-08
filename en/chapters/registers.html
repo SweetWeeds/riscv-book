@@ -258,7 +258,7 @@
   <!-- ============================================================ -->
   <section id="no-flags">
     <h2>There Is No Flags Register</h2>
-    <p>x86 and Arm have a <span class="term">condition code</span> register that records properties of a comparison or arithmetic result: whether it was zero, negative, produced a carry, or overflowed. Branch instructions read those flags. RISC-V has <b>no</b> such register. Instead, a branch instruction compares two registers directly.</p>
+    <p>x86 and Arm have a <span class="term">condition code</span><span class="english">(flags)</span> register that records properties of a comparison or arithmetic result: whether it was zero, negative, produced a carry, or overflowed. Branch instructions read those flags. RISC-V has <b>no</b> such register. Instead, a branch instruction compares two registers directly.</p>
 
     <figure class="diagram">
       <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How x86, Arm, and RISC-V compare and branch">
@@ -546,7 +546,7 @@
     </figure>
 
     <h3>Little-Endian</h3>
-    <p>When a multi-byte value is placed in memory, putting the least-significant byte at the lowest address is called <span class="term">little-endian</span>; the opposite is <span class="term">big-endian</span><span class="english">(BE)</span>. RISC-V started out little-endian. The spec's commentary gives two reasons: little-endian dominates commercially (all of x86, plus iOS, Android, and Windows on Arm), and it is more natural for hardware designers.</p>
+    <p>When a multi-byte value is placed in memory, putting the least-significant byte at the lowest address is called <span class="term">little-endian</span><span class="english">(LE)</span>; the opposite is <span class="term">big-endian</span><span class="english">(BE)</span>. RISC-V started out little-endian. The spec's commentary gives two reasons: little-endian dominates commercially (all of x86, plus iOS, Android, and Windows on Arm), and it is more natural for hardware designers.</p>
     <figure class="diagram">
       <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="0x12345678 stored in little-endian and big-endian order">
         <text x="30" y="34" class="t t-bold">Storing 0x12345678 at address 0x100 with sw</text>
