@@ -1,0 +1,2256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16 Small but Important Extensions · RISC-V Book</title>
+<meta name="description" content="Zicsr·Zicntr·Zihpm·Zifencei·Zihintpause·Zihintntl·Zimop·Zicond·CMO·CFI(Zicfilp·Zicfiss)·Zilsd. Why the small extensions whose names start with Z exist and how they are encoded, explored with figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  .program-listing { font-family: var(--mono); font-size: 13px; line-height: 1.5; padding: 10px 0; background: var(--canvas-bg); overflow-x: auto; }
+  .program-listing .row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; padding: 2px 12px; white-space: pre; }
+  .program-listing .row .address { color: var(--text-faint); }
+  .program-listing .row.current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .program-listing .row.faulted { background: var(--bad-soft); box-shadow: inset 3px 0 0 var(--bad); }
+  .program-listing .row.skipped { opacity: 0.45; }
+  .program-listing .keyword { color: var(--accent); font-weight: 700; }
+  .program-listing .register { color: var(--teal); }
+  .program-listing .number { color: var(--accent-2); }
+  .program-listing .comment { color: var(--text-faint); font-style: italic; }
+  .program-listing .label { color: var(--violet); font-weight: 700; }
+  .listing-title { font-family: var(--font); font-size: 12px; font-weight: 700; color: var(--text-faint); letter-spacing: 0.06em; padding: 0 12px 6px; }
+  .split-view { display: grid; grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--border); }
+  @media (min-width: 760px) { .split-view { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); } }
+  .split-view > .program-listing { border-bottom: 1px solid var(--border); }
+  @media (min-width: 760px) { .split-view > .program-listing { border-bottom: 0; border-right: 1px solid var(--border); } }
+  .split-view .canvas-holder { background: var(--canvas-bg); min-width: 0; }
+  .split-view .canvas-holder canvas { display: block; width: 100%; }
+  .twin-listing { display: grid; grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--border); }
+  @media (min-width: 700px) { .twin-listing { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .twin-listing > div:first-child { border-right: 1px solid var(--border); } }
+  .twin-listing > div:first-child { border-bottom: 1px solid var(--border); }
+  @media (min-width: 700px) { .twin-listing > div:first-child { border-bottom: 0; } }
+  .twin-listing .cell-grid { padding: 0 12px 12px; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+  .control input.narrow-input { width: 110px; }
+  .extension-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 18px; }
+</style>
+</head>
+<body data-chapter="small-extensions">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 16</div>
+    <h1>Small but Important Extensions</h1>
+    <p class="lead">Beyond the big single-letter extensions such as M, A, F, and V, RISC-V has dozens of small extensions whose names start with <b>Z</b>. Some add only two instructions; some add no new instructions at all and simply <b>attach a meaning to an unused slot in an existing encoding</b>. Yet without these small extensions the operating system could not touch CSRs, a JIT compiler could not run freshly generated code, and an attacker could rewrite return addresses at will. <strong>This chapter walks through why each Z extension was needed, and shows how a small encoding decision solves a big problem.</strong></p>
+    <ul class="objectives">
+      <li>Know how the six Zicsr CSR instructions atomically read, modify, and write a single CSR, and know their pseudoinstructions.</li>
+      <li>Understand the CSR addresses of the Zicntr and Zihpm counters, and the three-read loop that safely reads a 64-bit counter on RV32.</li>
+      <li>Examine the encodings of instructions and hints that borrow existing encodings, such as fence.i, pause, and ntl.*.</li>
+      <li>Understand how Zimop's “may-be operations” let new extensions still run on older hardware.</li>
+      <li>Build a branchless conditional select with Zicond and compare it with the cost of a branch misprediction.</li>
+      <li>Distinguish the effects of the CMO operations clean, flush, inval, zero, and prefetch on caches and memory.</li>
+      <li>Know which attacks Zicfilp landing pads and Zicfiss shadow stacks each stop, and which exception is raised on a violation.</li>
+      <li>Know the rules by which Zilsd moves 64 bits at once through a register pair on RV32.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html" target="_blank" rel="noopener">Zicsr</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/counters.html" target="_blank" rel="noopener">Zicntr · Zihpm</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zifencei.html" target="_blank" rel="noopener">Zifencei</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zimop.html" target="_blank" rel="noopener">Zimop</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicond.html" target="_blank" rel="noopener">Zicond</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/cmo.html" target="_blank" rel="noopener">CMO</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/unpriv-cfi.html" target="_blank" rel="noopener">CFI</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zilsd.html" target="_blank" rel="noopener">Zilsd</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="overview">
+    <h2>A Map of the Z Extensions: Why Split Them So Finely</h2>
+    <p>Under RISC-V's extension naming rules (<a href="modular.html">Chapter 2</a>), the letter after <code>Z</code> names the single-letter extension it is most closely tied to. <code>Zi*</code> belongs to the base integer ISA (I) side, and <code>Zb*</code> to the bit-manipulation (B) side. Most extensions in this chapter start with <code>Zi</code>; in other words, they are <b>small features attached to the integer base</b>.</p>
+    <p>Why split things up this finely? There are two reasons. First, <b>so that implementations can skip what they do not need</b>. A microcontroller without an operating system has no use for a shadow stack, and cache-management instructions mean nothing on a chip without caches. Second, <b>to carve out pieces that used to live in the base</b>. The counter CSRs and <code>fence.i</code> were once part of RV32I, but forcing them on every implementation was too much of a burden, so they were split out into Zicntr and Zifencei.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 380" role="img" aria-label="The nine groups of Z extensions covered in this chapter and the encoding space each one borrows">
+        <g>
+          <rect x="10" y="12" width="270" height="88" rx="12" class="f-accent-soft"/>
+          <text x="145" y="40" text-anchor="middle" class="t t-bold">Zicsr</text>
+          <text x="145" y="62" text-anchor="middle" class="t-dim">6 CSR read-modify-write instrs</text>
+          <text x="145" y="84" text-anchor="middle" class="t-faint">SYSTEM opcode · csr[11:0]</text>
+        </g>
+        <g>
+          <rect x="295" y="12" width="270" height="88" rx="12" class="f-accent-soft"/>
+          <text x="430" y="40" text-anchor="middle" class="t t-bold">Zicntr · Zihpm</text>
+          <text x="430" y="62" text-anchor="middle" class="t-dim">cycle · time · instret · perf ctrs</text>
+          <text x="430" y="84" text-anchor="middle" class="t-faint">CSR 0xC00–0xC1F (+0xC80–)</text>
+        </g>
+        <g>
+          <rect x="580" y="12" width="270" height="88" rx="12" class="f-accent-soft"/>
+          <text x="715" y="40" text-anchor="middle" class="t t-bold">Zifencei</text>
+          <text x="715" y="62" text-anchor="middle" class="t-dim">Make new code visible to fetch</text>
+          <text x="715" y="84" text-anchor="middle" class="t-faint">MISC-MEM · fence.i</text>
+        </g>
+        <g>
+          <rect x="10" y="112" width="270" height="88" rx="12" class="f-teal-soft"/>
+          <text x="145" y="140" text-anchor="middle" class="t t-bold">Zihintpause · Zihintntl</text>
+          <text x="145" y="162" text-anchor="middle" class="t-dim">Spin-wait hint · cache hint</text>
+          <text x="145" y="184" text-anchor="middle" class="t-faint">FENCE · ADD x0 hint space</text>
+        </g>
+        <g>
+          <rect x="295" y="112" width="270" height="88" rx="12" class="f-teal-soft"/>
+          <text x="430" y="140" text-anchor="middle" class="t t-bold">Zimop · Zcmop</text>
+          <text x="430" y="162" text-anchor="middle" class="t-dim">Reserved slots, meaning added later</text>
+          <text x="430" y="184" text-anchor="middle" class="t-faint">SYSTEM · C.LUI reserved space</text>
+        </g>
+        <g>
+          <rect x="580" y="112" width="270" height="88" rx="12" class="f-teal-soft"/>
+          <text x="715" y="140" text-anchor="middle" class="t t-bold">Zicond</text>
+          <text x="715" y="162" text-anchor="middle" class="t-dim">Branchless conditional select</text>
+          <text x="715" y="184" text-anchor="middle" class="t-faint">OP · czero.eqz / czero.nez</text>
+        </g>
+        <g>
+          <rect x="10" y="212" width="270" height="88" rx="12" class="f-violet-soft"/>
+          <text x="145" y="240" text-anchor="middle" class="t t-bold">Zicbom · Zicboz · Zicbop</text>
+          <text x="145" y="262" text-anchor="middle" class="t-dim">Block mgmt · zeroing · prefetch</text>
+          <text x="145" y="284" text-anchor="middle" class="t-faint">MISC-MEM · ORI(rd=x0)</text>
+        </g>
+        <g>
+          <rect x="295" y="212" width="270" height="88" rx="12" class="f-bad-soft"/>
+          <text x="430" y="240" text-anchor="middle" class="t t-bold">Zicfilp · Zicfiss</text>
+          <text x="430" y="262" text-anchor="middle" class="t-dim">Landing pads · shadow stack</text>
+          <text x="430" y="284" text-anchor="middle" class="t-faint">AUIPC(rd=x0) · MOP redefined</text>
+        </g>
+        <g>
+          <rect x="580" y="212" width="270" height="88" rx="12" class="f-gold-soft"/>
+          <text x="715" y="240" text-anchor="middle" class="t t-bold">Zilsd · Zclsd</text>
+          <text x="715" y="262" text-anchor="middle" class="t-dim">RV32 register-pair load/store</text>
+          <text x="715" y="284" text-anchor="middle" class="t-faint">Reuses RV64 ld/sd encodings</text>
+        </g>
+        <rect x="10" y="318" width="840" height="50" rx="12" class="f-surface"/>
+        <text x="430" y="340" text-anchor="middle" class="t t-bold">Base integer ISA (RV32I · RV64I)</text>
+        <text x="430" y="358" text-anchor="middle" class="t-dim">Most of these create no new opcode; they borrow unused or reserved slots in existing encodings</text>
+      </svg></div>
+      <figcaption><b>Figure 16-1.</b> A map of the Z extensions covered in this chapter. The bottom line of each box is the encoding space that extension borrows. The blue group holds the “basic tools,” the teal group holds “hints and reserved slots,” and violet, red, and gold are extensions for caches, security, and RV32 performance, respectively.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Spec version</th><th>New instructions · CSRs</th><th>One-line summary</th></tr></thead>
+      <tbody>
+        <tr><td><b>Zicsr</b></td><td>2.0</td><td>csrrw·csrrs·csrrc·csrrwi·csrrsi·csrrci</td><td>Atomically read and modify one CSR</td></tr>
+        <tr><td><b>Zicntr</b> / <b>Zihpm</b></td><td>2.0</td><td>cycle·time·instret / hpmcounter3–31</td><td>Read-only 64-bit counters</td></tr>
+        <tr><td><b>Zifencei</b></td><td>2.0</td><td>fence.i</td><td>Make this hart's stores visible to instruction fetch</td></tr>
+        <tr><td><b>Zihintntl</b></td><td>1.0</td><td>ntl.p1·ntl.pall·ntl.s1·ntl.all</td><td>Hint that the next memory access will not be reused</td></tr>
+        <tr><td><b>Zihintpause</b></td><td>2.0</td><td>pause</td><td>Hint to back off briefly during a spin-wait</td></tr>
+        <tr><td><b>Zimop</b> / <b>Zcmop</b></td><td>1.0</td><td>mop.r.n·mop.rr.n / c.mop.n</td><td>Slots for later extensions to define; default is rd ← 0</td></tr>
+        <tr><td><b>Zicond</b></td><td>1.0.0</td><td>czero.eqz·czero.nez</td><td>Write 0 if the condition is zero (or nonzero)</td></tr>
+        <tr><td><b>CMO</b> (Zicbom·Zicboz·Zicbop)</td><td>1.0.0</td><td>cbo.clean·flush·inval·zero, prefetch.i·r·w</td><td>Cache-block-granular management</td></tr>
+        <tr><td><b>Zicfilp</b> / <b>Zicfiss</b></td><td>CFI chapter (ratified)</td><td>lpad / sspush·sspopchk·ssrdp·ssamoswap, ssp CSR</td><td>Protects indirect jumps and return addresses</td></tr>
+        <tr><td><b>Zilsd</b> / <b>Zclsd</b></td><td>1.0</td><td>ld·sd for RV32 / c.ld·c.sd·c.ldsp·c.sdsp</td><td>64-bit access via an even/odd register pair</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zicsr">
+    <h2>Zicsr: Atomically Reading and Modifying CSRs</h2>
+    <p>Each hart has a separate address space of 4096 entries for <span class="term">control and status registers</span><span class="english">(CSRs)</span>. Unlike the ordinary registers x0–x31, CSRs either control hardware behavior (for example, enabling interrupts) or report status (for example, floating-point flags and counters). The privileged architecture (<a href="privilege.html">Chapter 17</a>) defines most of the CSRs, but the <b>instructions</b> that access them are defined by the Zicsr extension in the unprivileged spec.</p>
+    <p>Zicsr has only six instructions, and they all do the same thing: <b>read the CSR's old value into rd and, at the same time, write a new value to the CSR.</b> There are three ways to form the new value (write it as is, set bits, clear bits), and two variants of each depending on whether the operand is a register or a 5-bit immediate.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 350" role="img" aria-label="Encoding of the CSR instructions and the atomic read-modify-write flow">
+        <defs>
+          <marker id="zicsr-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="zicsr-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <path id="zicsr-path-read" d="M240 168 H636"/>
+          <path id="zicsr-path-old" d="M240 200 C290 200 290 222 328 222"/>
+          <path id="zicsr-path-source" d="M240 278 C290 278 290 255 328 255"/>
+          <path id="zicsr-path-write" d="M440 288 V328 H22 V184 H36"/>
+        </defs>
+        <!-- bit numbers -->
+        <g class="t-faint">
+          <text x="34" y="24">31</text><text x="326" y="24" text-anchor="end">20</text>
+          <text x="334" y="24">19</text><text x="451" y="24" text-anchor="end">15</text>
+          <text x="459" y="24">14</text><text x="526" y="24" text-anchor="end">12</text>
+          <text x="534" y="24">11</text><text x="651" y="24" text-anchor="end">7</text>
+          <text x="659" y="24">6</text><text x="826" y="24" text-anchor="end">0</text>
+        </g>
+        <rect x="30" y="30" width="300" height="48" class="f-gold-soft"/>
+        <rect x="330" y="30" width="125" height="48" class="f-teal-soft"/>
+        <rect x="455" y="30" width="75" height="48" class="f-violet-soft"/>
+        <rect x="530" y="30" width="125" height="48" class="f-teal-soft"/>
+        <rect x="655" y="30" width="175" height="48" class="f-accent-soft"/>
+        <text x="180" y="59" text-anchor="middle" class="t t-bold">csr[11:0] (CSR address)</text>
+        <text x="392" y="59" text-anchor="middle" class="t">rs1 / uimm</text>
+        <text x="492" y="59" text-anchor="middle" class="t">funct3</text>
+        <text x="592" y="59" text-anchor="middle" class="t">rd</text>
+        <text x="742" y="59" text-anchor="middle" class="t-mono">1110011 SYSTEM</text>
+        <text x="430" y="100" text-anchor="middle" class="t-dim">funct3: 001 csrrw · 010 csrrs · 011 csrrc · 101 csrrwi · 110 csrrsi · 111 csrrci</text>
+        <!-- atomic read-modify-write -->
+        <rect x="290" y="118" width="300" height="26" rx="13" class="f-gold-soft"/>
+        <text x="440" y="136" text-anchor="middle" class="t-gold" style="font-size:13px">One instruction, nothing in between</text>
+        <rect x="40" y="150" width="200" height="64" rx="10" class="f-elev"/>
+        <text x="140" y="176" text-anchor="middle" class="t t-bold">CSR</text>
+        <text x="140" y="198" text-anchor="middle" class="t-dim">Read the old value</text>
+        <rect x="40" y="250" width="200" height="56" rx="10" class="f-elev"/>
+        <text x="140" y="274" text-anchor="middle" class="t t-bold">rs1 or uimm[4:0]</text>
+        <text x="140" y="294" text-anchor="middle" class="t-faint">uimm is zero-extended</text>
+        <rect x="330" y="190" width="220" height="98" rx="10" class="f-accent-soft"/>
+        <text x="440" y="212" text-anchor="middle" class="t t-bold">Form the new value</text>
+        <text x="440" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">csrrw: new = rs1</text>
+        <text x="440" y="254" text-anchor="middle" class="t-mono" style="font-size:12px">csrrs: old | rs1</text>
+        <text x="440" y="274" text-anchor="middle" class="t-mono" style="font-size:12px">csrrc: old &amp; ~rs1</text>
+        <rect x="640" y="150" width="190" height="64" rx="10" class="f-teal-soft"/>
+        <text x="735" y="176" text-anchor="middle" class="t t-bold">rd ← old value</text>
+        <text x="735" y="198" text-anchor="middle" class="t-dim">zero-extended to XLEN</text>
+        <use href="#zicsr-path-read" class="s-accent flow-dash" marker-end="url(#zicsr-arrow)"/>
+        <use href="#zicsr-path-old" class="s-accent flow-dash" marker-end="url(#zicsr-arrow)"/>
+        <use href="#zicsr-path-source" class="s-accent flow-dash" marker-end="url(#zicsr-arrow)"/>
+        <use href="#zicsr-path-write" class="s-gold flow-dash" marker-end="url(#zicsr-arrow-gold)"/>
+        <text x="236" y="342" class="t-gold" style="font-size:13px">Write the new value back to the same CSR</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.6s" begin="-0.4s" repeatCount="indefinite"><mpath href="#zicsr-path-write"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.8s" begin="-0.9s" repeatCount="indefinite"><mpath href="#zicsr-path-read"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 16-2.</b> Encoding (top) and operation (bottom) of the CSR instructions. The CSR address sits directly in the upper 12 bits (31–20) of the instruction, so it can name 4096 CSRs. The immediate forms use the 5-bit rs1 field as a zero-extended value instead of a register number. Reading the old value and writing the new value happen atomically within one instruction.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Operation</th><th>Common pseudoinstructions</th></tr></thead>
+      <tbody>
+        <tr><td>csrrw rd, csr, rs1</td><td>rd ← CSR, CSR ← rs1 (swap)</td><td><code>csrw csr, rs1</code> = <code>csrrw x0, csr, rs1</code></td></tr>
+        <tr><td>csrrs rd, csr, rs1</td><td>rd ← CSR, CSR ← CSR | rs1</td><td><code>csrr rd, csr</code> = <code>csrrs rd, csr, x0</code> · <code>csrs csr, rs1</code></td></tr>
+        <tr><td>csrrc rd, csr, rs1</td><td>rd ← CSR, CSR ← CSR &amp; ~rs1</td><td><code>csrc csr, rs1</code></td></tr>
+        <tr><td>csrrwi rd, csr, uimm</td><td>rd ← CSR, CSR ← uimm</td><td><code>csrwi csr, uimm</code></td></tr>
+        <tr><td>csrrsi rd, csr, uimm</td><td>rd ← CSR, CSR ← CSR | uimm</td><td><code>csrsi csr, uimm</code></td></tr>
+        <tr><td>csrrci rd, csr, uimm</td><td>rd ← CSR, CSR ← CSR &amp; ~uimm</td><td><code>csrci csr, uimm</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>When the CSR Is Not Read or Not Written</h3>
+    <p>Some CSRs have side effects simply from being read or written. That is why the spec pins down exactly <b>when a CSR is actually read and written</b>. The key is x0 and zero. If <code>csrrw</code> has rd = x0, it does <b>not read</b> the CSR at all; if <code>csrrs/csrrc</code> has rs1 = x0 (or uimm = 0 for the immediate forms), it does <b>not write</b> the CSR at all. That is why <code>csrr</code> can be used on a read-only CSR without raising an illegal-instruction exception.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>Condition</th><th>Reads CSR</th><th>Writes CSR</th></tr></thead>
+      <tbody>
+        <tr><td>csrrw / csrrwi</td><td>rd = x0</td><td>No</td><td>Yes</td></tr>
+        <tr><td>csrrw / csrrwi</td><td>rd ≠ x0</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td>csrrs / csrrc</td><td>rs1 = x0</td><td>Yes</td><td>No</td></tr>
+        <tr><td>csrrsi / csrrci</td><td>uimm = 0</td><td>Yes</td><td>No</td></tr>
+        <tr><td>csrrs / csrrc / csrrsi / csrrci</td><td>Otherwise</td><td>Yes</td><td>Yes</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>“A register holding 0” is not the same as “x0”</strong><p>If <code>csrrs</code> names an rs1 other than x0 whose value just happens to be 0, no bits change, but as far as the spec is concerned <b>a write still took place</b>. On a read-only CSR that can raise an illegal-instruction exception. To avoid the write, the encoding itself must say x0 (or uimm = 0).</p></div>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“All CSR instructions atomically read-modify-write a single CSR, whose CSR specifier is encoded in the 12-bit csr field of the instruction held in bits 31-20.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html" target="_blank" rel="noopener">Zicsr, CSR Instructions</a> — “Atomically” means no other instruction can slip in between the read and the write. Clearing the interrupt-enable bit while saving the old value takes just one instruction.</p></div>
+    <p>For example, an operating system that briefly disables interrupts and then restores them writes the following. The single <code>csrrci</code> both “saves the old mstatus” and “clears the MIE bit (bit 3).”</p>
+    <div class="codebox" data-title="Briefly disabling interrupts, then restoring them (M-mode)" data-highlight>    csrrci t0, mstatus, 8     # t0 ← old mstatus, clear MIE (bit 3)
+    # ... work that must not be interrupted ...
+    csrw   mstatus, t0        # restore the old value as is</div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="counters">
+    <h2>Zicntr · Zihpm: Counters and Timers</h2>
+    <p>To measure performance you need to know “how many cycles did this take?” and “how many instructions did it execute?” RISC-V provides up to 32 <b>read-only 64-bit counters</b> that can be read even from user mode. They live at addresses 0xC00–0xC1F, and on RV32 the upper 32 bits are read separately at 0xC80–0xC9F. The first three of these are <b>Zicntr</b>, and the remaining 29 are <b>Zihpm</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 330" role="img" aria-label="Address layout of the counter CSRs">
+        <text x="20" y="54" class="t-mono">0xC00</text>
+        <text x="20" y="160" class="t-mono">0xC80</text>
+        <g>
+          <rect x="110" y="34" width="22" height="30" rx="4" class="f-accent"/>
+          <rect x="133" y="34" width="22" height="30" rx="4" class="f-accent"/>
+          <rect x="156" y="34" width="22" height="30" rx="4" class="f-accent"/>
+        </g>
+        <g><rect x="179" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="202" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="225" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="248" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="271" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="294" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="317" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="340" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="363" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="386" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="409" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="432" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="455" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="478" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="501" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="524" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="547" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="570" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="593" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="616" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="639" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="662" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="685" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="708" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="731" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="754" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="777" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="800" y="34" width="22" height="30" rx="4" class="f-accent-soft"/><rect x="823" y="34" width="22" height="30" rx="4" class="f-accent-soft"/></g>
+        <g><rect x="179" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="202" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="225" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="248" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="271" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="294" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="317" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="340" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="363" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="386" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="409" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="432" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="455" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="478" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="501" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="524" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="547" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="570" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="593" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="616" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="639" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="662" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="685" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="708" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="731" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="754" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="777" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="800" y="140" width="22" height="30" rx="4" class="f-surface"/><rect x="823" y="140" width="22" height="30" rx="4" class="f-surface"/></g>
+        <text x="144" y="26" text-anchor="middle" class="t-accent" style="font-size:12px">C00 C01 C02</text>
+        <path d="M110 74 v8 h68 v-8" class="s-accent"/>
+        <text x="144" y="100" text-anchor="middle" class="t t-bold">Zicntr</text>
+        <text x="144" y="118" text-anchor="middle" class="t-dim">cycle · time · instret</text>
+        <path d="M179 74 v8 h667 v-8" class="s-line"/>
+        <text x="512" y="100" text-anchor="middle" class="t t-bold">Zihpm</text>
+        <text x="512" y="118" text-anchor="middle" class="t-dim">hpmcounter3 – hpmcounter31 (0xC03–0xC1F)</text>
+        <g>
+          <rect x="110" y="140" width="22" height="30" rx="4" class="f-violet-soft"/>
+          <rect x="133" y="140" width="22" height="30" rx="4" class="f-violet-soft"/>
+          <rect x="156" y="140" width="22" height="30" rx="4" class="f-violet-soft"/>
+        </g>
+        <text x="478" y="192" text-anchor="middle" class="t-dim">RV32-only upper halves: cycleh · timeh · instreth · hpmcounter3h – hpmcounter31h</text>
+        <!-- 64-bit counter bar -->
+        <rect x="110" y="222" width="368" height="44" rx="8" class="f-violet-soft"/>
+        <rect x="478" y="222" width="368" height="44" rx="8" class="f-accent-soft"/>
+        <text x="294" y="249" text-anchor="middle" class="t t-bold">Bits 63–32 (cycleh, 0xC80)</text>
+        <text x="662" y="249" text-anchor="middle" class="t t-bold">Bits 31–0 (cycle, 0xC00)</text>
+        <text x="20" y="249" class="t-dim">64-bit</text>
+        <text x="478" y="294" text-anchor="middle" class="t-dim">RV64: one <tspan class="t-mono">rdcycle</tspan> reads all 64 bits · RV32: the two CSRs must be read separately</text>
+        <text x="478" y="316" text-anchor="middle" class="t-faint">Top two bits 11 = read-only; next two bits 00 = user-level CSR (Chapter 17)</text>
+      </svg></div>
+      <figcaption><b>Figure 16-3.</b> Address layout of the counter CSRs. Of the 32 slots at 0xC00–0xC1F, the first three are Zicntr and the remaining 29 are Zihpm. On RV32, the upper 32 bits of each counter are read at 0xC80–0xC9F, 0x80 further along. The bar at the bottom shows how the 64-bit cycle value is split across two CSRs on RV32.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Pseudoinstruction</th><th>CSR (address)</th><th>What it counts</th><th>RV32 upper half</th></tr></thead>
+      <tbody>
+        <tr><td><code>rdcycle rd</code></td><td>cycle (0xC00)</td><td>Clock cycles of the <b>core</b> the hart is running on</td><td><code>rdcycleh</code> · cycleh (0xC80)</td></tr>
+        <tr><td><code>rdtime rd</code></td><td>time (0xC01)</td><td>Real-time clock ticks (wall-clock time)</td><td><code>rdtimeh</code> · timeh (0xC81)</td></tr>
+        <tr><td><code>rdinstret rd</code></td><td>instret (0xC02)</td><td>Instructions this hart has <b>retired</b></td><td><code>rdinstreth</code> · instreth (0xC82)</td></tr>
+        <tr><td><code>csrr rd, hpmcounter3</code> …</td><td>hpmcounter3–31 (0xC03–0xC1F)</td><td>Platform-defined events (cache misses, etc.)</td><td>hpmcounter3h–31h (0xC83–0xC9F)</td></tr>
+      </tbody>
+    </table></div>
+    <p>All three pseudoinstructions expand to <code>csrrs rd, counter, x0</code>. A few rules are worth noting. An instruction that raises a synchronous exception, such as <code>ecall</code> or <code>ebreak</code>, is not counted as retired, so instret does not increase. The real-time clocks of all harts must agree to within one tick. Which events the Zihpm counters count is up to the platform, and privileged software can block user-mode access with <code>mcounteren</code>/<code>scounteren</code> (<a href="privilege.html">Chapter 17</a>). The spec also notes that some execution environments block counter access to defend against timing side-channel attacks.</p>
+
+    <h3>Reading a 64-bit Counter on RV32</h3>
+    <p>On RV32, reading cycle takes two separate reads. The trouble is that the counter keeps ticking in between. At the moment the lower 32 bits roll over from 0xFFFFFFFF to 0, the upper half goes up by 1, and if that happens to fall between the two reads, the upper and lower halves come from different moments and you get a value that is <b>off by about 4.3 billion (2<sup>32</sup>)</b>. The spec gives a short loop that avoids this.</p>
+    <div class="codebox" data-title="Example from the spec: reading the 64-bit cycle value into x3:x2 on RV32" data-highlight>again:
+    rdcycleh x3          # upper half
+    rdcycle  x2          # lower half
+    rdcycleh x4          # upper half once more
+    bne      x3, x4, again   # retry if a carry happened in between</div>
+    <p>If the upper half reads the same before and after, no carry happened in between, so x3:x2 is a correct value from a single moment. If not, read again from the start. Use the animation below to vary the “cycles until carry” and see this for yourself.</p>
+
+    <div class="sim" id="counter-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Reading the 64-bit cycle on RV32</h3></div>
+      <div class="split-view">
+        <div class="program-listing" id="counter-listing"></div>
+        <div class="canvas-holder"><canvas id="counter-canvas"></canvas></div>
+      </div>
+      <div class="step-description" id="counter-description">Press <b>Step</b> to begin. Assume the counter increases by 1 per instruction.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Read method</span><div class="segmented" id="counter-mode"><button data-value="loop" class="on">Spec loop</button><button data-value="highFirst">High→low, once each</button><button data-value="lowFirst">Low→high, once each</button></div></div>
+        <label class="control"><span>Cycles until carry <output id="counter-distance-output"></output></span><input type="range" id="counter-distance" min="1" max="6" value="1"></label>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="counter-step">Step</button><button class="button" id="counter-run">Auto run</button><button class="button" id="counter-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">True value when low half was read</span><span class="value" id="counter-true-value">—</span></div>
+        <div class="stat"><span class="key">Value read (x3:x2)</span><span class="value" id="counter-read-value">—</span></div>
+        <div class="stat"><span class="key">Error</span><span class="value" id="counter-error">—</span></div>
+        <div class="stat"><span class="key">Instructions executed</span><span class="value" id="counter-count">0</span></div>
+      </div>
+      <div class="sim-note">Set the cycles until carry to 1 and run “High→low, once each.” The upper half is read before the carry and the lower half after it, so the result comes out 2<sup>32</sup> too small. Under the same conditions, the “Spec loop” goes around once more and gets the correct value. With 3 or more cycles until carry, the loop also finishes in a single pass.</div>
+    </div>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“We required the counters be 64 bits wide, even when XLEN=32, as otherwise it is very difficult for software to determine if values have overflowed.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/counters.html" target="_blank" rel="noopener">Zicntr and Zihpm</a> — At a clock of several GHz, a 32-bit counter wraps around in a few seconds. Making the counters 64 bits wide means they will never overflow in practice; the only cost left is the short loop above on RV32.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="fence-and-hints">
+    <h2>fence.i and Hints: Zifencei · Zihintpause · Zihintntl</h2>
+    <h3>Zifencei: Running Code You Just Wrote</h3>
+    <p>A JIT compiler generates machine code at run time, writes it to memory with <b>stores</b>, and then jumps to it. But many cores have separate instruction (I-) and data (D-) caches that do not automatically keep each other coherent. The store may land in the D-cache while the fetch unit still pulls the <b>old instruction</b> out of the I-cache. RISC-V does not guarantee that stores are visible to instruction fetch until a <code>fence.i</code> is executed.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How new instructions written by a JIT reach instruction fetch after fence.i">
+        <defs>
+          <marker id="fencei-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <path id="fencei-path" d="M505 212 H712 L785 178 V122 L712 72 H505"/>
+        </defs>
+        <rect x="20" y="40" width="250" height="52" rx="10" class="f-elev"/>
+        <text x="145" y="64" text-anchor="middle" class="t t-bold">① Store new machine code</text>
+        <text x="145" y="82" text-anchor="middle" class="t-faint">into a code buffer via sw / sd</text>
+        <rect x="20" y="118" width="250" height="52" rx="10" class="f-gold-soft"/>
+        <text x="145" y="142" text-anchor="middle" class="t t-bold">② fence.i</text>
+        <text x="145" y="160" text-anchor="middle" class="t-faint">orders store → fetch</text>
+        <rect x="20" y="196" width="250" height="52" rx="10" class="f-elev"/>
+        <text x="145" y="220" text-anchor="middle" class="t t-bold">③ Run new code via jalr</text>
+        <text x="145" y="238" text-anchor="middle" class="t-faint">new instructions are now fetched</text>
+        <path d="M145 94 V114" class="s-line" marker-end="url(#fencei-arrow)"/>
+        <path d="M145 172 V192" class="s-line" marker-end="url(#fencei-arrow)"/>
+        <!-- hart -->
+        <rect x="310" y="14" width="536" height="272" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <text x="326" y="36" class="t-dim">One hart</text>
+        <rect x="340" y="50" width="160" height="44" rx="8" class="f-surface"/>
+        <text x="420" y="77" text-anchor="middle" class="t">Fetch unit</text>
+        <rect x="340" y="190" width="160" height="44" rx="8" class="f-surface"/>
+        <text x="420" y="217" text-anchor="middle" class="t">Load/store unit</text>
+        <rect x="560" y="40" width="150" height="64" rx="8" class="f-bad-soft"/>
+        <text x="635" y="66" text-anchor="middle" class="t t-bold">I-cache</text>
+        <text x="635" y="88" text-anchor="middle" class="t-dim">Holds old instrs</text>
+        <rect x="560" y="180" width="150" height="64" rx="8" class="f-ok-soft"/>
+        <text x="635" y="206" text-anchor="middle" class="t t-bold">D-cache</text>
+        <text x="635" y="228" text-anchor="middle" class="t-dim">Gets new instrs</text>
+        <rect x="740" y="100" width="94" height="100" rx="8" class="f-elev"/>
+        <text x="787" y="144" text-anchor="middle" class="t t-bold">L2</text>
+        <text x="787" y="164" text-anchor="middle" class="t-dim">Memory</text>
+        <path d="M500 72 H556" class="s-line" marker-end="url(#fencei-arrow)"/>
+        <path d="M500 212 H556" class="s-line" marker-end="url(#fencei-arrow)"/>
+        <use href="#fencei-path" class="s-gold flow-dash"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3.2s" begin="-1s" repeatCount="indefinite"><mpath href="#fencei-path"/></animateMotion></circle>
+        <text x="620" y="128" text-anchor="middle" class="t-bad" style="font-size:12px">Before fence.i: may be stale</text>
+        <text x="610" y="270" text-anchor="middle" class="t-faint">Gold dot: store's path D-cache → L2 → I-cache</text>
+      </svg></div>
+      <figcaption><b>Figure 16-4.</b> The problem with self-modifying code and JITs. The newly stored instructions sit in the D-cache, but the fetch unit may see old instructions in the I-cache. <code>fence.i</code> guarantees that earlier stores are visible to later instruction fetches. A simple implementation honors this by flushing the entire I-cache and pipeline.</figcaption>
+    </figure>
+    <p><code>fence.i</code> is encoded with the MISC-MEM opcode (<code>0001111</code>) and funct3 = 001; the remaining fields (imm, rs1, rd) are reserved for finer-grained fences in the future. Standard software sets these fields to zero, and implementations must ignore them.</p>
+    <div class="callout warn"><strong>fence.i only synchronizes “my own hart”</strong><p><code>fence.i</code> synchronizes instruction fetch only for the hart that executes it. For other harts to run the new code too, the writer must execute a data <code>fence</code> and then ask each of the other harts to execute its own <code>fence.i</code>. On top of that, the operating system can migrate a user thread to a different hart at any time. That is why Linux does not rely on user-mode <code>fence.i</code> and instead provides a <b>system call</b> (riscv_flush_icache) that makes the instruction cache coherent. This is one of the reasons <code>fence.i</code> was removed from the base ISA and split out into Zifencei.</p></div>
+
+    <h3>Zihintpause: Taking a Breather During a Spin-Wait</h3>
+    <p>A <b>spin-wait</b> loop that keeps reading the same memory location while waiting for a lock to be released burns energy and execution resources while doing nothing useful. <code>pause</code> is a hint that says “it is fine to slow down instruction retirement for a moment.” An SMT core can hand its resources to another hart in the meantime. The duration of the effect must be bounded, and it may be zero.</p>
+    <p>The interesting part is the encoding. <code>pause</code> is not a new opcode but a <b>useless combination of the FENCE instruction</b>. A FENCE with pred = W (prior writes) and succ = 0 (nothing after) has nothing to order and therefore means nothing. That slot is used for the hint.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Encodings of the PAUSE and NTL hints">
+        <text x="30" y="22" class="t t-bold">pause = 0x0100000F</text>
+        <text x="830" y="22" text-anchor="end" class="t-faint">FENCE format with pred=W, succ=0</text>
+        <g class="t-faint" style="font-size:11px">
+          <text x="34" y="44">31</text><text x="126" y="44" text-anchor="end">28</text>
+          <text x="134" y="44">27</text><text x="226" y="44" text-anchor="end">24</text>
+          <text x="234" y="44">23</text><text x="326" y="44" text-anchor="end">20</text>
+          <text x="334" y="44">19</text><text x="451" y="44" text-anchor="end">15</text>
+          <text x="459" y="44">14</text><text x="526" y="44" text-anchor="end">12</text>
+          <text x="534" y="44">11</text><text x="651" y="44" text-anchor="end">7</text>
+          <text x="659" y="44">6</text><text x="826" y="44" text-anchor="end">0</text>
+        </g>
+        <rect x="30" y="50" width="100" height="52" class="f-surface"/>
+        <rect x="130" y="50" width="100" height="52" class="f-gold-soft"/>
+        <rect x="230" y="50" width="100" height="52" class="f-gold-soft"/>
+        <rect x="330" y="50" width="125" height="52" class="f-surface"/>
+        <rect x="455" y="50" width="75" height="52" class="f-surface"/>
+        <rect x="530" y="50" width="125" height="52" class="f-surface"/>
+        <rect x="655" y="50" width="175" height="52" class="f-accent-soft"/>
+        <text x="80" y="71" text-anchor="middle" class="t-dim">fm</text><text x="80" y="92" text-anchor="middle" class="t-mono">0000</text>
+        <text x="180" y="71" text-anchor="middle" class="t-dim">pred (IORW)</text><text x="180" y="92" text-anchor="middle" class="t-mono">0001 = W</text>
+        <text x="280" y="71" text-anchor="middle" class="t-dim">succ (IORW)</text><text x="280" y="92" text-anchor="middle" class="t-mono">0000</text>
+        <text x="392" y="71" text-anchor="middle" class="t-dim">rs1</text><text x="392" y="92" text-anchor="middle" class="t-mono">00000</text>
+        <text x="492" y="71" text-anchor="middle" class="t-dim">funct3</text><text x="492" y="92" text-anchor="middle" class="t-mono">000</text>
+        <text x="592" y="71" text-anchor="middle" class="t-dim">rd</text><text x="592" y="92" text-anchor="middle" class="t-mono">00000</text>
+        <text x="742" y="71" text-anchor="middle" class="t-dim">opcode MISC-MEM</text><text x="742" y="92" text-anchor="middle" class="t-mono">0001111</text>
+        <!-- NTL -->
+        <text x="30" y="146" class="t t-bold">ntl.* = an ADD whose result is discarded (rd = x0, rs1 = x0)</text>
+        <g>
+          <rect x="30" y="160" width="190" height="78" rx="10" class="f-teal-soft"/>
+          <text x="125" y="184" text-anchor="middle" class="t t-bold">ntl.p1</text>
+          <text x="125" y="205" text-anchor="middle" class="t-mono">add x0, x0, x2</text>
+          <text x="125" y="226" text-anchor="middle" class="t-faint">0x00200033</text>
+        </g>
+        <g>
+          <rect x="232" y="160" width="190" height="78" rx="10" class="f-teal-soft"/>
+          <text x="327" y="184" text-anchor="middle" class="t t-bold">ntl.pall</text>
+          <text x="327" y="205" text-anchor="middle" class="t-mono">add x0, x0, x3</text>
+          <text x="327" y="226" text-anchor="middle" class="t-faint">0x00300033</text>
+        </g>
+        <g>
+          <rect x="434" y="160" width="190" height="78" rx="10" class="f-teal-soft"/>
+          <text x="529" y="184" text-anchor="middle" class="t t-bold">ntl.s1</text>
+          <text x="529" y="205" text-anchor="middle" class="t-mono">add x0, x0, x4</text>
+          <text x="529" y="226" text-anchor="middle" class="t-faint">0x00400033</text>
+        </g>
+        <g>
+          <rect x="636" y="160" width="194" height="78" rx="10" class="f-teal-soft"/>
+          <text x="733" y="184" text-anchor="middle" class="t t-bold">ntl.all</text>
+          <text x="733" y="205" text-anchor="middle" class="t-mono">add x0, x0, x5</text>
+          <text x="733" y="226" text-anchor="middle" class="t-faint">0x00500033</text>
+        </g>
+        <text x="430" y="268" text-anchor="middle" class="t-dim">An ADD to x0 has no effect → unaware cores just execute it; aware cores read it as a hint</text>
+        <text x="430" y="288" text-anchor="middle" class="t-faint">With the C extension, c.add x0, x2 … x5 are c.ntl.*</text>
+      </svg></div>
+      <figcaption><b>Figure 16-5.</b> Encodings of the hints. Top: <code>pause</code> is a FENCE with pred = W (0001) and succ = 0. Bottom: the four NTL hints are ADDs with rd = x0 and rs1 = x0, varying only rs2 from x2 to x5. Both are encodings that originally “do nothing,” so they are safe even on cores that do not know the hint.</figcaption>
+    </figure>
+    <div class="codebox" data-title="A spin-wait loop with pause" data-highlight>spin:
+    lw    t0, 0(a0)       # read the lock variable
+    beqz  t0, try_lock    # if 0 (released), go grab it
+    pause                 # back off briefly (FENCE hint)
+    j     spin</div>
+    <p>The spec recommends placing <b>just one</b> <code>pause</code> per spin loop. With several, some implementations may stall for longer than necessary. If you want to go to sleep in a low-power state until a memory value changes, use <code>lr.w</code> + <code>wrs.nto</code> from the Zawrs extension (<a href="atomic.html">Chapter 10</a>).</p>
+
+    <h3>Zihintntl: “This Data Won't Be Used Again”</h3>
+    <p>Streaming code that sweeps once through a large array fills the cache with useless data and pushes out the data that is actually used often. NTL (Non-Temporal Locality) hints indicate that the memory access of the <b>immediately following instruction</b> has poor temporal locality. An implementation can use the hint to skip allocating in the cache altogether, or to lower the line's replacement priority. The four variants indicate “down to which cache level no locality can be expected.”</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 280" role="img" aria-label="The cache levels that each NTL variant refers to in a hierarchy with private L1 and L2 and a shared L3">
+        <text x="20" y="24" class="t-dim">Example: private L1·L2, shared L3 (one row of spec Table 2)</text>
+        <rect x="20" y="40" width="300" height="44" rx="8" class="f-accent-soft"/>
+        <text x="170" y="67" text-anchor="middle" class="t t-bold">L1 (private to core)</text>
+        <rect x="20" y="96" width="300" height="44" rx="8" class="f-accent-soft"/>
+        <text x="170" y="123" text-anchor="middle" class="t t-bold">L2 (private to core)</text>
+        <rect x="20" y="152" width="300" height="44" rx="8" class="f-violet-soft"/>
+        <text x="170" y="179" text-anchor="middle" class="t t-bold">L3 (shared by cores)</text>
+        <rect x="20" y="208" width="300" height="44" rx="8" class="f-surface"/>
+        <text x="170" y="235" text-anchor="middle" class="t">Memory</text>
+        <!-- brackets -->
+        <path d="M350 42 h10 v40 h-10" class="s-accent"/>
+        <text x="370" y="67" class="t-mono">ntl.p1</text>
+        <text x="440" y="67" class="t-dim">No reuse in innermost private cache (L1)</text>
+        <path d="M350 98 h10 v40 h-10" class="s-accent"/>
+        <path d="M352 42 v96" class="s-line s-dashed"/>
+        <text x="370" y="123" class="t-mono">ntl.pall</text>
+        <text x="450" y="123" class="t-dim">No reuse in any private cache (L1–L2)</text>
+        <path d="M350 154 h10 v40 h-10" class="s-gold"/>
+        <text x="370" y="172" class="t-mono">ntl.s1</text>
+        <text x="440" y="172" class="t-dim">No reuse up to innermost shared cache (L3)</text>
+        <text x="370" y="192" class="t-mono">ntl.all</text>
+        <text x="440" y="192" class="t-dim">No reuse in any cache → L3 in this system</text>
+        <text x="370" y="238" class="t-faint">Only a hint: may be ignored; caches are optional</text>
+        <circle cx="336" cy="62" r="5" class="f-gold pulse"/>
+        <circle cx="336" cy="118" r="5" class="f-gold pulse" style="animation-delay:.3s"/>
+        <circle cx="336" cy="174" r="5" class="f-gold pulse" style="animation-delay:.6s"/>
+      </svg></div>
+      <figcaption><b>Figure 16-6.</b> How the NTL variants map to cache levels. In the spec's example table, a “private L1·L2, shared L3” hierarchy maps P1→L1, PALL→L2, S1→L3, and ALL→L3. A different cache organization gives a different mapping, so the spec recommends that portable code choose by use case (<code>ntl.all</code> for streaming, <code>ntl.pall</code> for heavily contended synchronization variables).</figcaption>
+    </figure>
+    <div class="callout tip"><strong>Why hints are built this way</strong><p>A HINT carries performance information in an encoding that does not change architectural state (usually rd = x0). An older core that does not know the hint simply executes it as an instruction that does nothing, so the same binary runs everywhere. Because NTL hints are encoded as ADDs, they also have the advantage of not breaking the forward-progress guarantee when placed inside an LR/SC loop. <code>pause</code>, on the other hand, is a FENCE, so putting it inside an LR/SC loop forfeits the forward-progress guarantee.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zimop">
+    <h2>Zimop: Reserved Slots Called “May-Be Operations”</h2>
+    <p>Suppose you have designed a new security extension. If the compiler inserts its instructions into every function, then on older chips without the extension the program dies with an <b>illegal-instruction exception</b>. Yet you cannot build a separate binary for every chip. Zimop is the extension that solves this problem in advance. A <span class="term">MOP</span><span class="english">(May-Be-Operation)</span> is an instruction that “for now does nothing except write 0 to rd, but can later be given a meaning by a future extension.”</p>
+    <ul>
+      <li><b>mop.r.n</b> (n = 0–31, 32 of them): may later be redefined to read rs1 and write rd.</li>
+      <li><b>mop.rr.n</b> (n = 0–7, 8 of them): may later be redefined to read rs1 and rs2 and write rd.</li>
+      <li><b>c.mop.n</b> (Zcmop, 8 of them, odd n = 1, 3, …, 15): the 16-bit version. They live in the reserved space corresponding to <code>c.lui xn, 0</code> and write no register.</li>
+    </ul>
+    <p>That makes 40 32-bit MOPs in total. MOPs live in the SYSTEM opcode because their behavior was expected to depend on privileged CSR state in the future (for example, “is the feature enabled in this mode?”).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 360" role="img" aria-label="Encoding of MOP.R.n, and how the same binary behaves differently on an old hart and a new hart">
+        <defs>
+          <path id="zimop-path-left" d="M430 172 C430 210 200 200 200 246"/>
+          <path id="zimop-path-right" d="M430 172 C430 210 660 200 660 246"/>
+        </defs>
+        <text x="30" y="20" class="t t-bold">mop.r.n encoding</text>
+        <g class="t-faint" style="font-size:11px">
+          <text x="42" y="40" text-anchor="middle">31</text><text x="67" y="40" text-anchor="middle">30</text>
+          <text x="105" y="40" text-anchor="middle">29–28</text><text x="155" y="40" text-anchor="middle">27–26</text>
+          <text x="230" y="40" text-anchor="middle">25–22</text><text x="305" y="40" text-anchor="middle">21–20</text>
+          <text x="392" y="40" text-anchor="middle">19–15</text><text x="492" y="40" text-anchor="middle">14–12</text>
+          <text x="592" y="40" text-anchor="middle">11–7</text><text x="742" y="40" text-anchor="middle">6–0</text>
+        </g>
+        <rect x="30" y="46" width="25" height="44" class="f-surface"/>
+        <rect x="55" y="46" width="25" height="44" class="f-gold-soft"/>
+        <rect x="80" y="46" width="50" height="44" class="f-surface"/>
+        <rect x="130" y="46" width="50" height="44" class="f-gold-soft"/>
+        <rect x="180" y="46" width="100" height="44" class="f-surface"/>
+        <rect x="280" y="46" width="50" height="44" class="f-gold-soft"/>
+        <rect x="330" y="46" width="125" height="44" class="f-teal-soft"/>
+        <rect x="455" y="46" width="75" height="44" class="f-surface"/>
+        <rect x="530" y="46" width="125" height="44" class="f-teal-soft"/>
+        <rect x="655" y="46" width="175" height="44" class="f-accent-soft"/>
+        <text x="42" y="73" text-anchor="middle" class="t-mono">1</text>
+        <text x="67" y="73" text-anchor="middle" class="t-mono" style="font-size:11px">n4</text>
+        <text x="105" y="73" text-anchor="middle" class="t-mono">00</text>
+        <text x="155" y="73" text-anchor="middle" class="t-mono" style="font-size:12px">n3 n2</text>
+        <text x="230" y="73" text-anchor="middle" class="t-mono">0111</text>
+        <text x="305" y="73" text-anchor="middle" class="t-mono" style="font-size:12px">n1 n0</text>
+        <text x="392" y="73" text-anchor="middle" class="t">rs1</text>
+        <text x="492" y="73" text-anchor="middle" class="t-mono">100</text>
+        <text x="592" y="73" text-anchor="middle" class="t">rd</text>
+        <text x="742" y="73" text-anchor="middle" class="t-mono">1110011 SYSTEM</text>
+        <text x="430" y="112" text-anchor="middle" class="t-dim">mop.rr.n: bit 25 is 1, has an rs2 field (24–20), and n sits in bits 30, 27, 26 (3 bits)</text>
+        <!-- binary -->
+        <rect x="290" y="128" width="280" height="44" rx="10" class="f-elev"/>
+        <text x="430" y="148" text-anchor="middle" class="t t-bold">sspush ra  (= mop.rr.7)</text>
+        <text x="430" y="165" text-anchor="middle" class="t-faint">One binary</text>
+        <use href="#zimop-path-left" class="s-accent flow-dash"/>
+        <use href="#zimop-path-right" class="s-accent flow-dash"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.2s" begin="-0.3s" repeatCount="indefinite"><mpath href="#zimop-path-left"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.2s" begin="-1.4s" repeatCount="indefinite"><mpath href="#zimop-path-right"/></animateMotion></circle>
+        <rect x="40" y="250" width="320" height="96" rx="12" class="f-surface"/>
+        <text x="200" y="276" text-anchor="middle" class="t t-bold">Old hart with only Zimop</text>
+        <text x="200" y="300" text-anchor="middle" class="t-dim">rd(=x0) ← 0 : effectively nothing</text>
+        <text x="200" y="322" text-anchor="middle" class="t-ok">Program still runs (just unprotected)</text>
+        <rect x="500" y="250" width="320" height="96" rx="12" class="f-ok-soft"/>
+        <text x="660" y="276" text-anchor="middle" class="t t-bold">Hart with Zicfiss enabled</text>
+        <text x="660" y="300" text-anchor="middle" class="t-dim">Push ra onto the shadow stack</text>
+        <text x="660" y="322" text-anchor="middle" class="t-ok">Return-address protection works</text>
+      </svg></div>
+      <figcaption><b>Figure 16-7.</b> Encoding and use of MOPs. Top: the number n (5 bits) of <code>mop.r.n</code> is scattered across bits 30, 27, 26, 21, and 20. Bottom: Zicfiss's <code>sspush</code> redefines the <code>mop.rr.7</code> slot, so on a hart without the extension, or with it disabled, it becomes a harmless instruction that writes 0 to rd = x0.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“It is sometimes desirable to define instruction-set extensions whose instructions, rather than raising illegal-instruction exceptions when the extension is not implemented, take no useful action (beyond writing x[rd]).”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zimop.html" target="_blank" rel="noopener">Zimop</a> — The spec immediately gives control-flow integrity checks as an example. If a program still runs correctly when the checks are ignored, making them MOPs is the right choice.</p></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>MOP slot</th><th>Redefined instruction (Zicfiss)</th><th>Without the extension, or disabled</th></tr></thead>
+      <tbody>
+        <tr><td><code>mop.rr.7</code></td><td><code>sspush x1</code>, <code>sspush x5</code></td><td>x0 ← 0 (nothing happens)</td></tr>
+        <tr><td><code>mop.r.28</code></td><td><code>sspopchk x1</code>, <code>sspopchk x5</code>, <code>ssrdp rd</code></td><td>rd ← 0</td></tr>
+        <tr><td><code>c.mop.1</code></td><td><code>c.sspush x1</code></td><td>Writes no register</td></tr>
+        <tr><td><code>c.mop.5</code></td><td><code>c.sspopchk x5</code></td><td>Writes no register</td></tr>
+      </tbody>
+    </table></div>
+    <p>There is also a reason MOPs are defined to <b>write 0 to rd</b> rather than to “do nothing.” It keeps decoding simple, and a zero result tells you whether a feature is enabled. For example, <code>ssrdp t0</code> returns the value of ssp if the shadow stack is enabled and 0 otherwise. That is why operating systems agree never to place a shadow stack at address 0.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zicond">
+    <h2>Zicond: Branchless Conditional Operations</h2>
+    <p>Code like <code>x = c ? a : b</code> is normally compiled into a branch. If the branch predictor guesses right it is fast, but when <code>c</code> is close to random data the prediction is often wrong, and each miss incurs the penalty of discarding the instructions already in the pipeline (<a href="pipeline.html">Chapter 8</a>). Other ISAs have a conditional move (cmov) instruction, but it needs to read three registers, which does not fit RISC-V's “two read ports” principle. Zicond provides smaller building blocks that read only two.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Operation</th><th>Encoding (R-type, opcode OP=0110011)</th></tr></thead>
+      <tbody>
+        <tr><td>czero.eqz rd, rs1, rs2</td><td>If rs2 == 0 then rd ← 0, else rd ← rs1</td><td>funct7=0000111, funct3=101</td></tr>
+        <tr><td>czero.nez rd, rs1, rs2</td><td>If rs2 ≠ 0 then rd ← 0, else rd ← rs1</td><td>funct7=0000111, funct3=111</td></tr>
+      </tbody>
+    </table></div>
+    <p>With just “conditionally zero a value,” everything else can be built by composition. Adding (or ORing) two values, one of which has been zeroed, gives a select; adding a conditionally zeroed value gives a conditional add. When Zkt is present, both instructions must execute in time independent of the data values, so they can also be used in cryptographic code that must never branch on secret data.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 270" role="img" aria-label="Data flow that builds a conditional select from czero.eqz, czero.nez, and add">
+        <defs><marker id="zicond-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="430" y="22" text-anchor="middle" class="t t-bold">a3 = (a2 ≠ 0) ? a0 : a1   — e.g. a2 = 7, a0 = 10, a1 = 20</text>
+        <rect x="20" y="50" width="150" height="48" rx="8" class="f-teal-soft"/><text x="95" y="80" text-anchor="middle" class="t-mono">a0 = 10</text>
+        <rect x="20" y="112" width="150" height="48" rx="8" class="f-gold-soft"/><text x="95" y="142" text-anchor="middle" class="t-mono">a2 = 7 (cond)</text>
+        <rect x="20" y="174" width="150" height="48" rx="8" class="f-teal-soft"/><text x="95" y="204" text-anchor="middle" class="t-mono">a1 = 20</text>
+        <rect x="270" y="56" width="230" height="56" rx="10" class="f-accent-soft"/>
+        <text x="385" y="80" text-anchor="middle" class="t-mono">czero.eqz a3, a0, a2</text>
+        <text x="385" y="100" text-anchor="middle" class="t-dim">a2 ≠ 0 → a3 = 10</text>
+        <rect x="270" y="160" width="230" height="56" rx="10" class="f-accent-soft"/>
+        <text x="385" y="184" text-anchor="middle" class="t-mono">czero.nez t0, a1, a2</text>
+        <text x="385" y="204" text-anchor="middle" class="t-dim">a2 ≠ 0 → t0 = 0</text>
+        <rect x="590" y="108" width="140" height="56" rx="10" class="f-accent-soft"/>
+        <text x="660" y="132" text-anchor="middle" class="t-mono">add a3, a3, t0</text>
+        <text x="660" y="152" text-anchor="middle" class="t-dim">10 + 0</text>
+        <rect x="760" y="112" width="84" height="48" rx="8" class="f-ok-soft"/>
+        <text x="802" y="142" text-anchor="middle" class="t-mono t-bold">a3 = 10</text>
+        <path d="M170 74 C220 74 220 80 266 80" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M170 136 C220 136 220 100 266 98" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M170 136 C220 136 220 178 266 180" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M170 198 C220 198 220 198 266 198" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M500 84 C550 84 550 126 586 128" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M500 188 C550 188 550 146 586 146" class="s-accent flow-dash" marker-end="url(#zicond-arrow)"/>
+        <path d="M730 136 H756" class="s-accent" marker-end="url(#zicond-arrow)"/>
+        <text x="430" y="252" text-anchor="middle" class="t-faint">None of the three is a branch, so nothing can mispredict. One input is always 0, so or works as well as add.</text>
+      </svg></div>
+      <figcaption><b>Figure 16-8.</b> The spec's “conditional select” idiom. If the condition is nonzero, keep the a0 side, zero out the a1 side, and add. If the condition is zero, the reverse happens. Either way, the same three instructions execute in the same order.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Operation (spec examples)</th><th>Instruction sequence</th></tr></thead>
+      <tbody>
+        <tr><td>rd = (rc ≠ 0) ? rs1 + rs2 : rs1</td><td><code>czero.eqz rd, rs2, rc</code> → <code>add rd, rs1, rd</code></td></tr>
+        <tr><td>rd = (rc == 0) ? rs1 + rs2 : rs1</td><td><code>czero.nez rd, rs2, rc</code> → <code>add rd, rs1, rd</code></td></tr>
+        <tr><td>rd = (rc ≠ 0) ? rs1 | rs2 : rs1</td><td><code>czero.eqz rd, rs2, rc</code> → <code>or rd, rs1, rd</code></td></tr>
+        <tr><td>rd = (rc ≠ 0) ? rs1 : rs2</td><td><code>czero.eqz rd, rs1, rc</code> → <code>czero.nez rtmp, rs2, rc</code> → <code>add rd, rd, rtmp</code></td></tr>
+        <tr><td>rd = (rc == 0) ? rs1 : rs2</td><td><code>czero.nez rd, rs1, rc</code> → <code>czero.eqz rtmp, rs2, rc</code> → <code>add rd, rd, rtmp</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="zicond-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Branchless Select vs. Branching Code</h3></div>
+      <div class="twin-listing">
+        <div><div class="program-listing" id="zicond-branchless-listing"></div><div class="cell-grid" id="zicond-branchless-registers"></div></div>
+        <div><div class="program-listing" id="zicond-branchy-listing"></div><div class="cell-grid" id="zicond-branchy-registers"></div></div>
+      </div>
+      <div class="sim-view"><canvas id="zicond-canvas"></canvas></div>
+      <div class="step-description" id="zicond-description">Pick values and press <b>Step</b> to run the two code sequences side by side.</div>
+      <div class="sim-controls">
+        <label class="control"><span>Condition a2</span><input type="number" class="narrow-input" id="zicond-condition" value="7"></label>
+        <label class="control"><span>a0</span><input type="number" class="narrow-input" id="zicond-first" value="10"></label>
+        <label class="control"><span>a1</span><input type="number" class="narrow-input" id="zicond-second" value="20"></label>
+        <div class="control"><span>Select expression</span><div class="segmented" id="zicond-form"><button data-value="nonzero" class="on">a2≠0 ? a0 : a1</button><button data-value="zero">a2==0 ? a0 : a1</button></div></div>
+        <div class="control"><span>Branch prediction</span><div class="segmented" id="zicond-prediction"><button data-value="hit" class="on">Correct</button><button data-value="miss">Mispredict</button></div></div>
+        <label class="control"><span>Mispredict penalty <output id="zicond-penalty-output"></output></span><input type="range" id="zicond-penalty" min="2" max="16" value="2"></label>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="zicond-step">Step</button><button class="button" id="zicond-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Zicond code cycles</span><span class="value" id="zicond-branchless-cycles">—</span></div>
+        <div class="stat"><span class="key">Branching code cycles</span><span class="value" id="zicond-branchy-cycles">—</span></div>
+        <div class="stat"><span class="key">Branching code average (50% predicted)</span><span class="value" id="zicond-average-cycles">—</span></div>
+        <div class="stat"><span class="key">Result a3</span><span class="value" id="zicond-result">—</span></div>
+      </div>
+      <div class="sim-note">The chart below shows which stage of a five-stage pipeline (IF·ID·EX·MEM·WB) each instruction occupies in each cycle. Switch the prediction to “Mispredict” and raise the penalty. In a five-stage pipeline that resolves branches in EX, the penalty is 2 cycles, but on deeply pipelined high-performance cores it is much larger. The harder the condition value is to predict, the more Zicond comes out ahead.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="cmo">
+    <h2>CMO: Managing Cache Blocks</h2>
+    <p>Caches are normally invisible to software. The story changes, however, when you exchange data with <b>agents outside the cache-coherence domain</b>. For example, if a DMA device cannot see the hart's caches and reads only memory, it will read stale values while the data the hart wrote is still sitting only in the cache. Conversely, if the device writes new data to memory, the stale copy left in the hart's cache hides that value. The CMO (Cache-Management Operation) extensions define instructions that operate <b>per cache block</b> for exactly these situations.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Instruction</th><th>What it does</th><th>Encoding</th></tr></thead>
+      <tbody>
+        <tr><td rowspan="3"><b>Zicbom</b><br>(management)</td><td><code>cbo.clean (rs1)</code></td><td>If there is a modified copy, write it back to memory. The copy remains.</td><td>MISC-MEM, funct3=010, rd=0, imm=1</td></tr>
+        <tr><td><code>cbo.flush (rs1)</code></td><td>Clean, then discard the copy (atomically).</td><td>… imm=2</td></tr>
+        <tr><td><code>cbo.inval (rs1)</code></td><td>Discard the copy. The next load reads from memory.</td><td>… imm=0</td></tr>
+        <tr><td><b>Zicboz</b></td><td><code>cbo.zero (rs1)</code></td><td>Store zeros to every byte of the block.</td><td>… imm=4</td></tr>
+        <tr><td rowspan="3"><b>Zicbop</b><br>(prefetch hints)</td><td><code>prefetch.i off(rs1)</code></td><td>Hint: block will soon be fetched as instructions</td><td>ORI, rd=0, rs2 field=00000</td></tr>
+        <tr><td><code>prefetch.r off(rs1)</code></td><td>Hint: block will soon be read</td><td>ORI, rd=0, rs2 field=00001</td></tr>
+        <tr><td><code>prefetch.w off(rs1)</code></td><td>Hint: block will soon be written</td><td>ORI, rd=0, rs2 field=00011</td></tr>
+      </tbody>
+    </table></div>
+    <p>A cache block is a naturally aligned power-of-two (NAPOT) chunk of memory. <b>The block size varies by implementation</b>, and software must discover it through the execution environment (for example, the device tree). In the initial CMO extensions, the block size must be the same across the whole system. A <code>cbo.*</code> instruction acts on the entire block containing the address in rs1, wherever in the block that address falls, and does not raise a misalignment exception. Because the prefetches borrow the rd = x0 hint slot of ORI, the low 5 bits of the offset (imm[4:0]) must be zero.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Effects of the clean, inval, and flush operations on the cache and memory">
+        <defs>
+          <marker id="cmo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="cmo-arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker>
+        </defs>
+        <!-- clean -->
+        <text x="143" y="24" text-anchor="middle" class="t t-bold">cbo.clean</text>
+        <rect x="30" y="40" width="226" height="64" rx="10" class="f-accent-soft"/>
+        <text x="143" y="64" text-anchor="middle" class="t">Cache: V=1 D=1 → D=0</text>
+        <text x="143" y="88" text-anchor="middle" class="t-mono">Value B (kept)</text>
+        <path d="M143 106 V182" class="s-gold flow-dash" marker-end="url(#cmo-arrow)"/>
+        <text x="152" y="148" class="t-gold" style="font-size:12px">write back</text>
+        <rect x="30" y="186" width="226" height="56" rx="10" class="f-surface"/>
+        <text x="143" y="210" text-anchor="middle" class="t">Memory</text>
+        <text x="143" y="230" text-anchor="middle" class="t-mono">A → B</text>
+        <text x="143" y="272" text-anchor="middle" class="t-dim">Device sees hart's latest value</text>
+        <!-- inval -->
+        <text x="430" y="24" text-anchor="middle" class="t t-bold">cbo.inval</text>
+        <rect x="317" y="40" width="226" height="64" rx="10" class="f-bad-soft"/>
+        <text x="430" y="64" text-anchor="middle" class="t">Cache: drop copy (V=0)</text>
+        <text x="430" y="88" text-anchor="middle" class="t-mono">Old value A ✕</text>
+        <path d="M430 182 V108" class="s-line flow-dash" stroke="var(--teal)" marker-end="url(#cmo-arrow-teal)"/>
+        <text x="439" y="148" class="t-teal" style="font-size:12px">next load</text>
+        <rect x="317" y="186" width="226" height="56" rx="10" class="f-surface"/>
+        <text x="430" y="210" text-anchor="middle" class="t">Memory (device wrote)</text>
+        <text x="430" y="230" text-anchor="middle" class="t-mono">Value D</text>
+        <text x="430" y="272" text-anchor="middle" class="t-dim">Hart sees device's new value</text>
+        <!-- flush -->
+        <text x="717" y="24" text-anchor="middle" class="t t-bold">cbo.flush</text>
+        <rect x="604" y="40" width="226" height="64" rx="10" class="f-violet-soft"/>
+        <text x="717" y="64" text-anchor="middle" class="t">clean, then inval</text>
+        <text x="717" y="88" text-anchor="middle" class="t-mono">B → memory, drop copy</text>
+        <path d="M717 106 V182" class="s-gold flow-dash" marker-end="url(#cmo-arrow)"/>
+        <rect x="604" y="186" width="226" height="56" rx="10" class="f-surface"/>
+        <text x="717" y="210" text-anchor="middle" class="t">Memory</text>
+        <text x="717" y="230" text-anchor="middle" class="t-mono">A → B</text>
+        <text x="717" y="272" text-anchor="middle" class="t-dim">Both restart from same value</text>
+      </svg></div>
+      <figcaption><b>Figure 16-9.</b> The three cache-block management operations. Clean works in the hart → device direction (lets the device see what the hart wrote), inval works in the device → hart direction (lets the hart see what the device wrote), and flush does both. An implementation may perform a flush in place of a clean or an inval, because the results are indistinguishable from software's point of view.</figcaption>
+    </figure>
+
+    <div class="sim" id="cmo-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Cache-Block Operation Lab</h3></div>
+      <div class="sim-view"><canvas id="cmo-canvas"></canvas></div>
+      <div class="step-description" id="cmo-description">Pick a block and press the buttons. Block 1 has been modified by the hart (D=1), so the value in memory is stale.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Target block</span><div class="segmented" id="cmo-block"><button data-value="0">0x1000</button><button data-value="1" class="on">0x1040</button><button data-value="2">0x1080</button><button data-value="3">0x10C0</button></div></div>
+        <div class="control"><span>Hart</span><div class="button-row"><button class="button" id="cmo-store">store</button><button class="button" id="cmo-load">load</button></div></div>
+        <div class="control"><span>CMO</span><div class="button-row"><button class="button primary" id="cmo-clean">cbo.clean</button><button class="button primary" id="cmo-flush">cbo.flush</button><button class="button primary" id="cmo-inval">cbo.inval</button><button class="button primary" id="cmo-zero">cbo.zero</button></div></div>
+        <div class="control"><span>DMA device (non-coherent)</span><div class="button-row"><button class="button" id="cmo-device-write">Write memory</button><button class="button" id="cmo-device-read">Read memory</button><button class="button" id="cmo-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Value seen by hart</span><span class="value" id="cmo-hart-view">—</span></div>
+        <div class="stat"><span class="key">Value seen by device (memory)</span><span class="value" id="cmo-device-view">—</span></div>
+        <div class="stat"><span class="key">Do the two views agree?</span><span class="value" id="cmo-agreement">—</span></div>
+      </div>
+      <div class="sim-note">On block 0x1040, first press “Read memory” to watch the device read a stale value, then read again after <code>cbo.clean</code>. Next, press <code>cbo.inval</code> while the block is dirty: the value the hart wrote vanishes without ever reaching memory. That is why the spec recommends that, before allowing inval in a lower privilege mode, more-privileged software first perform a clean or flush, or use <code>xenvcfg.CBIE</code> to turn inval into flush.</div>
+    </div>
+    <div class="callout deep"><strong>Permissions by privilege mode</strong><p>Whether user and supervisor modes may use these instructions is controlled by the CBIE (inval), CBCFE (clean and flush), and CBZE (zero) fields of <code>menvcfg</code>, <code>senvcfg</code>, and <code>henvcfg</code>. If not permitted, an illegal-instruction exception is raised (a virtual-instruction exception when virtualized). When CBIE is 01, inval is executed as a flush. Prefetches are hints, so they never raise an exception.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="cfi">
+    <h2>CFI: Landing Pads and Shadow Stacks</h2>
+    <p>Attackers who exploit memory errors (buffer overflows, use-after-free) no longer inject new code; instead they chain together existing code fragments (gadgets) to make the program do what they want. The classic examples are <b>ROP</b>, which chains gadgets by overwriting return addresses, and <b>JOP/COP</b>, which overwrites function pointers to jump somewhere unintended. Direct branches (<code>beq</code>, <code>jal</code>) have their targets baked into the instruction and cannot be altered, so the only target is <code>jalr</code>, which jumps to a register value. RISC-V's CFI (Control-Flow Integrity) guards this <code>jalr</code> from two directions.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th></th><th>Zicfilp — forward edge</th><th>Zicfiss — backward edge</th></tr></thead>
+      <tbody>
+        <tr><td><b>Protects</b></td><td>Targets of indirect calls and indirect jumps</td><td>Targets of function returns (<code>ret</code>)</td></tr>
+        <tr><td><b>How</b></td><td>The first instruction at the target must be <code>lpad</code> (optional label check)</td><td>Keep a second copy of the return address on a shadow stack and compare</td></tr>
+        <tr><td><b>New state</b></td><td>1-bit ELP (expected landing pad)</td><td><code>ssp</code> CSR (0x011), shadow-stack pages</td></tr>
+        <tr><td><b>Encoding</b></td><td><code>lpad</code> = AUIPC with rd = x0 (a HINT slot)</td><td>sspush·sspopchk·ssrdp = redefined MOPs, ssamoswap = AMO</td></tr>
+        <tr><td><b>On violation</b></td><td>Software-check exception (cause 18), xtval = 2</td><td>Software-check exception (cause 18), xtval = 3</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Zicfilp: Landing Pads</h3>
+    <p>When Zicfilp is enabled, the hart tracks an <b>ELP</b> (Expected Landing Pad) state. An indirect jump through <code>jalr</code>, <code>c.jr</code>, or <code>c.jalr</code> whose rs1 is neither x1/x5 (the link registers) nor x7 sets ELP to LP_EXPECTED. The first instruction at the target must then be an <code>lpad</code>, and it must be 4-byte aligned. <code>lpad</code> carries a 20-bit label (LPL); if it is nonzero, it must match the expected label that the caller placed in bits 31–12 of x7. Violating any of these raises a software-check exception, and xtval is set to 2, meaning “landing pad fault.”</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 320" role="img" aria-label="The landing-pad check after an indirect call, succeeding or failing">
+        <defs>
+          <marker id="landing-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="landing-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <path id="landing-path-good" d="M300 128 C380 128 400 70 520 70"/>
+        </defs>
+        <rect x="20" y="40" width="280" height="140" rx="12" class="f-elev"/>
+        <text x="36" y="64" class="t-dim">Caller</text>
+        <text x="36" y="92" class="t-mono">lui  t2, 0x12345</text>
+        <text x="36" y="114" class="t-mono">lw   a5, 0(a0)</text>
+        <text x="36" y="136" class="t-mono">jalr ra, 0(a5)</text>
+        <text x="36" y="164" class="t-faint">t2 = x7 · bits 31–12 = expected label</text>
+        <rect x="80" y="210" width="160" height="64" rx="32" class="f-gold-soft"/>
+        <circle cx="112" cy="242" r="10" class="f-gold pulse"/>
+        <text x="132" y="238" class="t t-bold">ELP</text>
+        <text x="132" y="258" class="t-dim" style="font-size:12px">LP_EXPECTED</text>
+        <path d="M160 182 V206" class="s-gold s-dashed"/>
+        <rect x="520" y="30" width="320" height="86" rx="12" class="f-ok-soft"/>
+        <text x="536" y="54" class="t-dim">handler: (address-taken function)</text>
+        <text x="536" y="80" class="t-mono t-bold">lpad 0x12345</text>
+        <text x="536" y="102" class="t-ok" style="font-size:11.5px">Label match → ELP = NO_LP_EXPECTED</text>
+        <rect x="520" y="160" width="320" height="120" rx="12" class="f-bad-soft"/>
+        <text x="536" y="184" class="t-dim">handler+4: mid-function (gadget)</text>
+        <text x="536" y="210" class="t-mono">addi a0, a0, 1</text>
+        <text x="536" y="236" class="t-bad">Not lpad → software-check exception</text>
+        <text x="536" y="260" class="t-dim">cause = 18, xtval = 2 (landing pad fault)</text>
+        <use href="#landing-path-good" class="s-accent flow-dash" marker-end="url(#landing-arrow)"/>
+        <path d="M300 136 C380 136 400 210 516 210" class="s-bad s-dashed" marker-end="url(#landing-arrow-bad)"/>
+        <text x="408" y="186" class="t-bad" style="font-size:12px">Hijacked ptr</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite"><mpath href="#landing-path-good"/></animateMotion></circle>
+        <text x="430" y="308" text-anchor="middle" class="t-faint">An lpad with label (LPL) 0 skips the label check — coarse-grained protection with a single label</text>
+      </svg></div>
+      <figcaption><b>Figure 16-10.</b> The landing-pad check. An indirect call sets ELP to LP_EXPECTED, and execution continues only if the instruction it lands on is an <code>lpad</code> with a matching label. If a hijacked function pointer sends control into the middle of a function, the first instruction there is not an <code>lpad</code>, so an exception is raised immediately. <code>lpad</code> sits in a HINT slot of AUIPC, so on a hart without Zicfilp, or with it disabled, it does nothing.</figcaption>
+    </figure>
+    <p>There is a reason jumps through x7 are exempt. They are left as “software-guarded branches” for cases where the compiler fully controls the target, such as a bounds-checked, read-only jump table (a switch statement). Likewise, a <code>jalr</code> whose rs1 is a link register is either a return or, paired with <code>auipc ra</code>, effectively a direct call, so it needs no landing pad.</p>
+
+    <h3>Zicfiss: Shadow Stacks</h3>
+    <p>When a function is called, its return address (ra) is saved on the regular stack. The regular stack is ordinary memory, so a buffer overflow can overwrite it. Zicfiss also saves the return address on a <b>protected second stack</b> and compares the two right before returning. The shadow stack is marked in the page table as a special page with R=0, W=1, X=0 (a combination that used to be reserved), and it cannot be written by ordinary stores, only by <code>sspush</code> and <code>ssamoswap</code>. An ordinary store that tries to write such a page raises a store/AMO access fault.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="sspopchk comparing the return addresses stored on the regular stack and the shadow stack">
+        <defs><marker id="shadow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="170" y="24" text-anchor="middle" class="t t-bold">Regular stack (read-write page)</text>
+        <rect x="40" y="40" width="260" height="44" class="f-surface"/>
+        <text x="170" y="67" text-anchor="middle" class="t-dim">Caller's frame</text>
+        <rect x="40" y="84" width="260" height="44" class="f-bad-soft"/>
+        <text x="170" y="104" text-anchor="middle" class="t t-bold">Saved ra = 0x1004</text>
+        <text x="170" y="121" text-anchor="middle" class="t-bad" style="font-size:12px">An overflow can make it 0x4000</text>
+        <rect x="40" y="128" width="260" height="44" class="f-elev"/>
+        <text x="170" y="155" text-anchor="middle" class="t-mono">char buffer[8]</text>
+        <path d="M30 172 V96" class="s-bad flow-dash"/>
+        <text x="54" y="190" text-anchor="end" class="t-bad" style="font-size:11px">overflow</text>
+        <text x="170" y="196" text-anchor="middle" class="t-faint">sp ↓ grows toward lower addresses</text>
+        <text x="620" y="24" text-anchor="middle" class="t t-bold">Shadow stack (SS page, xwr=010)</text>
+        <rect x="490" y="40" width="260" height="44" class="f-ok-soft"/>
+        <text x="620" y="67" text-anchor="middle" class="t-dim">Earlier copies</text>
+        <rect x="490" y="84" width="260" height="44" class="f-ok-soft"/>
+        <text x="620" y="111" text-anchor="middle" class="t t-bold">Copy of ra = 0x1004</text>
+        <text x="770" y="111" class="t-mono">← ssp</text>
+        <text x="620" y="152" text-anchor="middle" class="t-faint">Ordinary stores forbidden → access fault</text>
+        <path d="M300 106 H486" class="s-accent flow-dash" marker-end="url(#shadow-arrow)"/>
+        <rect x="330" y="120" width="130" height="40" rx="8" class="f-gold-soft"/>
+        <text x="395" y="145" text-anchor="middle" class="t-mono t-bold">sspopchk ra</text>
+        <!-- comparison result -->
+        <rect x="40" y="226" width="380" height="88" rx="12" class="f-ok-soft"/>
+        <text x="230" y="254" text-anchor="middle" class="t t-bold">If equal</text>
+        <text x="230" y="278" text-anchor="middle" class="t-dim">ssp += XLEN/8, then ret runs normally</text>
+        <rect x="440" y="226" width="380" height="88" rx="12" class="f-bad-soft"/>
+        <text x="630" y="254" text-anchor="middle" class="t t-bold">If different</text>
+        <text x="630" y="278" text-anchor="middle" class="t-dim">Software-check exception (cause 18)</text>
+        <text x="630" y="300" text-anchor="middle" class="t-dim">xtval = 3 (shadow stack fault)</text>
+      </svg></div>
+      <figcaption><b>Figure 16-11.</b> Two stacks. In the function prologue, ra is saved on the regular stack (<code>sw ra</code>) and also on the shadow stack (<code>sspush ra</code>). In the epilogue, ra is reloaded from the regular stack and then compared with the shadow copy by <code>sspopchk ra</code>. Even if a buffer overflow changes ra on the regular stack, it cannot change the shadow copy.</figcaption>
+    </figure>
+
+    <div class="codebox" data-title="Example from the spec: prologue and epilogue of a non-leaf function using the shadow stack (RV64)" data-highlight>function_entry:
+    addi     sp, sp, -8   # on the regular stack,
+    sd       x1, (sp)     #   save link register x1
+    sspush   x1           # also save x1 on the shadow stack
+    # ... function body (calls other functions) ...
+    ld       x1, (sp)     # restore x1 from the regular stack
+    addi     sp, sp, 8
+    sspopchk x1           # exception if it differs from the shadow copy
+    ret</div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“A mismatch of the two values is indicative of a subversion of the return address control variable and causes a software-check exception.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/unpriv-cfi.html" target="_blank" rel="noopener">Control-flow Integrity (CFI), Shadow Stack</a> — Exception code 18 (software check) and the xtval values 2 and 3 are defined in the <a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">mcause table</a> of the privileged spec.</p></div>
+
+    <div class="sim" id="cfi-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Attack and Defense: Shadow Stacks and Landing Pads</h3></div>
+      <div class="split-view">
+        <div class="program-listing" id="cfi-listing"></div>
+        <div class="canvas-holder"><canvas id="cfi-canvas"></canvas></div>
+      </div>
+      <div class="step-description" id="cfi-description">Press <b>Step</b> to trace the program.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Scenario</span><div class="segmented" id="cfi-scenario"><button data-value="normal" class="on">Normal call/return</button><button data-value="overflow">Buffer overflow</button><button data-value="landingGood">Indirect call (lpad)</button><button data-value="landingGadget">Jump to gadget</button><button data-value="landingLabel">Label mismatch</button></div></div>
+        <div class="control"><span>CFI</span><label class="checkbox"><input type="checkbox" id="cfi-enabled" checked> Enable Zicfiss·Zicfilp</label></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="cfi-step">Step</button><button class="button" id="cfi-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">ra</span><span class="value" id="cfi-return-address">—</span></div>
+        <div class="stat"><span class="key">ssp</span><span class="value" id="cfi-shadow-pointer">—</span></div>
+        <div class="stat"><span class="key">ELP</span><span class="value" id="cfi-expected-landing">—</span></div>
+        <div class="stat"><span class="key">Exception</span><span class="value" id="cfi-exception">None</span></div>
+      </div>
+      <div class="sim-note">Run the “Buffer overflow” scenario to the end with CFI enabled, then run it again with CFI disabled. When disabled, <code>sspush</code>/<code>sspopchk</code> act as MOPs and do nothing, and <code>ret</code> goes to 0x4000, planted by the attacker. Likewise, in the landing-pad scenarios, disabling CFI turns <code>lpad</code> into an instruction that simply falls through.</div>
+    </div>
+    <div class="callout warn"><strong>Privileged software flips the switches</strong><p>Zicfilp and Zicfiss can be enabled separately for each mode. The privileged spec defines the enable switches (the LPE and SSE bits of <code>menvcfg</code> and <code>senvcfg</code>, and <code>mseccfg.MLPE</code> for M-mode) and how ELP is preserved across traps. Zicfiss depends on Zicsr, Zimop, and Zaamo; using it in user mode requires S-mode, and it is not supported in M-mode. A dynamic loader should enable the features only when the executable and every shared library have been compiled with CFI.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zilsd">
+    <h2>Zilsd: Register-Pair Load/Store on RV32</h2>
+    <p>On RV32, moving a 64-bit value (for example, a <code>long long</code>, or a double moved into integer registers) takes two <code>lw</code>s or two <code>sw</code>s. Zilsd reuses the <code>ld</code> and <code>sd</code> encodings, previously available only on RV64, on RV32: it groups <b>an even-numbered register and the odd register after it</b> into a pair and moves 64 bits in one instruction. Regardless of endianness, the lower-numbered register holds the low 32 bits.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 256" role="img" aria-label="ld x14, 0(a0) reading 8 bytes of memory into the register pair x14 and x15">
+        <defs><marker id="zilsd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="300" y="12" width="260" height="40" rx="10" class="f-gold-soft"/>
+        <text x="430" y="38" text-anchor="middle" class="t-mono t-bold">ld x14, 0(a0)   (RV32 + Zilsd)</text>
+        <text x="40" y="200" class="t-dim">Memory (8 bytes from a0, little-endian)</text>
+        <g>
+          <rect x="40" y="102" width="70" height="40" class="f-teal-soft"/><text x="75" y="127" text-anchor="middle" class="t-mono">b0</text>
+          <rect x="110" y="102" width="70" height="40" class="f-teal-soft"/><text x="145" y="127" text-anchor="middle" class="t-mono">b1</text>
+          <rect x="180" y="102" width="70" height="40" class="f-teal-soft"/><text x="215" y="127" text-anchor="middle" class="t-mono">b2</text>
+          <rect x="250" y="102" width="70" height="40" class="f-teal-soft"/><text x="285" y="127" text-anchor="middle" class="t-mono">b3</text>
+          <rect x="320" y="102" width="70" height="40" class="f-violet-soft"/><text x="355" y="127" text-anchor="middle" class="t-mono">b4</text>
+          <rect x="390" y="102" width="70" height="40" class="f-violet-soft"/><text x="425" y="127" text-anchor="middle" class="t-mono">b5</text>
+          <rect x="460" y="102" width="70" height="40" class="f-violet-soft"/><text x="495" y="127" text-anchor="middle" class="t-mono">b6</text>
+          <rect x="530" y="102" width="70" height="40" class="f-violet-soft"/><text x="565" y="127" text-anchor="middle" class="t-mono">b7</text>
+        </g>
+        <rect x="660" y="74" width="180" height="44" rx="8" class="f-teal-soft"/>
+        <text x="750" y="101" text-anchor="middle" class="t-mono">x14 = b3 b2 b1 b0</text>
+        <rect x="660" y="132" width="180" height="44" rx="8" class="f-violet-soft"/>
+        <text x="750" y="159" text-anchor="middle" class="t-mono">x15 = b7 b6 b5 b4</text>
+        <path d="M180 100 C180 62 600 62 656 92" class="s-accent flow-dash" marker-end="url(#zilsd-arrow)"/>
+        <path d="M460 144 C470 178 620 178 656 158" class="s-accent flow-dash" marker-end="url(#zilsd-arrow)"/>
+        <text x="40" y="222" class="t-dim">Low 32 bits → even register (rd), high 32 bits → rd+1</text>
+        <text x="40" y="242" class="t-faint">An odd rd is reserved · with rd=x0 the result is discarded and x1 is not written</text>
+      </svg></div>
+      <figcaption><b>Figure 16-12.</b> Zilsd's <code>ld</code>. On RV32, <code>ld x14, 0(a0)</code> reads 8 bytes and splits them between x14 (low) and x15 (high). <code>sd</code> does the reverse, writing a register pair as 8 bytes.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Effective address alignment</th><th>Is each word access atomic?</th><th>Can a misaligned exception occur?</th></tr></thead>
+      <tbody>
+        <tr><td>Multiple of 8</td><td>Yes</td><td>No</td></tr>
+        <tr><td>Multiple of 4 but not of 8</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td>Otherwise</td><td>No</td><td>Yes</td></tr>
+      </tbody>
+    </table></div>
+    <p>Even with 8-byte alignment, there is no guarantee that all 64 bits are accessed atomically. With 4-byte alignment the access may be split into two 4-byte accesses, and only each word is atomic. If a trap occurs partway through a load, the base register must keep its original value so the instruction can be re-executed (the other register of the pair may already have changed). The compressed variant, <b>Zclsd</b>, provides <code>c.ld</code>, <code>c.sd</code>, <code>c.ldsp</code>, and <code>c.sdsp</code>; because it uses the same encodings as Zcf on RV32 (<code>c.flw</code> and friends), the two cannot be used together (<a href="compressed.html">Chapter 13</a>).</p>
+    <div class="callout tip"><strong>What a small extension changes</strong><p>Zilsd is less a new capability than an extension for code size and performance. It halves the instruction count when saving and restoring registers in function prologues and epilogues, and when copying 64-bit values. On an implementation whose register file supports writing a pair at a time, the atomicity conditions are met naturally.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>The six <b>Zicsr</b> instructions atomically read (rd ← old value) and modify a single CSR. With rd = x0 the CSR is not read, and with rs1 = x0 (uimm = 0) it is not written. <code>csrr</code> is <code>csrrs rd, csr, x0</code>.</li>
+      <li><b>Zicntr</b> provides cycle, time, and instret (0xC00–0xC02), and <b>Zihpm</b> provides hpmcounter3–31 (0xC03–0xC1F). All are 64 bits; RV32 reads the upper halves at 0xC80–0xC9F, and because of carries it needs the <b>high-low-high three-read loop</b>.</li>
+      <li><code>fence.i</code> makes the hart's own stores visible to subsequent instruction fetches. <code>pause</code> is a FENCE with pred = W and succ = 0, and <code>ntl.*</code> are hints encoded as <code>add x0, x0, x2–x5</code>.</li>
+      <li><b>Zimop</b> MOPs are reserved slots that by default only write 0 to rd. Even when a later extension redefines them, such as Zicfiss's <code>sspush</code> (mop.rr.7) and <code>sspopchk</code> (mop.r.28), they run harmlessly on older harts.</li>
+      <li>Combining the two <b>Zicond</b> instructions <code>czero.eqz</code> and <code>czero.nez</code> with add/or builds branchless conditional selects and operations. For hard-to-predict conditions, this eliminates the branch-misprediction penalty.</li>
+      <li><b>CMO</b>: clean (write back), inval (discard the copy), flush (both), zero (zero the block), prefetch (hint). The block size varies by implementation and is discovered from the execution environment.</li>
+      <li><b>CFI</b>: Zicfilp requires an <code>lpad</code> (with label check) at indirect-jump targets, and Zicfiss requires a shadow stack (ssp CSR 0x011, xwr=010 pages). A violation raises a software-check exception (cause 18), with xtval 2 for landing pads and 3 for the shadow stack.</li>
+      <li><b>Zilsd</b> moves 64 bits through an even/odd register pair with <code>ld</code> and <code>sd</code> on RV32. The lower-numbered register holds the low half.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which real instruction does the pseudoinstruction <code>csrr a0, mstatus</code> expand to?</p><div class="options">
+        <button class="option">csrrw a0, mstatus, x0</button>
+        <button class="option" data-correct>csrrs a0, mstatus, x0</button>
+        <button class="option">csrrc x0, mstatus, a0</button>
+        <button class="option">csrrwi a0, mstatus, 0</button>
+      </div><div class="quiz-explanation"><code>csrrw</code> writes 0 even when rs1 = x0. <code>csrrs</code> with rs1 = x0 does not write the CSR at all, so it becomes a pure read.</div></div>
+      <div class="quiz-question"><p>When reading the 64-bit cycle on RV32, why read <code>rdcycleh</code> twice and compare?</p><div class="options">
+        <button class="option">Because rdcycleh occasionally returns a wrong value</button>
+        <button class="option">Because cycleh is reset to 0 every time it is read</button>
+        <button class="option">Because reading it only once raises an exception in user mode</button>
+        <button class="option" data-correct>Because the low 32 bits may have overflowed between the reads, changing the high half</button>
+      </div><div class="quiz-explanation">Only if the high half reads the same before and after is it guaranteed that no carry happened in between. If they differ, read again.</div></div>
+      <div class="quiz-question"><p>Which is the correct encoding of the <code>pause</code> instruction?</p><div class="options">
+        <button class="option">A newly assigned dedicated opcode</button>
+        <button class="option">An ADDI with rd = x0</button>
+        <button class="option" data-correct>A FENCE with pred = W, succ = 0, rd = rs1 = x0, fm = 0</button>
+        <button class="option">MISC-MEM with funct3 = 001 (fence.i)</button>
+      </div><div class="quiz-explanation">A FENCE with an empty succ set has nothing to order, so it originally has no meaning. That slot was repurposed as a hint. The encoding is 0x0100000F.</div></div>
+      <div class="quiz-question"><p>What is the main reason Zicfiss's <code>sspush</code> uses a Zimop MOP slot?</p><div class="options">
+        <button class="option" data-correct>So that the same binary runs without exceptions even on harts without the extension or with it disabled</button>
+        <button class="option">Because there are not enough encoding bits</button>
+        <button class="option">Because MOPs execute faster</button>
+        <button class="option">So that it can be used only in M-mode</button>
+      </div><div class="quiz-explanation">By default a MOP only writes 0 to rd. sspush has rd = x0, so it has no effect on older harts; the program runs normally, just without protection.</div></div>
+      <div class="quiz-question"><p>For <code>czero.nez a3, a0, a2</code> with a2 = 5 and a0 = 9, what is a3?</p><div class="options">
+        <button class="option" data-correct>0</button>
+        <button class="option">9</button>
+        <button class="option">5</button>
+        <button class="option">14</button>
+      </div><div class="quiz-explanation">czero.nez writes 0 if the condition (rs2) is nonzero (nez). Since a2 = 5 ≠ 0, a3 = 0.</div></div>
+      <div class="quiz-question"><p>After a DMA device writes new data to memory, which CMO must the hart perform before reading that data?</p><div class="options">
+        <button class="option">cbo.clean</button>
+        <button class="option" data-correct>cbo.inval (or cbo.flush)</button>
+        <button class="option">cbo.zero</button>
+        <button class="option">prefetch.w</button>
+      </div><div class="quiz-explanation">The stale copy left in the hart's cache must be discarded so that the next load fetches the new value from memory. flush also discards the copy, so it achieves the same goal. clean works in the hart → device direction.</div></div>
+      <div class="quiz-question"><p>What happens when <code>sspopchk ra</code> finds that the shadow copy differs from ra?</p><div class="options">
+        <button class="option">Only ssp is incremented and execution continues</button>
+        <button class="option">Illegal-instruction exception (cause 2)</button>
+        <button class="option" data-correct>Software-check exception (cause 18), xtval = 3</button>
+        <button class="option">Store/AMO access fault (cause 7)</button>
+      </div><div class="quiz-explanation">xtval 3 is a shadow stack fault and 2 is a landing pad fault. On a mismatch, ssp is not incremented. An access fault occurs when an ordinary store tries to write a shadow-stack page.</div></div>
+      <div class="quiz-question"><p>On RV32 + Zilsd, what is the result of <code>ld x14, 0(a0)</code>?</p><div class="options">
+        <button class="option">x14 receives only the low 32 bits and the high bits are discarded</button>
+        <button class="option">x13 receives the high 32 bits</button>
+        <button class="option" data-correct>x14 receives the low 32 bits and x15 the high 32 bits</button>
+        <button class="option">On a big-endian system, x14 holds the high 32 bits</button>
+      </div><div class="quiz-explanation">rd must be even, and regardless of endianness, the lower-numbered register holds the low bits.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html" target="_blank" rel="noopener">“Zicsr” Extension for CSR Instructions, Version 2.0</a> (ISA Manual v20260120, Vol. I)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/counters.html" target="_blank" rel="noopener">“Zicntr” and “Zihpm” Extensions for Counters, Version 2.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zifencei.html" target="_blank" rel="noopener">“Zifencei” Extension for Instruction-Fetch Fence, Version 2.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zihintntl.html" target="_blank" rel="noopener">“Zihintntl” Version 1.0</a> · <a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zihintpause.html" target="_blank" rel="noopener">“Zihintpause” Version 2.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zimop.html" target="_blank" rel="noopener">“Zimop” and “Zcmop” Extensions, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicond.html" target="_blank" rel="noopener">“Zicond” Extension for Integer Conditional Operations, Version 1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/cmo.html" target="_blank" rel="noopener">“CMO” Extensions for Base Cache Management Operation ISA, Version 1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/unpriv-cfi.html" target="_blank" rel="noopener">Control-flow Integrity (CFI) — Zicfilp · Zicfiss</a> · Privileged side: <a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-cfi.html" target="_blank" rel="noopener">Privileged CFI</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zilsd.html" target="_blank" rel="noopener">“Zilsd”, “Zclsd” Extensions for Load/Store pair for RV32, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html" target="_blank" rel="noopener">“Zawrs” Extension, Version 1.01</a> — low-power waiting instead of spin-waiting (Chapter 10)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Shared helper for this chapter: syntax-colors assembly code.
+   The highlighter in riscv.js misses mnemonics that contain digits (sspush, etc.), so this chapter builds its own.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const REGISTER_NAMES = new Set([
+    "zero", "ra", "sp", "gp", "tp", "fp",
+    "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+    "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+    "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+  ]);
+  const NUMBERED_REGISTER_PATTERN = /^x([0-9]|[12][0-9]|3[01])$/;
+  const TOKEN_PATTERN = /(\s+)|([A-Za-z_.][\w.]*:)|([A-Za-z_.][\w.]*)|(-?0x[0-9a-fA-F]+|-?\d+)|([^\s])/g;
+
+  function escapeHtml(text) {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function isRegisterName(word) {
+    return REGISTER_NAMES.has(word) || NUMBERED_REGISTER_PATTERN.test(word);
+  }
+
+  function highlightLine(line) {
+    const commentIndex = line.indexOf("#");
+    const code = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
+    const comment = commentIndex >= 0 ? line.slice(commentIndex) : "";
+    let html = "";
+    // The first word on the line (after any label) is the mnemonic. Later words are checked for register names.
+    let hasSeenMnemonic = false;
+    let match = TOKEN_PATTERN.exec(code);
+    while (match !== null) {
+      if (match[1]) {
+        html += match[1];
+      } else if (match[2]) {
+        html += '<span class="label">' + escapeHtml(match[2]) + "</span>";
+      } else if (match[3]) {
+        const word = match[3];
+        if (!hasSeenMnemonic) {
+          html += '<span class="keyword">' + escapeHtml(word) + "</span>";
+          hasSeenMnemonic = true;
+        } else if (isRegisterName(word)) {
+          html += '<span class="register">' + word + "</span>";
+        } else {
+          html += escapeHtml(word);
+        }
+      } else if (match[4]) {
+        html += '<span class="number">' + match[4] + "</span>";
+      } else {
+        html += escapeHtml(match[5]);
+      }
+      match = TOKEN_PATTERN.exec(code);
+    }
+    TOKEN_PATTERN.lastIndex = 0;
+    if (comment) html += '<span class="comment">' + escapeHtml(comment) + "</span>";
+    return html;
+  }
+
+  function highlightSource(source) {
+    return source.split("\n").map(highlightLine).join("\n");
+  }
+
+  /* Render a program listing (.program-listing). rows: [{ address, text }] */
+  function renderListing(container, title, rows) {
+    let html = title ? '<div class="listing-title">' + escapeHtml(title) + "</div>" : "";
+    rows.forEach((row, index) => {
+      html += '<div class="row" data-index="' + index + '"><span class="address">' + escapeHtml(row.address || "") + "</span><span>" + highlightLine(row.text) + "</span></div>";
+    });
+    container.innerHTML = html;
+  }
+
+  function markListing(container, currentIndex, options) {
+    const settings = Object.assign({ faultedIndex: -1, skippedIndices: [] }, options || {});
+    container.querySelectorAll(".row").forEach((row) => {
+      const index = Number(row.dataset.index);
+      row.classList.toggle("current", index === currentIndex && index !== settings.faultedIndex);
+      row.classList.toggle("faulted", index === settings.faultedIndex);
+      row.classList.toggle("skipped", settings.skippedIndices.includes(index));
+    });
+  }
+
+  document.querySelectorAll(".codebox[data-highlight]").forEach((box) => {
+    box.innerHTML = highlightSource(box.textContent);
+  });
+
+  window.SmallExtensionsChapter = { highlightLine, renderListing, markListing };
+})();
+
+/* ---------------------------------------------------------------------------
+   Animation: reading the 64-bit cycle counter on RV32.
+   The counter is simplified to increase by 1 per instruction, so that "a carry between the two reads"
+   can be shown exactly, cycle by cycle.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const chapter = window.SmallExtensionsChapter;
+  const LOW_HALF_MODULUS = 1n << 32n;
+  const LOW_HALF_MASK = LOW_HALF_MODULUS - 1n;
+  const HIGH_HALF_AT_START = 0x7n;
+  const CYCLES_PER_INSTRUCTION = 1n;
+  const TIMELINE_CYCLE_COUNT = 10;
+  const AUTO_STEPS_PER_SECOND = 1.4;
+  const FLASH_DURATION_SECONDS = 0.8;
+
+  const PROGRAMS = {
+    loop: [
+      { address: "again:", text: "rdcycleh x3", kind: "readHigh", target: "x3" },
+      { address: "", text: "rdcycle  x2", kind: "readLow", target: "x2" },
+      { address: "", text: "rdcycleh x4", kind: "readHigh", target: "x4" },
+      { address: "", text: "bne x3, x4, again", kind: "compare" },
+    ],
+    highFirst: [
+      { address: "", text: "rdcycleh x3", kind: "readHigh", target: "x3" },
+      { address: "", text: "rdcycle  x2", kind: "readLow", target: "x2" },
+    ],
+    lowFirst: [
+      { address: "", text: "rdcycle  x2", kind: "readLow", target: "x2" },
+      { address: "", text: "rdcycleh x3", kind: "readHigh", target: "x3" },
+    ],
+  };
+
+  const listing = document.getElementById("counter-listing");
+  const description = document.getElementById("counter-description");
+  const runButton = document.getElementById("counter-run");
+  let mode = "loop";
+  let distanceToWrap = 1;
+  let state = null;
+  let flashRemaining = 0;
+  let isAutoRunning = false;
+  let autoAccumulator = 0;
+
+  function startCounterValue() {
+    return (HIGH_HALF_AT_START << 32n) | (LOW_HALF_MODULUS - BigInt(distanceToWrap));
+  }
+
+  function freshState() {
+    return {
+      counter: startCounterValue(),
+      cycleIndex: 0,
+      instructionIndex: 0,
+      registers: { x2: null, x3: null, x4: null },
+      lastWritten: null,
+      trueValueAtLowRead: null,
+      readLog: [],
+      executedCount: 0,
+      loopCount: 1,
+      isDone: false,
+    };
+  }
+
+  function formatSixtyFour(value) {
+    const text = value.toString(16).padStart(16, "0");
+    return "0x" + text.slice(0, 8) + "_" + text.slice(8);
+  }
+  function formatThirtyTwo(value) {
+    return "0x" + value.toString(16).padStart(8, "0");
+  }
+
+  /* Execute one instruction. This is pure logic, so it was also checked under node with the same rules. */
+  function executeOne() {
+    if (state.isDone) return "";
+    const program = PROGRAMS[mode];
+    const instruction = program[state.instructionIndex];
+    let message = "";
+    const highHalf = state.counter >> 32n;
+    const lowHalf = state.counter & LOW_HALF_MASK;
+    if (instruction.kind === "readHigh") {
+      state.registers[instruction.target] = highHalf;
+      state.lastWritten = instruction.target;
+      state.readLog.push({ cycle: state.cycleIndex, kind: "H", target: instruction.target });
+      message = "<code>" + instruction.text.trim() + "</code>: upper 32 bits at this moment = <b>" + formatThirtyTwo(highHalf) + "</b>.";
+    } else if (instruction.kind === "readLow") {
+      state.registers[instruction.target] = lowHalf;
+      state.lastWritten = instruction.target;
+      state.trueValueAtLowRead = state.counter;
+      state.readLog.push({ cycle: state.cycleIndex, kind: "L", target: instruction.target });
+      message = "<code>" + instruction.text.trim() + "</code>: lower 32 bits at this moment = <b>" + formatThirtyTwo(lowHalf) + "</b>.";
+    } else {
+      state.lastWritten = null;
+      if (state.registers.x3 !== state.registers.x4) {
+        message = "x3(" + formatThirtyTwo(state.registers.x3) + ") ≠ x4(" + formatThirtyTwo(state.registers.x4) + ") — a carry happened in between. <b>Go back to again and read once more.</b>";
+        state.instructionIndex = -1;
+        state.loopCount += 1;
+      } else {
+        message = "x3 = x4, so no carry happened in between. <b>x3:x2 is a correct value from a single moment.</b>";
+        state.isDone = true;
+      }
+    }
+    state.executedCount += 1;
+    state.counter += CYCLES_PER_INSTRUCTION;
+    state.cycleIndex += 1;
+    state.instructionIndex += 1;
+    if (state.instructionIndex >= program.length) state.isDone = true;
+    if (state.isDone && mode !== "loop") message += " Both reads are done.";
+    return message;
+  }
+
+  function resultValue() {
+    if (state.registers.x3 === null || state.registers.x2 === null) return null;
+    return (state.registers.x3 << 32n) | state.registers.x2;
+  }
+
+  function renderReadout() {
+    const result = resultValue();
+    document.getElementById("counter-count").textContent = state.executedCount + (mode === "loop" ? " (passes: " + state.loopCount + ")" : "");
+    if (!state.isDone || result === null) {
+      document.getElementById("counter-true-value").textContent = state.trueValueAtLowRead === null ? "—" : formatSixtyFour(state.trueValueAtLowRead);
+      document.getElementById("counter-read-value").textContent = "—";
+      document.getElementById("counter-error").textContent = "—";
+      return;
+    }
+    const error = result - state.trueValueAtLowRead;
+    document.getElementById("counter-true-value").textContent = formatSixtyFour(state.trueValueAtLowRead);
+    document.getElementById("counter-read-value").textContent = formatSixtyFour(result);
+    let errorText = "0 (exact)";
+    if (error !== 0n) {
+      const sign = error > 0n ? "+" : "−";
+      const magnitude = error > 0n ? error : -error;
+      errorText = sign + magnitude.toString() + (magnitude === LOW_HALF_MODULUS ? " (= 2³²)" : "");
+    }
+    document.getElementById("counter-error").textContent = errorText;
+  }
+
+  function draw(context, width, height, colors) {
+    const padding = 14;
+    const isNarrow = width < 420;
+    const boxGap = 8;
+    const boxWidth = (width - padding * 2 - boxGap) / 2;
+    const highHalf = state.counter >> 32n;
+    const lowHalf = state.counter & LOW_HALF_MASK;
+    book.drawText(context, "cycle counter (64-bit, right now)", padding, 16, { size: 12, color: colors.faint, bold: true });
+    const flashAmount = Math.max(0, flashRemaining / FLASH_DURATION_SECONDS);
+    // The two boxes: upper and lower halves
+    [["cycleh (bits 63–32)", highHalf, colors.violet, colors.violetSoft], ["cycle (bits 31–0)", lowHalf, colors.accent, colors.accentSoft]].forEach((entry, index) => {
+      const x = padding + index * (boxWidth + boxGap);
+      book.roundedRectangle(context, x, 28, boxWidth, 52, 8);
+      context.fillStyle = entry[3];
+      context.fill();
+      context.lineWidth = 1 + flashAmount * 2;
+      context.strokeStyle = entry[2];
+      context.stroke();
+      book.drawText(context, entry[0], x + 8, 40, { size: 11, color: colors.dim });
+      book.drawText(context, formatThirtyTwo(entry[1]), x + 8, 64, { size: isNarrow ? 13 : 16, bold: true, mono: true, color: colors.text });
+    });
+    // Timeline: last digits of the lower half per cycle, and when each read happened
+    const timelineTop = 112;
+    const cellWidth = (width - padding * 2) / TIMELINE_CYCLE_COUNT;
+    book.drawText(context, "cycle →  (in each cell: last two hex digits of the lower 32 bits)", padding, timelineTop - 14, { size: 11, color: colors.faint });
+    const startValue = startCounterValue();
+    for (let cycle = 0; cycle < TIMELINE_CYCLE_COUNT; cycle += 1) {
+      const value = startValue + BigInt(cycle);
+      const x = padding + cycle * cellWidth;
+      const isPast = cycle < state.cycleIndex;
+      const isNow = cycle === state.cycleIndex;
+      book.roundedRectangle(context, x + 1, timelineTop, cellWidth - 2, 30, 5);
+      if (isNow) context.fillStyle = colors.goldSoft;
+      else if (isPast) context.fillStyle = colors.surface2;
+      else context.fillStyle = colors.surface;
+      context.fill();
+      if (isNow) { context.strokeStyle = colors.gold; context.lineWidth = 2; context.stroke(); }
+      const lowText = (value & 0xFFn).toString(16).padStart(2, "0");
+      book.drawText(context, lowText, x + cellWidth / 2, timelineTop + 15, { size: 12, mono: true, align: "center", color: (value >> 32n) > HIGH_HALF_AT_START ? colors.violet : colors.text });
+    }
+    // Carry boundary line
+    const wrapX = padding + distanceToWrap * cellWidth;
+    context.save();
+    context.strokeStyle = colors.bad;
+    context.lineWidth = 2;
+    context.setLineDash([4, 3]);
+    context.beginPath();
+    context.moveTo(wrapX, timelineTop - 6);
+    context.lineTo(wrapX, timelineTop + 66);
+    context.stroke();
+    context.restore();
+    book.drawText(context, "carry: upper +1", Math.min(wrapX + 4, width - padding - 96), timelineTop + 60, { size: 11, color: colors.bad, bold: true });
+    // Mark the moments when reads happened
+    const readsPerCycle = {};
+    state.readLog.forEach((entry) => {
+      const stackIndex = readsPerCycle[entry.cycle] || 0;
+      readsPerCycle[entry.cycle] = stackIndex + 1;
+      const x = padding + entry.cycle * cellWidth + cellWidth / 2;
+      const y = timelineTop + 42 + stackIndex * 14;
+      const color = entry.kind === "H" ? colors.violet : colors.teal;
+      book.drawText(context, (entry.kind === "H" ? "H" : "L") + (isNarrow ? "" : " " + entry.target), x, y, { size: 11, bold: true, align: "center", color: color });
+    });
+    // Registers
+    const registerTop = timelineTop + 92;
+    const registerNames = mode === "loop" ? ["x3", "x2", "x4"] : ["x3", "x2"];
+    const registerWidth = (width - padding * 2 - boxGap * (registerNames.length - 1)) / registerNames.length;
+    registerNames.forEach((name, index) => {
+      const x = padding + index * (registerWidth + boxGap);
+      const value = state.registers[name];
+      const isFresh = state.lastWritten === name;
+      book.roundedRectangle(context, x, registerTop, registerWidth, 46, 8);
+      context.fillStyle = isFresh ? colors.goldSoft : colors.elevated;
+      context.fill();
+      context.strokeStyle = isFresh ? colors.gold : colors.border;
+      context.lineWidth = 1;
+      context.stroke();
+      book.drawText(context, name + (name === "x2" ? " (low)" : " (high)"), x + 8, registerTop + 13, { size: 11, color: colors.faint });
+      book.drawText(context, value === null ? "—" : formatThirtyTwo(value), x + 8, registerTop + 32, { size: isNarrow ? 11 : 14, bold: true, mono: true, color: colors.text });
+    });
+    if (state.isDone) {
+      const result = resultValue();
+      const isCorrect = result !== null && result === state.trueValueAtLowRead;
+      const message = isCorrect ? "Result matches the true value" : "Result is off by 2³²";
+      book.drawText(context, message, width / 2, registerTop + 66, { size: 13, bold: true, align: "center", color: isCorrect ? colors.ok : colors.bad });
+    }
+  }
+
+  state = freshState();
+  const canvas = book.createCanvas(document.getElementById("counter-canvas"), draw, { aspectRatio: 0.55, minimumHeight: 290, maximumHeight: 300 });
+
+  function renderListingState() {
+    chapter.renderListing(listing, mode === "loop" ? "Spec's three-read loop" : "Naive: read each half once", PROGRAMS[mode]);
+    chapter.markListing(listing, state.isDone ? -1 : state.instructionIndex);
+  }
+
+  function step() {
+    if (state.isDone) { stopAuto(); return; }
+    const message = executeOne();
+    description.innerHTML = message;
+    flashRemaining = FLASH_DURATION_SECONDS;
+    chapter.markListing(listing, state.isDone ? -1 : state.instructionIndex);
+    renderReadout();
+    canvas.redraw();
+    if (state.isDone) stopAuto();
+  }
+
+  function reset() {
+    stopAuto();
+    state = freshState();
+    renderListingState();
+    renderReadout();
+    description.innerHTML = "Press <b>Step</b> to begin. The lower 32 bits wrap to 0 after " + distanceToWrap + " cycle(s).";
+    canvas.redraw();
+  }
+
+  function stopAuto() {
+    isAutoRunning = false;
+    runButton.textContent = "Auto run";
+  }
+
+  book.animationLoop(document.getElementById("counter-sim"), (deltaSeconds) => {
+    let shouldRedraw = false;
+    if (flashRemaining > 0) {
+      flashRemaining = Math.max(0, flashRemaining - deltaSeconds);
+      shouldRedraw = true;
+    }
+    if (isAutoRunning) {
+      autoAccumulator += deltaSeconds * AUTO_STEPS_PER_SECOND;
+      if (autoAccumulator >= 1) {
+        autoAccumulator = 0;
+        step();
+      }
+    }
+    if (shouldRedraw) canvas.redraw();
+  });
+
+  document.getElementById("counter-step").addEventListener("click", () => { stopAuto(); step(); });
+  runButton.addEventListener("click", () => {
+    if (isAutoRunning) { stopAuto(); return; }
+    if (state.isDone) reset();
+    isAutoRunning = true;
+    autoAccumulator = 1;
+    runButton.textContent = "Pause";
+  });
+  document.getElementById("counter-reset").addEventListener("click", reset);
+  state = freshState();
+  book.segmented("counter-mode", (value) => { mode = value; reset(); });
+  book.range("counter-distance", (value) => { distanceToWrap = value; reset(); }, (value) => value + " cycles");
+})();
+
+/* ---------------------------------------------------------------------------
+   Zicond simulator: runs a branchless select and branching code side by side,
+   and compares the misprediction penalty on a five-stage pipeline timing chart.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const chapter = window.SmallExtensionsChapter;
+  const STAGE_NAMES = ["IF", "ID", "EX", "MEM", "WB"];
+  const STAGE_COUNT = STAGE_NAMES.length;
+  const CURSOR_CYCLES_PER_SECOND = 3;
+  const CURSOR_PAUSE_CYCLES = 3;
+  const LABEL_FONT_SIZE = 11;
+
+  let form = "nonzero";
+  let isMispredicted = false;
+  let penalty = 2;
+  let stepIndex = 0;
+  let cursorCycle = 0;
+
+  const toInteger = (value) => {
+    const parsed = Number.parseInt(value, 10);
+    return Number.isFinite(parsed) ? parsed | 0 : 0;
+  };
+  function readInputs() {
+    return {
+      condition: toInteger(document.getElementById("zicond-condition").value),
+      first: toInteger(document.getElementById("zicond-first").value),
+      second: toInteger(document.getElementById("zicond-second").value),
+    };
+  }
+
+  /* Branchless code. In the nonzero form, pick a0 when a2≠0, otherwise a1. */
+  function branchlessProgram() {
+    if (form === "nonzero") {
+      return [
+        { text: "czero.eqz a3, a0, a2", run: (registers) => { registers.a3 = registers.a2 === 0 ? 0 : registers.a0; } },
+        { text: "czero.nez t0, a1, a2", run: (registers) => { registers.t0 = registers.a2 !== 0 ? 0 : registers.a1; } },
+        { text: "add       a3, a3, t0", run: (registers) => { registers.a3 = (registers.a3 + registers.t0) | 0; } },
+      ];
+    }
+    return [
+      { text: "czero.nez a3, a0, a2", run: (registers) => { registers.a3 = registers.a2 !== 0 ? 0 : registers.a0; } },
+      { text: "czero.eqz t0, a1, a2", run: (registers) => { registers.t0 = registers.a2 === 0 ? 0 : registers.a1; } },
+      { text: "add       a3, a3, t0", run: (registers) => { registers.a3 = (registers.a3 + registers.t0) | 0; } },
+    ];
+  }
+
+  /* Listing of the branching code, and the line numbers actually taken for the given condition */
+  function branchyProgram(condition) {
+    const branchMnemonic = form === "nonzero" ? "beqz" : "bnez";
+    const rows = [
+      { address: "", text: branchMnemonic + " a2, else" },
+      { address: "", text: "mv   a3, a0" },
+      { address: "", text: "j    done" },
+      { address: "else:", text: "mv   a3, a1" },
+      { address: "done:", text: "" },
+    ];
+    const choosesFirst = form === "nonzero" ? condition !== 0 : condition === 0;
+    const path = choosesFirst ? [0, 1, 2] : [0, 3];
+    return { rows, path, choosesFirst };
+  }
+
+  function computeTimeline(inputs) {
+    const branchless = branchlessProgram().map((instruction, index) => ({ text: instruction.text, issueCycle: index, isCancelled: false }));
+    const branchy = branchyProgram(inputs.condition);
+    const branchyRows = [];
+    let issueCycle = 0;
+    branchy.path.forEach((rowIndex, pathIndex) => {
+      branchyRows.push({ text: branchy.rows[rowIndex].text, issueCycle: issueCycle, isCancelled: false });
+      issueCycle += 1;
+      // The first line is the branch. On a misprediction, discarding the wrongly fetched instructions delays things by the penalty.
+      if (pathIndex === 0 && isMispredicted) {
+        branchyRows.push({ text: "Squash wrongly fetched instrs", issueCycle: issueCycle, isCancelled: true, width: penalty });
+        issueCycle += penalty;
+      }
+    });
+    const lastBranchless = branchless[branchless.length - 1].issueCycle + STAGE_COUNT;
+    const lastBranchy = branchyRows.filter((row) => !row.isCancelled).reduce((maximum, row) => Math.max(maximum, row.issueCycle + STAGE_COUNT), 0);
+    return { branchless, branchyRows, branchlessCycles: lastBranchless, branchyCycles: lastBranchy, choosesFirst: branchy.choosesFirst, pathLength: branchy.path.length };
+  }
+
+  function averageBranchyCycles(timeline) {
+    const correctCycles = timeline.pathLength + STAGE_COUNT - 1;
+    return (correctCycles + correctCycles + penalty) / 2;
+  }
+
+  const branchlessListing = document.getElementById("zicond-branchless-listing");
+  const branchyListing = document.getElementById("zicond-branchy-listing");
+  const description = document.getElementById("zicond-description");
+  let branchlessRegisters = null;
+  let branchyRegisters = null;
+  let branchyPathPosition = 0;
+
+  function renderRegisters(containerId, registers, names, changedName) {
+    document.getElementById(containerId).innerHTML = names.map((name) => {
+      const isChanged = name === changedName;
+      return '<div class="cell' + (isChanged ? " changed" : "") + '"><div class="cell-name"><span>' + name + '</span></div><div class="cell-value">' + registers[name] + "</div></div>";
+    }).join("");
+  }
+
+  function resetExecution() {
+    const inputs = readInputs();
+    stepIndex = 0;
+    branchyPathPosition = 0;
+    branchlessRegisters = { a0: inputs.first, a1: inputs.second, a2: inputs.condition, a3: 0, t0: 0 };
+    branchyRegisters = { a0: inputs.first, a1: inputs.second, a2: inputs.condition, a3: 0 };
+    chapter.renderListing(branchlessListing, "Zicond: branchless", branchlessProgram().map((instruction) => ({ address: "", text: instruction.text })));
+    const branchy = branchyProgram(inputs.condition);
+    chapter.renderListing(branchyListing, "Branching code", branchy.rows);
+    chapter.markListing(branchlessListing, 0);
+    chapter.markListing(branchyListing, branchy.path[0]);
+    renderRegisters("zicond-branchless-registers", branchlessRegisters, ["a2", "a3", "t0"], null);
+    renderRegisters("zicond-branchy-registers", branchyRegisters, ["a2", "a3"], null);
+    document.getElementById("zicond-result").textContent = "—";
+    description.innerHTML = "Pick values and press <b>Step</b> to run the two code sequences side by side. The left side is always the same three instructions; the right side takes a different path depending on the condition.";
+    updateReadout();
+  }
+
+  function step() {
+    const inputs = readInputs();
+    const program = branchlessProgram();
+    const branchy = branchyProgram(inputs.condition);
+    if (stepIndex >= program.length) {
+      description.innerHTML = "Both sequences are done. Result a3 = <b>" + branchlessRegisters.a3 + "</b> (branching code: " + branchyRegisters.a3 + "). Press <b>Reset</b> to try again.";
+      return;
+    }
+    program[stepIndex].run(branchlessRegisters);
+    const changedName = stepIndex === 1 ? "t0" : "a3";
+    let branchyMessage = "";
+    if (branchyPathPosition < branchy.path.length) {
+      const rowIndex = branchy.path[branchyPathPosition];
+      const text = branchy.rows[rowIndex].text;
+      if (rowIndex === 0) {
+        branchyMessage = "Branching code: <code>" + text + "</code> → " + (branchy.choosesFirst ? "not taken, falls through" : "taken to else") + (isMispredicted ? " (<b>mispredicted!</b> the pipeline is flushed)" : " (predicted correctly)") + ".";
+      } else if (rowIndex === 1) {
+        branchyRegisters.a3 = branchyRegisters.a0;
+        branchyMessage = "Branching code: <code>mv a3, a0</code>.";
+      } else if (rowIndex === 3) {
+        branchyRegisters.a3 = branchyRegisters.a1;
+        branchyMessage = "Branching code: <code>mv a3, a1</code>.";
+      } else {
+        branchyMessage = "Branching code: <code>j done</code> skips the else part.";
+      }
+      branchyPathPosition += 1;
+    } else {
+      branchyMessage = "The branching code has already finished (its path was shorter).";
+    }
+    description.innerHTML = "Zicond: <code>" + program[stepIndex].text.replace(/\s+/g, " ") + "</code> → " + changedName + " = <b>" + branchlessRegisters[changedName] + "</b>. " + branchyMessage;
+    stepIndex += 1;
+    chapter.markListing(branchlessListing, stepIndex < program.length ? stepIndex : -1);
+    const nextBranchyRow = branchyPathPosition < branchy.path.length ? branchy.path[branchyPathPosition] : -1;
+    const skippedRows = [1, 2, 3].filter((rowIndex) => !branchy.path.includes(rowIndex));
+    chapter.markListing(branchyListing, nextBranchyRow, { skippedIndices: branchyPathPosition > 0 ? skippedRows : [] });
+    renderRegisters("zicond-branchless-registers", branchlessRegisters, ["a2", "a3", "t0"], changedName);
+    renderRegisters("zicond-branchy-registers", branchyRegisters, ["a2", "a3"], "a3");
+    if (stepIndex >= program.length) document.getElementById("zicond-result").textContent = String(branchlessRegisters.a3);
+  }
+
+  function updateReadout() {
+    const timeline = computeTimeline(readInputs());
+    document.getElementById("zicond-branchless-cycles").textContent = timeline.branchlessCycles;
+    document.getElementById("zicond-branchy-cycles").textContent = timeline.branchyCycles + (isMispredicted ? " (mispredict)" : " (hit)");
+    document.getElementById("zicond-average-cycles").textContent = averageBranchyCycles(timeline).toFixed(1);
+  }
+
+  /* On narrow screens, truncate instruction text with an ellipsis so it does not cover the pipeline cells */
+  function fitText(context, text, maximumWidth, fontFamily) {
+    context.font = "400 " + LABEL_FONT_SIZE + "px " + fontFamily;
+    if (context.measureText(text).width <= maximumWidth) return text;
+    let shortened = text;
+    while (shortened.length > 1 && context.measureText(shortened + "…").width > maximumWidth) {
+      shortened = shortened.slice(0, -1);
+    }
+    return shortened.trimEnd() + "…";
+  }
+
+  function drawPanel(context, title, rows, top, labelWidth, cellWidth, colors, totalCycles) {
+    const rowHeight = 22;
+    book.drawText(context, title + " — " + totalCycles + " cycles", 12, top + 9, { size: 12, bold: true, color: colors.text });
+    rows.forEach((row, rowIndex) => {
+      const y = top + 22 + rowIndex * (rowHeight + 4);
+      const label = fitText(context, row.text.replace(/\s+/g, " "), labelWidth - 18, row.isCancelled ? colors.font : colors.mono);
+      book.drawText(context, label, 12, y + rowHeight / 2, { size: 11, mono: !row.isCancelled, color: row.isCancelled ? colors.bad : colors.dim });
+      if (row.isCancelled) {
+        const x = labelWidth + row.issueCycle * cellWidth;
+        context.save();
+        context.globalAlpha = 0.9;
+        book.roundedRectangle(context, x + 1, y, row.width * cellWidth - 2, rowHeight, 4);
+        context.fillStyle = colors.badSoft;
+        context.fill();
+        context.strokeStyle = colors.bad;
+        context.setLineDash([4, 3]);
+        context.stroke();
+        context.restore();
+        if (row.width * cellWidth > 70) book.drawText(context, "penalty " + row.width, x + row.width * cellWidth / 2, y + rowHeight / 2, { size: 11, bold: true, align: "center", color: colors.bad });
+        return;
+      }
+      for (let stage = 0; stage < STAGE_COUNT; stage += 1) {
+        const cycle = row.issueCycle + stage;
+        const x = labelWidth + cycle * cellWidth;
+        const hasPassed = cycle < cursorCycle;
+        book.roundedRectangle(context, x + 1, y, cellWidth - 2, rowHeight, 3);
+        context.fillStyle = hasPassed ? colors.accent : colors.accentSoft;
+        context.fill();
+        if (cellWidth >= 22) {
+          book.drawText(context, STAGE_NAMES[stage], x + cellWidth / 2, y + rowHeight / 2, { size: 10, bold: true, align: "center", color: hasPassed ? colors.onAccent : colors.accent });
+        }
+      }
+    });
+    return top + 22 + rows.length * (rowHeight + 4);
+  }
+
+  function draw(context, width, height, colors) {
+    const timeline = computeTimeline(readInputs());
+    const maximumCycles = Math.max(timeline.branchlessCycles, timeline.branchyCycles) + 1;
+    const labelWidth = Math.min(170, Math.max(118, width * 0.3));
+    const cellWidth = (width - labelWidth - 10) / maximumCycles;
+    const panelBottom = drawPanel(context, "Zicond (branchless)", timeline.branchless, 8, labelWidth, cellWidth, colors, timeline.branchlessCycles);
+    drawPanel(context, "Branching code (" + (isMispredicted ? "mispredicted" : "predicted") + ")", timeline.branchyRows, panelBottom + 14, labelWidth, cellWidth, colors, timeline.branchyCycles);
+    // Cycle ticks and cursor
+    const axisY = height - 14;
+    for (let cycle = 0; cycle <= maximumCycles; cycle += 1) {
+      const x = labelWidth + cycle * cellWidth;
+      const isLabelled = cellWidth >= 16 || cycle % 2 === 0;
+      if (isLabelled && cycle < maximumCycles) book.drawText(context, String(cycle + 1), x + cellWidth / 2, axisY, { size: 10, align: "center", color: colors.faint });
+    }
+    const cursorX = labelWidth + Math.min(cursorCycle, maximumCycles) * cellWidth;
+    context.save();
+    context.strokeStyle = colors.gold;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(cursorX, 4);
+    context.lineTo(cursorX, height - 24);
+    context.stroke();
+    context.restore();
+  }
+
+  const canvas = book.createCanvas(document.getElementById("zicond-canvas"), draw, { aspectRatio: 0.42, minimumHeight: 270, maximumHeight: 300 });
+
+  book.animationLoop(document.getElementById("zicond-sim"), (deltaSeconds) => {
+    const timeline = computeTimeline(readInputs());
+    const maximumCycles = Math.max(timeline.branchlessCycles, timeline.branchyCycles) + 1;
+    cursorCycle += deltaSeconds * CURSOR_CYCLES_PER_SECOND;
+    if (cursorCycle > maximumCycles + CURSOR_PAUSE_CYCLES) cursorCycle = 0;
+    canvas.redraw();
+  });
+
+  function onSettingsChanged() {
+    updateReadout();
+    canvas.redraw();
+  }
+  ["zicond-condition", "zicond-first", "zicond-second"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => { resetExecution(); onSettingsChanged(); });
+  });
+  document.getElementById("zicond-step").addEventListener("click", step);
+  document.getElementById("zicond-reset").addEventListener("click", () => { resetExecution(); onSettingsChanged(); });
+  book.segmented("zicond-form", (value) => { form = value; resetExecution(); onSettingsChanged(); });
+  book.segmented("zicond-prediction", (value) => { isMispredicted = value === "miss"; onSettingsChanged(); });
+  book.range("zicond-penalty", (value) => { penalty = value; onSettingsChanged(); }, (value) => value + " cycles");
+})();
+
+/* ---------------------------------------------------------------------------
+   CMO lab: four cache blocks, memory, and a DMA device outside the coherence domain.
+   The block size (64 bytes) is only an example; the real size varies by implementation.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const BLOCK_ADDRESSES = ["0x1000", "0x1040", "0x1080", "0x10C0"];
+  const PACKET_SPEED_PER_SECOND = 1.5;
+  const INITIAL_MEMORY = ["10", "20", "30", "40"];
+
+  let selectedBlock = 1;
+  let state = null;
+  let packets = [];
+  let loop = null;
+
+  function freshState() {
+    return {
+      cache: [
+        { isValid: true, isDirty: false, value: "10" },
+        { isValid: true, isDirty: true, value: "2A" },
+        { isValid: false, isDirty: false, value: "--" },
+        { isValid: false, isDirty: false, value: "--" },
+      ],
+      memory: INITIAL_MEMORY.slice(),
+      nextHartValue: 0xB1,
+      nextDeviceValue: 0xD1,
+      deviceLastRead: null,
+    };
+  }
+
+  const description = document.getElementById("cmo-description");
+
+  /* Coordinates are recomputed from the width on every draw */
+  function layout(width) {
+    const padding = 12;
+    const columnWidth = (width - padding * 2) / 4;
+    return {
+      padding,
+      columnWidth,
+      hartY: 8, hartHeight: 34,
+      cacheY: 64, cacheHeight: 76,
+      memoryY: 190, memoryHeight: 54,
+      deviceY: 286, deviceHeight: 40,
+      columnCenter: (index) => padding + columnWidth * index + columnWidth / 2,
+    };
+  }
+
+  function addPacket(from, to, label, color) {
+    const isAnimating = loop && loop.isRunning();
+    if (!isAnimating) return;
+    packets.push({ from, to, label, color, progress: 0 });
+  }
+
+  function hartView(block) {
+    const line = state.cache[block];
+    return line.isValid ? line.value : state.memory[block];
+  }
+
+  function act(action) {
+    const block = selectedBlock;
+    const line = state.cache[block];
+    const address = BLOCK_ADDRESSES[block];
+    let message = "";
+    if (action === "store") {
+      const value = state.nextHartValue.toString(16).toUpperCase();
+      state.nextHartValue = state.nextHartValue >= 0xBF ? 0xB1 : state.nextHartValue + 1;
+      line.isValid = true;
+      line.isDirty = true;
+      line.value = value;
+      addPacket("hart", "cache", value, "accent");
+      message = "The hart wrote <b>" + value + "</b> to block " + address + ". Only the cached copy changed (D=1); memory still holds " + state.memory[block] + ".";
+    } else if (action === "load") {
+      if (line.isValid) {
+        addPacket("cache", "hart", line.value, "accent");
+        message = "Cache hit: the hart reads the cached copy <b>" + line.value + "</b> without looking at memory.";
+      } else {
+        line.isValid = true;
+        line.isDirty = false;
+        line.value = state.memory[block];
+        addPacket("memory", "cache", line.value, "teal");
+        message = "Cache miss: <b>" + line.value + "</b> is fetched from memory into the cache (V=1, D=0).";
+      }
+    } else if (action === "clean") {
+      if (line.isValid && line.isDirty) {
+        state.memory[block] = line.value;
+        line.isDirty = false;
+        addPacket("cache", "memory", line.value, "gold");
+        message = "<code>cbo.clean</code>: the modified copy <b>" + line.value + "</b> was written back to memory. The copy remains, now with D=0.";
+      } else {
+        message = "<code>cbo.clean</code>: there is no modified copy, so nothing needs to be written back.";
+      }
+    } else if (action === "flush") {
+      if (line.isValid && line.isDirty) {
+        state.memory[block] = line.value;
+        addPacket("cache", "memory", line.value, "gold");
+        message = "<code>cbo.flush</code>: first wrote <b>" + line.value + "</b> back to memory (clean), then discarded the copy (inval).";
+      } else if (line.isValid) {
+        message = "<code>cbo.flush</code>: the copy was clean, so it was simply discarded with nothing to write back.";
+      } else {
+        message = "<code>cbo.flush</code>: there is no copy in the cache, so there is nothing to do.";
+      }
+      line.isValid = false;
+      line.isDirty = false;
+      line.value = "--";
+    } else if (action === "inval") {
+      if (line.isValid && line.isDirty) {
+        message = "⚠️ <code>cbo.inval</code>: the value <b>" + line.value + "</b> written by the hart <b>vanished</b> without ever reaching memory. The memory value " + state.memory[block] + " is visible again.";
+      } else if (line.isValid) {
+        message = "<code>cbo.inval</code>: the copy was discarded. The next load reads fresh from memory.";
+      } else {
+        message = "<code>cbo.inval</code>: there is no copy in the cache, so there is nothing to do.";
+      }
+      line.isValid = false;
+      line.isDirty = false;
+      line.value = "--";
+    } else if (action === "zero") {
+      line.isValid = true;
+      line.isDirty = true;
+      line.value = "00";
+      addPacket("hart", "cache", "00", "accent");
+      message = "<code>cbo.zero</code>: stored 0 to every byte of the block. Here the block is allocated in the cache as zeros (D=1). Not having to read memory first is the advantage over an ordinary store loop.";
+    } else if (action === "deviceWrite") {
+      const value = state.nextDeviceValue.toString(16).toUpperCase();
+      state.nextDeviceValue = state.nextDeviceValue >= 0xDF ? 0xD1 : state.nextDeviceValue + 1;
+      state.memory[block] = value;
+      addPacket("device", "memory", value, "violet");
+      message = "The DMA device wrote <b>" + value + "</b> to memory at " + address + "." + (line.isValid ? " The hart's cache still holds the old copy " + line.value + ", so the hart cannot see the new value. A <code>cbo.inval</code> is needed." : " The hart's cache has no copy, so the next load will read the new value.");
+    } else if (action === "deviceRead") {
+      state.deviceLastRead = state.memory[block];
+      addPacket("memory", "device", state.memory[block], "violet");
+      if (line.isValid && line.isDirty) {
+        message = "The DMA device read <b>" + state.memory[block] + "</b> from memory. But the hart's latest value is " + line.value + ", in the cache. The device saw a <b>stale value</b>. A <code>cbo.clean</code> is needed first.";
+      } else {
+        message = "The DMA device read <b>" + state.memory[block] + "</b> from memory. It matches what the hart sees.";
+      }
+    }
+    description.innerHTML = message;
+    renderReadout();
+    canvas.redraw();
+  }
+
+  function renderReadout() {
+    const block = selectedBlock;
+    const hartValue = hartView(block);
+    const deviceValue = state.memory[block];
+    document.getElementById("cmo-hart-view").textContent = hartValue;
+    document.getElementById("cmo-device-view").textContent = deviceValue;
+    document.getElementById("cmo-agreement").textContent = hartValue === deviceValue ? "Yes" : "No";
+  }
+
+  function anchorPoint(geometry, place, block) {
+    const x = geometry.columnCenter(block);
+    if (place === "hart") return { x, y: geometry.hartY + geometry.hartHeight };
+    if (place === "cache") return { x, y: geometry.cacheY + geometry.cacheHeight / 2 };
+    if (place === "memory") return { x, y: geometry.memoryY + geometry.memoryHeight / 2 };
+    return { x, y: geometry.deviceY };
+  }
+
+  function draw(context, width, height, colors) {
+    const geometry = layout(width);
+    const isNarrow = width < 460;
+    // Hart
+    book.roundedRectangle(context, geometry.padding, geometry.hartY, width - geometry.padding * 2, geometry.hartHeight, 8);
+    context.fillStyle = colors.surface;
+    context.fill();
+    book.drawText(context, "Hart (load / store / cbo.*)", width / 2, geometry.hartY + geometry.hartHeight / 2, { size: 12, bold: true, align: "center", color: colors.text });
+    book.drawText(context, "Cache", geometry.padding, geometry.cacheY - 8, { size: 11, bold: true, color: colors.faint });
+    book.drawText(context, "Memory", geometry.padding, geometry.memoryY - 8, { size: 11, bold: true, color: colors.faint });
+    for (let block = 0; block < 4; block += 1) {
+      const x = geometry.padding + geometry.columnWidth * block + 3;
+      const boxWidth = geometry.columnWidth - 6;
+      const line = state.cache[block];
+      const isSelected = block === selectedBlock;
+      // Cache line
+      book.roundedRectangle(context, x, geometry.cacheY, boxWidth, geometry.cacheHeight, 8);
+      if (!line.isValid) context.fillStyle = colors.surface;
+      else if (line.isDirty) context.fillStyle = colors.goldSoft;
+      else context.fillStyle = colors.accentSoft;
+      context.fill();
+      context.strokeStyle = isSelected ? colors.accent : colors.border;
+      context.lineWidth = isSelected ? 2.5 : 1;
+      context.stroke();
+      book.drawText(context, BLOCK_ADDRESSES[block], x + boxWidth / 2, geometry.cacheY + 13, { size: isNarrow ? 10 : 11, mono: true, align: "center", color: colors.faint });
+      book.drawText(context, "V=" + (line.isValid ? 1 : 0) + " D=" + (line.isDirty ? 1 : 0), x + boxWidth / 2, geometry.cacheY + 32, { size: isNarrow ? 10 : 12, mono: true, align: "center", color: line.isDirty ? colors.gold : colors.dim, bold: line.isDirty });
+      book.drawText(context, line.isValid ? line.value : "empty", x + boxWidth / 2, geometry.cacheY + 56, { size: line.isValid ? 18 : 11, bold: line.isValid, mono: line.isValid, align: "center", color: line.isValid ? colors.text : colors.faint });
+      // Memory block
+      book.roundedRectangle(context, x, geometry.memoryY, boxWidth, geometry.memoryHeight, 8);
+      context.fillStyle = colors.elevated;
+      context.fill();
+      context.strokeStyle = isSelected ? colors.accent : colors.border;
+      context.lineWidth = isSelected ? 2.5 : 1;
+      context.stroke();
+      book.drawText(context, state.memory[block], x + boxWidth / 2, geometry.memoryY + geometry.memoryHeight / 2, { size: 18, bold: true, mono: true, align: "center", color: colors.text });
+      const isStale = line.isValid && line.value !== state.memory[block];
+      if (isStale) book.drawText(context, line.isDirty ? "memory stale" : "cache stale", x + boxWidth / 2, geometry.memoryY - 10, { size: 10, bold: true, align: "center", color: colors.bad });
+      // Connecting lines
+      context.strokeStyle = colors.border;
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(x + boxWidth / 2, geometry.cacheY + geometry.cacheHeight);
+      context.lineTo(x + boxWidth / 2, geometry.memoryY - 18);
+      context.stroke();
+    }
+    // DMA device
+    book.roundedRectangle(context, geometry.padding, geometry.deviceY, width - geometry.padding * 2, geometry.deviceHeight, 8);
+    context.fillStyle = colors.violetSoft;
+    context.fill();
+    const deviceText = "DMA device (cannot see caches)" + (state.deviceLastRead ? " · last value read " + state.deviceLastRead : "");
+    book.drawText(context, deviceText, width / 2, geometry.deviceY + geometry.deviceHeight / 2, { size: isNarrow ? 11 : 12, bold: true, align: "center", color: colors.violet });
+    // Moving data packet
+    packets.forEach((packet) => {
+      const from = anchorPoint(geometry, packet.from, selectedBlock);
+      const to = anchorPoint(geometry, packet.to, selectedBlock);
+      const fraction = book.easeInOut(Math.min(1, packet.progress));
+      const x = book.linearInterpolate(from.x, to.x, fraction);
+      const y = book.linearInterpolate(from.y, to.y, fraction);
+      book.roundedRectangle(context, x - 20, y - 11, 40, 22, 6);
+      context.fillStyle = colors[packet.color] || colors.accent;
+      context.fill();
+      book.drawText(context, packet.label, x, y, { size: 12, bold: true, mono: true, align: "center", color: colors.onAccent });
+    });
+  }
+
+  state = freshState();
+  const canvas = book.createCanvas(document.getElementById("cmo-canvas"), draw, { aspectRatio: 0.5, minimumHeight: 336, maximumHeight: 336 });
+
+  loop = book.animationLoop(document.getElementById("cmo-sim"), (deltaSeconds) => {
+    if (packets.length === 0) return;
+    packets.forEach((packet) => { packet.progress += deltaSeconds * PACKET_SPEED_PER_SECOND; });
+    packets = packets.filter((packet) => packet.progress < 1);
+    canvas.redraw();
+  });
+
+  const ACTIONS = { "cmo-store": "store", "cmo-load": "load", "cmo-clean": "clean", "cmo-flush": "flush", "cmo-inval": "inval", "cmo-zero": "zero", "cmo-device-write": "deviceWrite", "cmo-device-read": "deviceRead" };
+  Object.entries(ACTIONS).forEach(([id, action]) => {
+    document.getElementById(id).addEventListener("click", () => act(action));
+  });
+  document.getElementById("cmo-reset").addEventListener("click", () => {
+    state = freshState();
+    packets = [];
+    description.innerHTML = "Back to the initial state. Block 0x1040 has been modified by the hart (D=1), so the value in memory is stale.";
+    renderReadout();
+    canvas.redraw();
+  });
+  state = freshState();
+  book.segmented("cmo-block", (value) => {
+    selectedBlock = Number(value);
+    packets = [];
+    renderReadout();
+    canvas.redraw();
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   CFI simulator: shadow stack (Zicfiss) and landing pads (Zicfilp).
+   Each scenario is written as "program listing + list of steps", and each step updates the state.
+   Addresses and values are illustrative examples (RV32, XLEN/8 = 4).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const chapter = window.SmallExtensionsChapter;
+  const XLEN_BYTES = 4;
+  const SOFTWARE_CHECK_CAUSE = 18;
+  const LANDING_PAD_FAULT = 2;
+  const SHADOW_STACK_FAULT = 3;
+  const INITIAL_STACK_POINTER = 0x7ff0;
+  const INITIAL_SHADOW_POINTER = 0x9000;
+  const MAIN_RETURN_ADDRESS = 0x1004;
+  const AFTER_CALL_ADDRESS = 0x2010;
+  const GADGET_ADDRESS = 0x4000;
+  const EXPECTED_LABEL = 0x12345;
+  const OTHER_LABEL = 0x00777;
+  const FRAME_SIZE = 16;
+
+  const formatAddress = (value) => "0x" + (value >>> 0).toString(16).padStart(4, "0");
+
+  const STACK_LISTING = [
+    { address: "1000", text: "main:  jal  ra, f        # call f" },
+    { address: "1004", text: "       ...               # where f returns" },
+    { address: "2000", text: "f:     addi sp, sp, -16" },
+    { address: "2004", text: "       sw   ra, 12(sp)   # ra on regular stack" },
+    { address: "2008", text: "       sspush ra         # ra on shadow stack" },
+    { address: "200c", text: "       jal  ra, g        # g copies into buffer" },
+    { address: "2010", text: "       lw   ra, 12(sp)   # restore ra" },
+    { address: "2014", text: "       addi sp, sp, 16" },
+    { address: "2018", text: "       sspopchk ra       # compare with copy" },
+    { address: "201c", text: "       ret" },
+    { address: "4000", text: "gadget: ...              # attacker's target" },
+  ];
+  const LANDING_LISTING = [
+    { address: "1000", text: "main:  lui  t2, 0x12345  # expected label → x7" },
+    { address: "1004", text: "       lw   a5, 0(a0)    # load function pointer" },
+    { address: "1008", text: "       jalr ra, 0(a5)    # indirect call" },
+    { address: "3000", text: "handler: lpad 0x12345    # landing pad" },
+    { address: "3004", text: "       addi a0, a0, 1    # function body" },
+    { address: "3100", text: "other: lpad 0x777        # different label" },
+    { address: "3104", text: "       addi a0, a0, 2" },
+  ];
+
+  let scenario = "normal";
+  let isEnabled = true;
+  let state = null;
+
+  function freshState() {
+    return {
+      stepIndex: 0,
+      currentLine: 0,
+      faultedLine: -1,
+      returnAddress: 0,
+      stackPointer: INITIAL_STACK_POINTER,
+      shadowPointer: INITIAL_SHADOW_POINTER,
+      labelRegister: 0,
+      targetRegister: 0,
+      expectedLanding: "NO_LP_EXPECTED",
+      frame: null,
+      shadowStack: [],
+      fault: null,
+      outcome: null,
+      isFinished: false,
+    };
+  }
+
+  /* ---------------- Steps of the shadow-stack scenarios ---------------- */
+  function stackSteps() {
+    const isAttack = scenario === "overflow";
+    return [
+      { line: 0, run: () => {
+        state.returnAddress = MAIN_RETURN_ADDRESS;
+        state.currentLine = 2;
+        return "<code>jal ra, f</code>: ra ← " + formatAddress(MAIN_RETURN_ADDRESS) + ", go to f.";
+      } },
+      { line: 2, run: () => {
+        state.stackPointer -= FRAME_SIZE;
+        state.frame = { savedReturn: null, buffer: ["", ""], isAttacked: false, isReleased: false };
+        state.currentLine = 3;
+        return "Allocated a 16-byte stack frame: the ra slot at the top (sp+12), and <code>char buffer[8]</code> below it (sp+0–7).";
+      } },
+      { line: 3, run: () => {
+        state.frame.savedReturn = state.returnAddress;
+        state.currentLine = 4;
+        return "<code>sw ra, 12(sp)</code>: saved " + formatAddress(state.returnAddress) + " on the regular stack.";
+      } },
+      { line: 4, run: () => {
+        state.currentLine = 5;
+        if (!isEnabled) return "<code>sspush ra</code>: Zicfiss is disabled, so it executes as a MOP (mop.rr.7). x0 ← 0; nothing happens.";
+        state.shadowPointer -= XLEN_BYTES;
+        state.shadowStack.push(state.returnAddress);
+        return "<code>sspush ra</code>: decremented ssp by 4 and saved " + formatAddress(state.returnAddress) + " on the shadow stack.";
+      } },
+      { line: 5, run: () => {
+        state.currentLine = 6;
+        if (isAttack) {
+          state.frame.buffer = ["41414141", "41414141"];
+          state.frame.savedReturn = GADGET_ADDRESS;
+          state.frame.isAttacked = true;
+          return "g copied the input string into buffer without a length check. 16 bytes came in, <b>overflowed buffer, and overwrote the saved ra with " + formatAddress(GADGET_ADDRESS) + ".</b> g returns normally to 0x2010.";
+        }
+        state.frame.buffer = ["00216948", ""];
+        return "g copied the short string \"Hi!\" into buffer and returned to 0x2010. The saved ra is intact.";
+      } },
+      { line: 6, run: () => {
+        state.returnAddress = state.frame.savedReturn;
+        state.currentLine = 7;
+        return "<code>lw ra, 12(sp)</code>: from the regular stack, ra ← " + formatAddress(state.returnAddress) + (state.frame.isAttacked ? " (<b>tampered value</b>)." : ".");
+      } },
+      { line: 7, run: () => {
+        state.stackPointer += FRAME_SIZE;
+        state.frame.isReleased = true;
+        state.currentLine = 8;
+        return "<code>addi sp, sp, 16</code>: released the frame.";
+      } },
+      { line: 8, run: () => {
+        if (!isEnabled) {
+          state.currentLine = 9;
+          return "<code>sspopchk ra</code>: Zicfiss is disabled, so it executes as a MOP (mop.r.28). No comparison is made.";
+        }
+        const shadowTop = state.shadowStack[state.shadowStack.length - 1];
+        if (shadowTop !== state.returnAddress) {
+          state.fault = { cause: SOFTWARE_CHECK_CAUSE, value: SHADOW_STACK_FAULT };
+          state.faultedLine = 8;
+          state.isFinished = true;
+          state.outcome = "blocked";
+          return "<code>sspopchk ra</code>: shadow copy " + formatAddress(shadowTop) + " ≠ ra " + formatAddress(state.returnAddress) + ". <b>Software-check exception (cause 18), xtval = 3 (shadow stack fault)</b>. ssp is unchanged and ret is never executed. The attack is blocked.";
+        }
+        state.shadowStack.pop();
+        state.shadowPointer += XLEN_BYTES;
+        state.currentLine = 9;
+        return "<code>sspopchk ra</code>: the shadow copy matches ra. Incremented ssp by 4.";
+      } },
+      { line: 9, run: () => {
+        state.isFinished = true;
+        if (state.returnAddress === GADGET_ADDRESS) {
+          state.currentLine = 10;
+          state.outcome = "hijacked";
+          return "<code>ret</code>: jumped to ra = " + formatAddress(GADGET_ADDRESS) + ". <b>Attack succeeded — control flow has been hijacked.</b> With CFI disabled, sspush/sspopchk protect nothing.";
+        }
+        state.currentLine = 1;
+        state.outcome = "returned";
+        return "<code>ret</code>: returned normally to " + formatAddress(MAIN_RETURN_ADDRESS) + " in main.";
+      } },
+    ];
+  }
+
+  /* ---------------- Steps of the landing-pad scenarios ---------------- */
+  function landingSteps() {
+    let pointer = 0x3000;
+    if (scenario === "landingGadget") pointer = 0x3004;
+    if (scenario === "landingLabel") pointer = 0x3100;
+    const targetLine = { 0x3000: 3, 0x3004: 4, 0x3100: 5 }[pointer];
+    return [
+      { line: 0, run: () => {
+        state.labelRegister = EXPECTED_LABEL << 12;
+        state.currentLine = 1;
+        return "<code>lui t2, 0x12345</code>: puts the expected label 0x12345 into bits 31–12 of x7 (t2).";
+      } },
+      { line: 1, run: () => {
+        state.targetRegister = pointer;
+        state.currentLine = 2;
+        if (scenario === "landingGadget") return "<code>lw a5, 0(a0)</code>: loaded the function pointer from memory, but the attacker has already changed it to <b>" + formatAddress(pointer) + " (middle of handler)</b>.";
+        if (scenario === "landingLabel") return "<code>lw a5, 0(a0)</code>: the pointer has been changed to point to <b>a different kind of function, other (" + formatAddress(pointer) + ")</b>.";
+        return "<code>lw a5, 0(a0)</code>: function pointer a5 = " + formatAddress(pointer) + " (handler).";
+      } },
+      { line: 2, run: () => {
+        state.returnAddress = 0x100c;
+        state.currentLine = targetLine;
+        if (isEnabled) {
+          state.expectedLanding = "LP_EXPECTED";
+          return "<code>jalr ra, 0(a5)</code>: rs1 is a5 (x15), not x1, x5, or x7 → <b>ELP = LP_EXPECTED</b>. Jumping to " + formatAddress(pointer) + ".";
+        }
+        return "<code>jalr ra, 0(a5)</code>: Zicfilp is disabled, so ELP is not tracked. Jumping to " + formatAddress(pointer) + ".";
+      } },
+      { line: targetLine, run: () => {
+        const isLandingPad = targetLine === 3 || targetLine === 5;
+        const padLabel = targetLine === 5 ? OTHER_LABEL : EXPECTED_LABEL;
+        const expectedLabel = state.labelRegister >>> 12;
+        if (!isEnabled) {
+          state.isFinished = true;
+          if (!isLandingPad) {
+            state.outcome = "hijacked";
+            return "Execution starts at the <code>addi</code> in the middle of the function, with no lpad check. <b>Execution continued where the attacker chose.</b>";
+          }
+          state.outcome = targetLine === 5 ? "hijacked" : "returned";
+          return "With Zicfilp disabled, <code>lpad</code> does nothing (an AUIPC x0 HINT). The function simply runs." + (targetLine === 5 ? " A mismatched label cannot be stopped either." : "");
+        }
+        if (!isLandingPad) {
+          state.fault = { cause: SOFTWARE_CHECK_CAUSE, value: LANDING_PAD_FAULT };
+          state.faultedLine = targetLine;
+          state.isFinished = true;
+          state.outcome = "blocked";
+          return "ELP is LP_EXPECTED, but the instruction landed on is not an <code>lpad</code>. <b>Software-check exception (cause 18), xtval = 2 (landing pad fault)</b>.";
+        }
+        if (padLabel !== 0 && padLabel !== expectedLabel) {
+          state.fault = { cause: SOFTWARE_CHECK_CAUSE, value: LANDING_PAD_FAULT };
+          state.faultedLine = targetLine;
+          state.isFinished = true;
+          state.outcome = "blocked";
+          return "<code>lpad 0x777</code>: label 0x777 ≠ x7[31:12] 0x12345. <b>Software-check exception (cause 18), xtval = 2</b>. A call to a function of a different type was blocked.";
+        }
+        state.expectedLanding = "NO_LP_EXPECTED";
+        state.currentLine = targetLine + 1;
+        return "<code>lpad 0x12345</code>: 4-byte aligned and the label matches x7[31:12] → <b>ELP = NO_LP_EXPECTED</b>. Check passed.";
+      } },
+      { line: 4, run: () => {
+        state.isFinished = true;
+        state.outcome = "returned";
+        state.currentLine = 4;
+        return "The function body <code>addi a0, a0, 1</code> executes normally.";
+      } },
+    ];
+  }
+
+  function isStackScenario() {
+    return scenario === "normal" || scenario === "overflow";
+  }
+  function steps() {
+    return isStackScenario() ? stackSteps() : landingSteps();
+  }
+
+  const listing = document.getElementById("cfi-listing");
+  const description = document.getElementById("cfi-description");
+
+  function renderAll() {
+    chapter.markListing(listing, state.currentLine, { faultedIndex: state.faultedLine });
+    document.getElementById("cfi-return-address").textContent = state.returnAddress ? formatAddress(state.returnAddress) : "—";
+    document.getElementById("cfi-shadow-pointer").textContent = isEnabled && isStackScenario() ? formatAddress(state.shadowPointer) : "—";
+    document.getElementById("cfi-expected-landing").textContent = isStackScenario() ? "—" : (state.expectedLanding === "LP_EXPECTED" ? "LP_EXPECTED" : "NO_LP");
+    document.getElementById("cfi-exception").textContent = state.fault ? "cause " + state.fault.cause + " · tval " + state.fault.value : "None";
+    canvas.redraw();
+  }
+
+  function reset() {
+    state = freshState();
+    chapter.renderListing(listing, isStackScenario() ? "Return-address protection (RV32)" : "Indirect-call protection", isStackScenario() ? STACK_LISTING : LANDING_LISTING);
+    description.innerHTML = "Press <b>Step</b> to trace the program. CFI is currently <b>" + (isEnabled ? "enabled" : "disabled") + "</b>.";
+    renderAll();
+  }
+
+  function step() {
+    if (state.isFinished) {
+      description.innerHTML += " Press <b>Reset</b> to try again.";
+      return;
+    }
+    const scenarioSteps = steps();
+    const nextStep = scenarioSteps[state.stepIndex];
+    if (!nextStep) { state.isFinished = true; return; }
+    description.innerHTML = nextStep.run();
+    state.stepIndex += 1;
+    renderAll();
+  }
+
+  /* ---------------- Drawing ---------------- */
+  function drawSlot(context, x, y, width, height, label, value, fill, stroke, colors) {
+    book.roundedRectangle(context, x, y, width, height, 6);
+    context.fillStyle = fill;
+    context.fill();
+    context.strokeStyle = stroke;
+    context.lineWidth = 1.2;
+    context.stroke();
+    book.drawText(context, label, x + 8, y + 11, { size: 10, color: colors.faint });
+    book.drawText(context, value, x + 8, y + height - 12, { size: 13, bold: true, mono: true, color: colors.text });
+  }
+
+  function drawStacks(context, width, height, colors) {
+    const padding = 12;
+    const gap = 14;
+    const columnWidth = (width - padding * 2 - gap) / 2;
+    const slotHeight = 42;
+    const top = 34;
+    book.drawText(context, "Regular stack", padding, 14, { size: 12, bold: true, color: colors.text });
+    book.drawText(context, isEnabled ? "Shadow stack (SS page)" : "Shadow stack (off)", padding + columnWidth + gap, 14, { size: 12, bold: true, color: isEnabled ? colors.ok : colors.faint });
+    // Regular stack
+    const frame = state.frame;
+    if (!frame) {
+      book.drawText(context, "(only main's frame)", padding + 8, top + 20, { size: 12, color: colors.faint });
+    } else {
+      context.save();
+      if (frame.isReleased) context.globalAlpha = 0.45;
+      const savedText = frame.savedReturn === null ? "—" : formatAddress(frame.savedReturn);
+      drawSlot(context, padding, top, columnWidth, slotHeight, "sp+12: saved ra", savedText, frame.isAttacked ? colors.badSoft : colors.elevated, frame.isAttacked ? colors.bad : colors.border, colors);
+      drawSlot(context, padding, top + slotHeight + 4, columnWidth, slotHeight, "sp+8: (unused)", frame.isAttacked ? "41414141" : "—", frame.isAttacked ? colors.badSoft : colors.surface, frame.isAttacked ? colors.bad : colors.border, colors);
+      drawSlot(context, padding, top + (slotHeight + 4) * 2, columnWidth, slotHeight, "sp+4: buffer[4–7]", frame.buffer[1] || "—", frame.isAttacked ? colors.badSoft : colors.surface, frame.isAttacked ? colors.bad : colors.border, colors);
+      drawSlot(context, padding, top + (slotHeight + 4) * 3, columnWidth, slotHeight, "sp+0: buffer[0–3]", frame.buffer[0] || "—", frame.isAttacked ? colors.badSoft : colors.surface, frame.isAttacked ? colors.bad : colors.border, colors);
+      context.restore();
+      if (frame.isReleased) book.drawText(context, "released", padding + columnWidth - 8, top + 11, { size: 10, bold: true, align: "right", color: colors.faint });
+    }
+    book.drawText(context, "sp = " + formatAddress(state.stackPointer), padding, top + (slotHeight + 4) * 4 + 8, { size: 11, mono: true, color: colors.dim });
+    // Shadow stack
+    const shadowX = padding + columnWidth + gap;
+    if (!isEnabled) {
+      book.drawText(context, "sspush/sspopchk execute", shadowX + 4, top + 20, { size: 11, color: colors.faint });
+      book.drawText(context, "as MOPs and do nothing", shadowX + 4, top + 38, { size: 11, color: colors.faint });
+    } else if (state.shadowStack.length === 0) {
+      book.drawText(context, "(empty)", shadowX + 8, top + 20, { size: 12, color: colors.faint });
+    } else {
+      state.shadowStack.forEach((value, index) => {
+        drawSlot(context, shadowX, top + index * (slotHeight + 4), columnWidth, slotHeight, "ssp → copy of ra", formatAddress(value), colors.okSoft, colors.ok, colors);
+      });
+    }
+    if (isEnabled) book.drawText(context, "ssp = " + formatAddress(state.shadowPointer), shadowX, top + (slotHeight + 4) * 4 + 8, { size: 11, mono: true, color: colors.dim });
+    drawOutcome(context, width, height, colors);
+  }
+
+  function drawLanding(context, width, height, colors) {
+    const padding = 12;
+    const lampRadius = 16;
+    const isExpected = state.expectedLanding === "LP_EXPECTED";
+    book.drawText(context, "ELP (expected landing pad)", padding, 16, { size: 12, bold: true, color: colors.text });
+    context.beginPath();
+    context.arc(padding + lampRadius, 52, lampRadius, 0, Math.PI * 2);
+    context.fillStyle = isExpected ? colors.gold : colors.surface2;
+    context.fill();
+    book.drawText(context, isEnabled ? (isExpected ? "LP_EXPECTED — next instr must be lpad" : "NO_LP_EXPECTED") : "Zicfilp off (not tracked)", padding + lampRadius * 2 + 10, 52, { size: 12, bold: isExpected, color: isExpected ? colors.gold : colors.dim });
+    const boxTop = 88;
+    const boxWidth = width - padding * 2;
+    book.roundedRectangle(context, padding, boxTop, boxWidth, 58, 8);
+    context.fillStyle = colors.elevated;
+    context.fill();
+    context.strokeStyle = colors.border;
+    context.lineWidth = 1;
+    context.stroke();
+    book.drawText(context, "x7(t2)[31:12] expected label", padding + 10, boxTop + 18, { size: 11, color: colors.faint });
+    book.drawText(context, state.labelRegister ? "0x" + (state.labelRegister >>> 12).toString(16) : "—", padding + 10, boxTop + 40, { size: 15, bold: true, mono: true, color: colors.text });
+    book.drawText(context, "a5 (jump target)", padding + boxWidth / 2, boxTop + 18, { size: 11, color: colors.faint });
+    book.drawText(context, state.targetRegister ? formatAddress(state.targetRegister) : "—", padding + boxWidth / 2, boxTop + 40, { size: 15, bold: true, mono: true, color: colors.text });
+    book.drawText(context, "Rule: if jalr's rs1 is not x1·x5·x7, ELP = LP_EXPECTED", padding, boxTop + 80, { size: 11, color: colors.dim });
+    book.drawText(context, "Pass only if target is an aligned lpad with label 0 or a match", padding, boxTop + 98, { size: 11, color: colors.dim });
+    drawOutcome(context, width, height, colors);
+  }
+
+  function drawOutcome(context, width, height, colors) {
+    if (!state.outcome) return;
+    const padding = 12;
+    const bannerHeight = 40;
+    const y = height - bannerHeight - 10;
+    let text = "Running normally";
+    let fill = colors.okSoft;
+    let color = colors.ok;
+    if (state.outcome === "blocked") { text = "Software-check exception (cause 18, xtval " + state.fault.value + ") — blocked"; fill = colors.badSoft; color = colors.bad; }
+    if (state.outcome === "hijacked") { text = "Attack succeeded: control flow hijacked"; fill = colors.badSoft; color = colors.bad; }
+    book.roundedRectangle(context, padding, y, width - padding * 2, bannerHeight, 8);
+    context.fillStyle = fill;
+    context.fill();
+    context.strokeStyle = color;
+    context.lineWidth = 1.5;
+    context.stroke();
+    book.drawText(context, text, width / 2, y + bannerHeight / 2, { size: width < 400 ? 11 : 13, bold: true, align: "center", color: color });
+  }
+
+  const canvas = book.createCanvas(document.getElementById("cfi-canvas"), (context, width, height, colors) => {
+    if (!state) return;
+    if (isStackScenario()) drawStacks(context, width, height, colors);
+    else drawLanding(context, width, height, colors);
+  }, { aspectRatio: 0.75, minimumHeight: 310, maximumHeight: 330 });
+
+  document.getElementById("cfi-step").addEventListener("click", step);
+  document.getElementById("cfi-reset").addEventListener("click", reset);
+  document.getElementById("cfi-enabled").addEventListener("change", (event) => { isEnabled = event.target.checked; reset(); });
+  state = freshState();
+  book.segmented("cfi-scenario", (value) => { scenario = value; reset(); });
+})();
+</script>
+</body>
+</html>

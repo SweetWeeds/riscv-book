@@ -1,0 +1,1427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10 The A Extension and Atomic Operations · RISC-V Book</title>
+<meta name="description" content="Learn, through figures and simulators, how multiple harts safely share memory with the A extension (Zalrsc·Zaamo): LR/SC and AMOs, the aq/rl ordering bits, spinlocks, and Zacas·Zabha·Zawrs·Zalasr.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Keep the font's ligatures from turning "0x" into "0×", so hex numbers don't look like multiplication */
+  .chapter, .chapter svg text { font-variant-ligatures: none; }
+  .race-grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 720px) { .race-grid { grid-template-columns: minmax(0, 1fr) 170px minmax(0, 1fr); } }
+  .hart-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--canvas-bg); padding: 10px 0 12px; min-width: 0; }
+  .hart-panel h4 { margin: 0 12px 6px !important; font-size: 15px !important; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hart-panel .listing { font-family: var(--mono); font-size: 13px; line-height: 1.55; overflow-x: auto; }
+  .hart-panel .listing .row { padding: 2px 12px; white-space: nowrap; color: var(--text-dim); }
+  .hart-panel .listing .row.current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); color: var(--text); }
+  .hart-panel .registers { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 12px 0; }
+  .hart-panel .registers .cell { flex: 1 1 64px; }
+  .hart-panel .button { margin: 10px 12px 0; width: calc(100% - 24px); }
+  .memory-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 12px; text-align: center; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+  .memory-panel .memory-value { font-family: var(--mono); font-size: 42px; font-weight: 800; color: var(--accent); line-height: 1.1; }
+  .memory-panel .memory-value.lost { color: var(--bad); }
+  .memory-panel small { color: var(--text-faint); font-size: 12.5px; }
+  .amo-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 720px) { .amo-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .amo-box { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--canvas-bg); min-width: 0; }
+  .amo-box h4 { margin: 0 0 8px !important; font-size: 14.5px !important; color: var(--text-dim); }
+  .amo-line { font-family: var(--mono); font-size: 13px; line-height: 1.7; overflow-x: auto; white-space: nowrap; }
+  .amo-line b { color: var(--accent); }
+  .amo-line .changed-value { color: var(--accent-2); font-weight: 700; }
+  .amo-inputs { display: flex; flex-wrap: wrap; gap: 12px; }
+  .amo-inputs input[type="text"] { width: 150px; }
+  .encoding-word { font-family: var(--mono); font-size: 15px; font-weight: 700; color: var(--accent); }
+</style>
+</head>
+<body data-chapter="atomic">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 10</div>
+    <h1>The A Extension and Atomic Operations</h1>
+    <p class="lead">With only one hart, <code>counter++</code> is perfectly safe. But when two harts increment the same variable at the same time, the result can come out as 1 instead of 2, because the other hart slips in between the read and the write. <strong>The A extension provides instructions that turn “read-modify-write” into a single indivisible step that nobody can interrupt.</strong> This chapter walks through the two approaches, LR/SC and AMOs; the aq/rl bits that control ordering; and the spinlocks and newer extensions (Zacas·Zabha·Zawrs·Zalasr) built on top of them.</p>
+    <ul class="objectives">
+      <li>Explain step by step how a “lost update” happens when two harts update the same variable.</li>
+      <li>Know why the A extension is split into two parts, Zalrsc (LR/SC) and Zaamo (AMO).</li>
+      <li>Distinguish the acquire, release, and sequentially consistent orderings produced by the aq·rl bits.</li>
+      <li>Understand LR/SC reservation sets, the SC success/failure rules, and the forward-progress guarantee for constrained LR/SC loops.</li>
+      <li>Work out AMO encodings (opcode 0101111, funct5) and the difference between signed and unsigned max·min.</li>
+      <li>Compare an amoswap-based spinlock, a ticket lock, and “waiting while asleep” with Zawrs.</li>
+      <li>Know the roles of Zacas (compare-and-swap), Zabha (byte·halfword AMOs), and Zalasr (load-acquire·store-release).</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html" target="_blank" rel="noopener">"A" Extension v2.1</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html" target="_blank" rel="noopener">Zawrs v1.01</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zacas.html" target="_blank" rel="noopener">Zacas v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zabha.html" target="_blank" rel="noopener">Zabha v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zalasr.html" target="_blank" rel="noopener">Zalasr v1.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="race">
+    <h2>When a Single counter++ Breaks</h2>
+    <p>In RISC-V, C's <code>counter++</code> becomes three instructions: read from memory (<code>lw</code>), add 1 in a register (<code>addi</code>), and write back to memory (<code>sw</code>). With a single hart, these three instructions always appear to run back to back. But when two harts increment the same <code>counter</code> at once, the other hart's instructions can slip in between them.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 340" role="img" aria-label="Timeline in which two harts' load-add-store sequences interleave and one update is lost">
+        <defs>
+          <marker id="race-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="race-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <!-- Row labels -->
+        <text x="20" y="72" class="t t-bold">Hart 0</text>
+        <text x="20" y="152" class="t t-bold">Hart 1</text>
+        <text x="20" y="246" class="t t-bold">Memory</text>
+        <text x="20" y="264" class="t-faint">counter</text>
+        <!-- Hart 0 -->
+        <g transform="translate(130,40)"><rect width="105" height="58" rx="9" class="f-accent-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">lw t0</text><text x="52" y="45" text-anchor="middle" class="t-dim">t0 = 0</text></g>
+        <g transform="translate(360,40)"><rect width="105" height="58" rx="9" class="f-accent-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">addi t0</text><text x="52" y="45" text-anchor="middle" class="t-dim">t0 = 1</text></g>
+        <g transform="translate(590,40)"><rect width="105" height="58" rx="9" class="f-accent-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">sw t0</text><text x="52" y="45" text-anchor="middle" class="t-dim">mem ← 1</text></g>
+        <!-- Hart 1 -->
+        <g transform="translate(245,120)"><rect width="105" height="58" rx="9" class="f-violet-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">lw t0</text><text x="52" y="45" text-anchor="middle" class="t-dim">t0 = 0</text></g>
+        <g transform="translate(475,120)"><rect width="105" height="58" rx="9" class="f-violet-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">addi t0</text><text x="52" y="45" text-anchor="middle" class="t-dim">t0 = 1</text></g>
+        <g transform="translate(705,120)"><rect width="105" height="58" rx="9" class="f-bad-soft"/><text x="52" y="24" text-anchor="middle" class="t-mono">sw t0</text><text x="52" y="45" text-anchor="middle" class="t-bad">mem ← 1</text></g>
+        <!-- Memory values -->
+        <g class="t-mono">
+          <rect x="130" y="226" width="680" height="44" rx="10" class="f-surface"/>
+          <text x="182" y="253" text-anchor="middle" class="t-mono">0</text>
+          <text x="297" y="253" text-anchor="middle" class="t-mono">0</text>
+          <text x="412" y="253" text-anchor="middle" class="t-mono">0</text>
+          <text x="527" y="253" text-anchor="middle" class="t-mono">0</text>
+          <text x="642" y="253" text-anchor="middle" class="t-mono">1</text>
+          <text x="757" y="253" text-anchor="middle" class="t-bad" style="font-size:16px">1 (want 2)</text>
+        </g>
+        <!-- Read and write arrows -->
+        <path d="M182 224 V102" class="s-line s-dashed" marker-end="url(#race-arrow)"/>
+        <path d="M297 224 V182" class="s-line s-dashed" marker-end="url(#race-arrow)"/>
+        <path d="M642 100 V222" class="s-accent" marker-end="url(#race-arrow)"/>
+        <path d="M757 180 V222" class="s-bad" marker-end="url(#race-arrow-bad)"/>
+        <!-- Time axis and moving scan line -->
+        <path d="M130 300 H820" class="s-line" marker-end="url(#race-arrow)"/>
+        <text x="826" y="304" class="t-faint">time</text>
+        <g>
+          <line x1="0" y1="-266" x2="0" y2="0" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="4 4" opacity="0.7"/>
+          <circle r="6" fill="var(--accent-2)"/>
+          <animateMotion dur="7s" begin="-0.4s" repeatCount="indefinite" path="M140 300 H810"/>
+        </g>
+        <text x="470" y="328" text-anchor="middle" class="t-dim">Both harts read 0, so only one of the two ++ operations survives in memory</text>
+      </svg></div>
+      <figcaption><b>Figure 10-1.</b> A lost update. If both harts read the same value 0 first, each computes 1 and writes 1. The gold vertical line moves along the time axis to show how the memory value changes. Hart 1's final <code>sw</code> overwrites hart 0's result.</figcaption>
+    </figure>
+
+    <p>This situation is called a <span class="term">race condition</span>: the outcome depends on the “luck” of the execution order. The root of the problem is that the read and the write are <b>separate</b>. There are two ways to fix it.</p>
+    <ol>
+      <li><b>Try optimistically, and retry if someone got in the way</b> — “claim” the location when you read it, and when you write, check that nobody touched it in the meantime. This is <b>LR/SC</b>.</li>
+      <li><b>Do read-compute-write in one shot on the memory side</b> — send a single instruction that says “add 1 to this address and tell me the original value.” This is an <b>AMO</b>.</li>
+    </ol>
+    <div class="callout tip"><strong>Even a single hart sometimes needs atomicity</strong><p>The same problem arises when an interrupt handler touches the same variable, or when a DMA device writes to memory. But the main reason the RISC-V spec defines atomic instructions is “synchronization among multiple harts running in the same memory space.”</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="family">
+    <h2>What Makes Up the A Extension: Zalrsc + Zaamo, and Relatives</h2>
+    <p>For a long time the A extension was a single unit. The current spec (A v2.1) defines it as two subextensions: <b>“The A extension comprises instructions provided by the Zaamo and Zalrsc extensions.”</b> The split exists because the implementation costs differ. LR/SC usually needs reservations tracked in the cache, which is a burden for cacheless microcontrollers, while AMOs can be handled out at the bus or memory controller. The split lets small cores implement only Zaamo.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Relationship between the A extension and related extensions">
+        <defs><marker id="family-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <rect x="200" y="20" width="460" height="150" rx="16" class="f-gold-soft"/>
+        <text x="430" y="46" text-anchor="middle" class="t-gold" style="font-size:17px">A extension v2.1 = Zalrsc + Zaamo</text>
+        <g transform="translate(220,62)"><rect width="200" height="92" rx="12" class="f-elev"/><text x="100" y="26" text-anchor="middle" class="t t-bold">Zalrsc</text><text x="100" y="48" text-anchor="middle" class="t-mono">LR.W · SC.W</text><text x="100" y="68" text-anchor="middle" class="t-mono">LR.D · SC.D (RV64)</text><text x="100" y="86" text-anchor="middle" class="t-faint">reservations · needs cache</text></g>
+        <g transform="translate(440,62)"><rect width="200" height="92" rx="12" class="f-elev"/><text x="100" y="26" text-anchor="middle" class="t t-bold">Zaamo</text><text x="100" y="48" text-anchor="middle" class="t-mono">AMOSWAP · AMOADD</text><text x="100" y="68" text-anchor="middle" class="t-mono">AND·OR·XOR·MAX·MIN</text><text x="100" y="86" text-anchor="middle" class="t-faint">.W / .D · no cache needed</text></g>
+        <!-- Relatives -->
+        <g transform="translate(20,220)"><rect width="190" height="90" rx="12" class="f-teal-soft"/><text x="95" y="26" text-anchor="middle" class="t t-bold">Zawrs v1.01</text><text x="95" y="48" text-anchor="middle" class="t-mono">WRS.NTO · WRS.STO</text><text x="95" y="70" text-anchor="middle" class="t-faint">sleep on an LR reservation</text></g>
+        <g transform="translate(232,220)"><rect width="190" height="90" rx="12" class="f-accent-soft"/><text x="95" y="26" text-anchor="middle" class="t t-bold">Zacas v1.0</text><text x="95" y="48" text-anchor="middle" class="t-mono">AMOCAS.W/D/Q</text><text x="95" y="70" text-anchor="middle" class="t-faint">CAS · needs Zaamo</text></g>
+        <g transform="translate(444,220)"><rect width="190" height="90" rx="12" class="f-accent-soft"/><text x="95" y="26" text-anchor="middle" class="t t-bold">Zabha v1.0</text><text x="95" y="48" text-anchor="middle" class="t-mono">AMO*.B · AMO*.H</text><text x="95" y="70" text-anchor="middle" class="t-faint">byte·half · needs Zaamo</text></g>
+        <g transform="translate(656,220)"><rect width="190" height="90" rx="12" class="f-violet-soft"/><text x="95" y="26" text-anchor="middle" class="t t-bold">Zalasr v1.0</text><text x="95" y="48" text-anchor="middle" class="t-mono">L{B|H|W|D}.AQ</text><text x="95" y="68" text-anchor="middle" class="t-mono">S{B|H|W|D}.RL</text><text x="95" y="84" text-anchor="middle" class="t-faint">standalone</text></g>
+        <!-- Dependency arrows -->
+        <path d="M115 218 C115 190 250 190 300 156" class="s-line s-dashed" marker-end="url(#family-arrow)"/>
+        <path d="M327 218 C327 196 480 196 520 156" class="s-line" marker-end="url(#family-arrow)"/>
+        <path d="M539 218 L548 158" class="s-line" marker-end="url(#family-arrow)"/>
+        <text x="200" y="214" class="t-faint">waits on LR reservation</text>
+        <text x="700" y="196" text-anchor="middle" class="t-faint">fills a gap in A</text>
+      </svg></div>
+      <figcaption><b>Figure 10-2.</b> The A extension and its neighbors. Solid arrows are dependencies stated by the spec (Zacas·Zabha → Zaamo); the dashed arrow means “only useful together” (Zawrs waits on the reservation set created by LR). Zalasr can be implemented without any other atomic extension.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Extension</th><th>Version (v20260120)</th><th>Main instructions</th><th>One-line summary</th></tr></thead>
+      <tbody>
+        <tr><td><b>A</b></td><td>2.1</td><td>All of Zalrsc + Zaamo</td><td>The standard atomic extension included in G (= IMAFD_Zicsr_Zifencei)</td></tr>
+        <tr><td><b>Zalrsc</b></td><td>(part of A)</td><td><code>lr.w/d</code>, <code>sc.w/d</code></td><td>Place a reservation, and write only if nobody touched it</td></tr>
+        <tr><td><b>Zaamo</b></td><td>(part of A)</td><td><code>amo&lt;op&gt;.w/d</code></td><td>Read-operate-write in one instruction</td></tr>
+        <tr><td><b>Zawrs</b></td><td>1.01</td><td><code>wrs.nto</code>, <code>wrs.sto</code></td><td>Low-power wait until the reservation set changes</td></tr>
+        <tr><td><b>Zacas</b></td><td>1.0</td><td><code>amocas.w/d/q</code></td><td>Compare, and swap if equal (up to 128 bits)</td></tr>
+        <tr><td><b>Zabha</b></td><td>1.0</td><td><code>amo&lt;op&gt;.b/h</code>, <code>amocas.b/h</code></td><td>8- and 16-bit atomic operations</td></tr>
+        <tr><td><b>Zalasr</b></td><td>1.0</td><td><code>lw.aq</code>, <code>sw.rl</code>, etc.</td><td>Standalone atomic loads·stores with ordering annotations</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="ordering">
+    <h2>aq and rl: Ordering Annotations on Atomic Instructions</h2>
+    <p>Atomicity alone is not enough. If the reads and writes performed after acquiring a lock appear to have moved to <b>before</b> the acquisition, the lock is useless. The RISC-V memory model (RVWMO, <a href="memory-model.html">Chapter 11</a>) is relaxed: accesses to different addresses may appear reordered to other harts. So every atomic instruction carries two bits that tighten ordering: <b>aq</b> (acquire) and <b>rl</b> (release).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Reordering directions blocked by acquire, release, and sequentially consistent atomic instructions">
+        <defs>
+          <marker id="order-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+          <marker id="order-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <!-- Three columns -->
+        <g transform="translate(20,20)">
+          <text x="125" y="16" text-anchor="middle" class="t-accent">aq = 1 (acquire)</text>
+          <rect x="20" y="36" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="63" text-anchor="middle" class="t-dim">earlier accesses</text>
+          <rect x="10" y="126" width="230" height="44" rx="10" class="f-gold-soft"/><text x="125" y="153" text-anchor="middle" class="t-mono">amoswap.w.aq</text>
+          <rect x="20" y="216" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="243" text-anchor="middle" class="t-dim">later accesses</text>
+          <path d="M70 84 V120" class="s-ok flow-dash" marker-end="url(#order-ok)"/>
+          <text x="80" y="106" class="t-ok" style="font-size:12px">down OK</text>
+          <path d="M180 212 V176" class="s-bad" marker-end="url(#order-bad)"/>
+          <text x="190" y="200" class="t-bad" style="font-size:12px">up ✕</text>
+          <text x="125" y="292" text-anchor="middle" class="t-faint">later accesses can't move ahead</text>
+        </g>
+        <g transform="translate(305,20)">
+          <text x="125" y="16" text-anchor="middle" class="t-accent">rl = 1 (release)</text>
+          <rect x="20" y="36" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="63" text-anchor="middle" class="t-dim">earlier accesses</text>
+          <rect x="10" y="126" width="230" height="44" rx="10" class="f-gold-soft"/><text x="125" y="153" text-anchor="middle" class="t-mono">amoswap.w.rl</text>
+          <rect x="20" y="216" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="243" text-anchor="middle" class="t-dim">later accesses</text>
+          <path d="M70 84 V120" class="s-bad" marker-end="url(#order-bad)"/>
+          <text x="80" y="106" class="t-bad" style="font-size:12px">down ✕</text>
+          <path d="M180 212 V176" class="s-ok flow-dash" marker-end="url(#order-ok)"/>
+          <text x="190" y="200" class="t-ok" style="font-size:12px">up OK</text>
+          <text x="125" y="292" text-anchor="middle" class="t-faint">earlier accesses can't move later</text>
+        </g>
+        <g transform="translate(590,20)">
+          <text x="125" y="16" text-anchor="middle" class="t-accent">aq = rl = 1</text>
+          <rect x="20" y="36" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="63" text-anchor="middle" class="t-dim">earlier accesses</text>
+          <rect x="10" y="126" width="230" height="44" rx="10" class="f-gold-soft"/><text x="125" y="153" text-anchor="middle" class="t-mono">amoadd.w.aqrl</text>
+          <rect x="20" y="216" width="210" height="44" rx="8" class="f-surface"/><text x="125" y="243" text-anchor="middle" class="t-dim">later accesses</text>
+          <path d="M70 84 V120" class="s-bad" marker-end="url(#order-bad)"/>
+          <text x="80" y="106" class="t-bad" style="font-size:12px">✕</text>
+          <path d="M180 212 V176" class="s-bad" marker-end="url(#order-bad)"/>
+          <text x="190" y="200" class="t-bad" style="font-size:12px">✕</text>
+          <text x="125" y="292" text-anchor="middle" class="t-faint">both blocked (seq. consistent)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 10-3.</b> aq·rl are “one-way fences.” The flowing green arrows are reorderings that other harts are allowed to observe; the red arrows are forbidden reorderings. Acquire keeps later accesses from leaking ahead; release keeps earlier accesses from leaking behind.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>aq</th><th>rl</th><th>Meaning</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>0</td><td>No extra ordering constraints (atomicity only)</td><td>Statistics counters, parallel reductions</td></tr>
+        <tr><td>1</td><td>0</td><td><b>acquire</b>: no later memory operation on this hart can be observed to take place before this instruction</td><td>Acquiring a lock</td></tr>
+        <tr><td>0</td><td>1</td><td><b>release</b>: this instruction cannot be observed to take place before any earlier memory operation on this hart</td><td>Releasing a lock</td></tr>
+        <tr><td>1</td><td>1</td><td><b>sequentially consistent</b>: not reordered with anything before or after it</td><td>C++ <code>memory_order_seq_cst</code> RMW</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“If only the aq bit is set, the atomic memory operation is treated as an acquire access, i.e., no following memory operations on this RISC-V hart can be observed to take place before the acquire memory operation.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html" target="_blank" rel="noopener">Unprivileged ISA, "A" Extension — Specifying Ordering of Atomic Instructions</a> — The ordering annotations apply only to the one address domain (memory or I/O) that the atomic instruction accesses. To order both domains together, use FENCE.</p></div>
+    <div class="callout deep"><strong>Why bits instead of FENCE?</strong><p>As the spec's commentary notes, you can also build acquire from <code>fence r,rw</code> and release from <code>fence rw,w</code>. But a FENCE ties together <b>all</b> reads/writes before and after it, constraining ordering more than necessary. aq/rl block only “one direction, relative to this one instruction,” which leaves the hardware more freedom to reorder. The RVWMO side of the story is covered in detail in <a href="memory-model.html">Chapter 11</a>.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="lr-sc">
+    <h2>LR/SC: Claim It, and Write Only If Nobody Touched It</h2>
+    <p><code>lr.w rd, (rs1)</code> (load-reserved) reads the word at the address, sign-extends it into <code>rd</code>, and registers a <span class="term">reservation set</span> that contains that word. <code>sc.w rd, rs2, (rs1)</code> (store-conditional) writes <code>rs2</code> to memory only if the reservation is still valid. On success it writes <b>0</b> to <code>rd</code>; on failure it writes a <b>nonzero value</b> and leaves memory untouched. Whether it succeeds or fails, executing an SC invalidates this hart's reservation.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="32-bit format of atomic instructions using the AMO opcode">
+        <!-- Bit numbers -->
+        <g class="t-faint" font-size="11">
+          <text x="40" y="34">31</text><text x="150" y="34" text-anchor="end">27</text>
+          <text x="162" y="34">26</text><text x="212" y="34">25</text>
+          <text x="260" y="34">24</text><text x="370" y="34" text-anchor="end">20</text>
+          <text x="382" y="34">19</text><text x="492" y="34" text-anchor="end">15</text>
+          <text x="504" y="34">14</text><text x="584" y="34" text-anchor="end">12</text>
+          <text x="596" y="34">11</text><text x="706" y="34" text-anchor="end">7</text>
+          <text x="718" y="34">6</text><text x="828" y="34" text-anchor="end">0</text>
+        </g>
+        <rect x="36" y="42" width="120" height="58" class="f-violet-soft"/><text x="96" y="68" text-anchor="middle" class="t t-bold">funct5</text><text x="96" y="88" text-anchor="middle" class="t-faint">operation</text>
+        <rect x="156" y="42" width="50" height="58" class="f-gold-soft"/><text x="181" y="76" text-anchor="middle" class="t t-bold">aq</text>
+        <rect x="206" y="42" width="50" height="58" class="f-gold-soft"/><text x="231" y="76" text-anchor="middle" class="t t-bold">rl</text>
+        <rect x="256" y="42" width="120" height="58" class="f-teal-soft"/><text x="316" y="68" text-anchor="middle" class="t t-bold">rs2</text><text x="316" y="88" text-anchor="middle" class="t-faint">source (0 for LR)</text>
+        <rect x="376" y="42" width="120" height="58" class="f-teal-soft"/><text x="436" y="68" text-anchor="middle" class="t t-bold">rs1</text><text x="436" y="88" text-anchor="middle" class="t-faint">address</text>
+        <rect x="496" y="42" width="92" height="58" class="f-violet-soft"/><text x="542" y="68" text-anchor="middle" class="t t-bold">funct3</text><text x="542" y="88" text-anchor="middle" class="t-faint">width</text>
+        <rect x="588" y="42" width="120" height="58" class="f-teal-soft"/><text x="648" y="68" text-anchor="middle" class="t t-bold">rd</text><text x="648" y="88" text-anchor="middle" class="t-faint">result (old)</text>
+        <rect x="708" y="42" width="120" height="58" class="f-accent-soft"/><text x="768" y="68" text-anchor="middle" class="t t-bold">opcode</text><text x="768" y="88" text-anchor="middle" class="t-mono">0101111</text>
+        <!-- funct3 width -->
+        <text x="36" y="134" class="t t-bold">funct3 (width)</text>
+        <text x="36" y="156" class="t-mono">000 = .B (Zabha)   001 = .H (Zabha)   010 = .W   011 = .D (RV64)   100 = .Q (amocas.q only)</text>
+        <!-- Examples -->
+        <text x="36" y="196" class="t t-bold">Examples</text>
+        <text x="36" y="218" class="t-mono">lr.w t0, (a0)             = 0x100522af   funct5=00010 aq=0 rl=0 rs2=00000 rs1=a0 010 rd=t0</text>
+        <text x="36" y="240" class="t-mono">amoadd.w.aq a0, a1, (a2)  = 0x04b6252f   funct5=00000 aq=1 rl=0 rs2=a1 rs1=a2 010 rd=a0</text>
+      </svg></div>
+      <figcaption><b>Figure 10-4.</b> Format of atomic instructions that use the AMO major opcode (<code>0101111</code>). It is the same as R-type, except that the funct7 field is split into funct5 + aq + rl. LR sets the rs2 field to 0. The width (funct3) selects B·H·W·D using the same rules as ordinary loads/stores.</figcaption>
+    </figure>
+
+    <h3>A Reservation Set Can Be Bigger Than “One Word”</h3>
+    <p>The spec does not fix the size of a reservation set. It can be as large as the implementation likes, as long as it includes all bytes of the addressed word (or doubleword). Real implementations usually reserve <b>one cache line</b>. In that case, the SC fails even when another hart writes to a <b>different variable</b> in the same cache line. This is called failure due to <span class="term">false sharing</span>, and it is why lock variables are spaced out at cache-line granularity.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How a reservation set and another hart's write make an SC fail">
+        <defs>
+          <marker id="reserve-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="reserve-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <!-- Memory words -->
+        <text x="30" y="132" class="t t-bold">Memory</text>
+        <rect x="140" y="104" width="560" height="56" rx="10" fill="none" stroke="var(--accent-2)" stroke-width="2.5" stroke-dasharray="8 5" class="pulse"/>
+        <text x="420" y="96" text-anchor="middle" class="t-gold">Hart 0's reservation set (e.g., one cache line)</text>
+        <g class="t-mono">
+          <rect x="150" y="114" width="80" height="36" rx="6" class="f-accent-soft"/><text x="190" y="137" text-anchor="middle" class="t-mono">A</text>
+          <rect x="240" y="114" width="80" height="36" rx="6" class="f-surface"/><text x="280" y="137" text-anchor="middle" class="t-mono">A+4</text>
+          <rect x="330" y="114" width="80" height="36" rx="6" class="f-bad-soft"/><text x="370" y="137" text-anchor="middle" class="t-mono">A+8</text>
+          <rect x="420" y="114" width="80" height="36" rx="6" class="f-surface"/><text x="460" y="137" text-anchor="middle" class="t-mono">A+12</text>
+          <rect x="510" y="114" width="80" height="36" rx="6" class="f-surface"/><text x="550" y="137" text-anchor="middle" class="t-mono">…</text>
+          <rect x="600" y="114" width="90" height="36" rx="6" class="f-surface"/><text x="645" y="137" text-anchor="middle" class="t-mono">A+60</text>
+          <rect x="720" y="114" width="90" height="36" rx="6" class="f-surface"/><text x="765" y="137" text-anchor="middle" class="t-mono">A+64</text>
+        </g>
+        <!-- Hart 0 -->
+        <g transform="translate(60,10)"><rect width="250" height="52" rx="10" class="f-accent-soft"/><text x="125" y="22" text-anchor="middle" class="t t-bold">① Hart 0: lr.w t0, (A)</text><text x="125" y="42" text-anchor="middle" class="t-dim">read value, reserve</text></g>
+        <path d="M190 64 V108" class="s-accent" marker-end="url(#reserve-arrow)"/>
+        <!-- Hart 1 -->
+        <g transform="translate(290,206)"><rect width="250" height="52" rx="10" class="f-bad-soft"/><text x="125" y="22" text-anchor="middle" class="t t-bold">② Hart 1: sw t1, (A+8)</text><text x="125" y="42" text-anchor="middle" class="t-dim">other variable, same set</text></g>
+        <path d="M370 204 V156" class="s-bad flow-dash" marker-end="url(#reserve-arrow-bad)"/>
+        <!-- SC -->
+        <g transform="translate(560,10)"><rect width="270" height="52" rx="10" class="f-surface"/><text x="135" y="22" text-anchor="middle" class="t t-bold">③ Hart 0: sc.w t2, t0, (A)</text><text x="135" y="42" text-anchor="middle" class="t-bad">reservation lost → fail, t2 ≠ 0</text></g>
+        <text x="430" y="290" text-anchor="middle" class="t-faint">If another hart's write to the reservation set is observed between LR and SC, the SC must fail</text>
+      </svg></div>
+      <figcaption><b>Figure 10-5.</b> Reservation sets and SC failure. Hart 1 only wrote to <code>A+8</code>, but because that byte lies inside hart 0's reservation set, hart 0's SC fails. Conversely, a write outside the set (<code>A+64</code>) has no effect on the SC.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“If the SC.W succeeds, the instruction writes the word in rs2 to memory, and it writes zero to rd. If the SC.W fails, the instruction does not write to memory, and it writes a nonzero value to rd.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html" target="_blank" rel="noopener">Unprivileged ISA, "Zalrsc" Extension</a> — The failure code 1 is defined as “unspecified failure,” and other values are reserved. Portable software should only test for “nonzero means failure.”</p></div>
+
+    <h3>When an SC Must Fail</h3>
+    <ul>
+      <li>When the SC's address is not within the reservation set of the most recent LR</li>
+      <li>When a write to the reservation set by <b>another hart</b> is observed between the LR and the SC</li>
+      <li>When a write by a non-hart device (DMA, etc.) to the bytes accessed by the LR is observed between the LR and the SC</li>
+      <li>When <b>another SC</b> (to any address) lies between the LR and the SC in program order</li>
+    </ul>
+    <p>On top of that, an implementation may make an SC fail occasionally for no reason at all (as long as it keeps the forward-progress guarantee below). That is why an SC always sits inside a <b>retry loop</b>. The compare-and-swap (CAS) function the spec uses as an example is the classic case.</p>
+    <div class="codebox" data-title="Spec example — compare-and-swap built from LR/SC" id="cas-source"></div>
+    <p>When inlined, the core of compare-and-swap is just four instructions: <code>lr.w</code>, <code>bne</code>, <code>sc.w</code>, and <code>bnez</code>.</p>
+
+    <h3>Constrained LR/SC Loops and Forward Progress</h3>
+    <p>The weakness of LR/SC is <span class="term">livelock</span>: if two harts keep breaking each other's reservations, both can fail forever. The spec guarantees that “eventually someone gets out” only for <b>constrained LR/SC loops</b> that meet the following conditions.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Condition</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Length</td><td>The loop consists only of the LR/SC sequence and retry code, and is <b>at most 16 instructions</b> placed sequentially in memory (64 bytes in the base ISA)</td></tr>
+        <tr><td>Between LR and SC</td><td>Base <b>I</b> instructions only — excluding loads·stores, backward jumps, taken backward branches, <code>JALR</code>, <code>FENCE</code>, and SYSTEM instructions. Compressed forms from C (Zca)·Zcb are allowed</td></tr>
+        <tr><td>Retry code</td><td>Backward jumps·branches to repeat the sequence are allowed; otherwise the same constraints as above</td></tr>
+        <tr><td>Memory region</td><td>The LR/SC address must lie in a region with the <b>LR/SC eventuality</b> property (reported by the execution environment)</td></tr>
+        <tr><td>Address and size</td><td>The SC must use the <b>same effective address and data size</b> as the most recent LR executed by the same hart</td></tr>
+      </tbody>
+    </table></div>
+    <p>If these conditions hold, then after hart H enters the loop, one of the following eventually happens: H or some other hart performs a successful SC to that reservation set; another hart or device performs an ordinary store or AMO to that set; H takes a branch out of the loop; or H traps. Multiply·divide and floating-point are forbidden because, on implementations without those instructions, the reservation would be lost while the operating system emulates them.</p>
+    <div class="callout warn"><strong>LR/SC outside the constraints may fail forever</strong><p>An <b>unconstrained</b> LR/SC that violates the conditions may succeed on some implementations, while on others it may never succeed at all without violating the spec. Portable code must detect repeated failure and fall back to another method. For example, calling a function or reading another variable between LR and SC already takes you outside the constraints.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="race-lab">
+    <h2>Race Them Yourself</h2>
+    <p>In the simulator below, two harts each increment the same <code>counter</code> (initially 0) once. <b>You decide</b> which hart takes the next step. Switch among three methods (plain load/add/store, <code>amoadd.w</code>, and an LR/SC loop) and see which orderings lose an update, and when the SC fails under LR/SC.</p>
+
+    <div class="sim" id="race-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Two-Hart Race Simulator</h3></div>
+      <div class="sim-pad">
+        <div class="race-grid">
+          <div class="hart-panel" id="race-hart-0"></div>
+          <div class="memory-panel">
+            <small>Shared memory</small>
+            <div><span class="t-mono" style="font-family:var(--mono)">counter</span></div>
+            <div class="memory-value" id="race-memory-value">0</div>
+            <small id="race-memory-note">Expected: 2</small>
+          </div>
+          <div class="hart-panel" id="race-hart-1"></div>
+        </div>
+      </div>
+      <div class="step-description" id="race-description">Pick a method, then press each hart's <b>Step</b> button in whatever order you like.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Method</span>
+          <div class="segmented" id="race-mode">
+            <button data-value="plain" class="on">lw · addi · sw</button>
+            <button data-value="amo">amoadd.w</button>
+            <button data-value="lrsc">LR/SC loop</button>
+          </div>
+        </div>
+        <div class="control"><span>Auto order</span>
+          <div class="button-row">
+            <button class="button" id="race-alternate">Alternate to the end</button>
+            <button class="button" id="race-reset">Reset</button>
+          </div>
+        </div>
+        <div class="control"><span>Statistics</span>
+          <div class="button-row"><button class="button primary" id="race-trials">10,000 random orders</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Final counter</span><span class="value" id="race-final">—</span></div>
+        <div class="stat"><span class="key">SC failures</span><span class="value" id="race-sc-failures">0</span></div>
+        <div class="stat"><span class="key">Random trials: lost-update rate</span><span class="value" id="race-trial-result">—</span></div>
+      </div>
+      <div class="log-box" id="race-log" aria-live="polite"></div>
+      <div class="sim-note">With “lw · addi · sw,” press in the order <b>hart 0 → hart 1 → hart 0 → hart 1 …</b> to reproduce Figure 10-1. Try the same order with LR/SC: hart 1's SC fails (t2 = 1), it goes around the loop once more, and the result ends up as 2. Use the random-trial button to compare the loss rates of the three methods.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="amo">
+    <h2>AMOs: Read-Operate-Write in One Instruction</h2>
+    <p>An <span class="term">AMO</span><span class="english">(atomic memory operation)</span> reads the value at the address in <code>rs1</code> into <code>rd</code>, applies a binary operation to that value and <code>rs2</code>, and writes the result back to the same address. The whole thing happens atomically, as a single memory operation. On RV64, a <code>.w</code> AMO sign-extends the 32-bit value placed in <code>rd</code> and ignores the upper 32 bits of <code>rs2</code>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How amoadd.w atomically reads, adds, and writes in memory">
+        <defs>
+          <path id="amo-path-request" d="M190 110 H520"/>
+          <path id="amo-path-return" d="M520 190 H190"/>
+          <marker id="amo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="amo-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+        </defs>
+        <!-- Hart -->
+        <g transform="translate(20,60)">
+          <rect width="170" height="180" rx="14" class="f-accent-soft"/>
+          <text x="85" y="28" text-anchor="middle" class="t t-bold">Hart</text>
+          <text x="85" y="56" text-anchor="middle" class="t-mono">amoadd.w</text>
+          <text x="85" y="74" text-anchor="middle" class="t-mono">a0, a1, (a2)</text>
+          <rect x="18" y="96" width="134" height="30" rx="6" class="f-elev"/><text x="85" y="116" text-anchor="middle" class="t-mono">a1 (rs2) = 3</text>
+          <rect x="18" y="136" width="134" height="30" rx="6" class="f-gold-soft"/><text x="85" y="156" text-anchor="middle" class="t-mono">a0 (rd) ← 5</text>
+        </g>
+        <!-- Request/response paths -->
+        <use href="#amo-path-request" class="s-accent flow-dash" marker-end="url(#amo-arrow)"/>
+        <use href="#amo-path-return" class="s-gold flow-dash" marker-end="url(#amo-arrow-gold)"/>
+        <text x="355" y="100" text-anchor="middle" class="t-accent" style="font-size:13px">request: address, op (add), value 3</text>
+        <text x="355" y="214" text-anchor="middle" class="t-gold" style="font-size:13px">response: old value 5</text>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.4s" begin="-0.2s" repeatCount="indefinite"><mpath href="#amo-path-request"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-1.4s" repeatCount="indefinite"><mpath href="#amo-path-return"/></animateMotion></circle>
+        <!-- Atomic unit on the memory side -->
+        <g transform="translate(530,30)">
+          <rect width="310" height="240" rx="16" fill="none" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="7 5"/>
+          <text x="155" y="24" text-anchor="middle" class="t-gold">atomic unit (nothing can intervene)</text>
+          <rect x="20" y="44" width="120" height="56" rx="10" class="f-surface"/><text x="80" y="68" text-anchor="middle" class="t-dim">① read</text><text x="80" y="88" text-anchor="middle" class="t-mono">mem = 5</text>
+          <rect x="170" y="44" width="120" height="56" rx="10" class="f-violet-soft"/><text x="230" y="68" text-anchor="middle" class="t-dim">② operate</text><text x="230" y="88" text-anchor="middle" class="t-mono">5 + 3 = 8</text>
+          <rect x="95" y="140" width="120" height="56" rx="10" class="f-ok-soft"/><text x="155" y="164" text-anchor="middle" class="t-dim">③ write</text><text x="155" y="184" text-anchor="middle" class="t-mono">mem ← 8</text>
+          <path d="M142 72 H166" class="s-line" marker-end="url(#amo-arrow)"/>
+          <path d="M230 102 C230 130 200 140 190 140" class="s-line" marker-end="url(#amo-arrow)"/>
+          <rect x="125" y="208" width="60" height="22" rx="5" class="f-gold-soft blink-highlight"/><text x="155" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">lock</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 10-6.</b> The flow of <code>amoadd.w a0, a1, (a2)</code>. The hart sends “address·operation·value,” and read→operate→write completes in one go inside the atomic unit. What comes back to <code>rd</code> is the <b>old value from before the operation</b>. Simple implementations may handle this internally like LR/SC, while large systems may perform it directly in the memory controller or a shared cache.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="instruction-table">
+      <thead><tr><th>Instruction (.W / .D)</th><th>funct5</th><th>New value left in memory</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>lr</td><td><code>00010</code></td><td>(no write)</td><td>rs2 = 0, registers a reservation</td></tr>
+        <tr><td>sc</td><td><code>00011</code></td><td>rs2 (only on success)</td><td>rd = 0 success / ≠0 failure</td></tr>
+        <tr><td>amoswap</td><td><code>00001</code></td><td>rs2</td><td>Lock acquire·release</td></tr>
+        <tr><td>amoadd</td><td><code>00000</code></td><td>mem + rs2</td><td>Counters, issuing tickets</td></tr>
+        <tr><td>amoxor</td><td><code>00100</code></td><td>mem ^ rs2</td><td>Flipping bits</td></tr>
+        <tr><td>amoand</td><td><code>01100</code></td><td>mem &amp; rs2</td><td>Clearing bits</td></tr>
+        <tr><td>amoor</td><td><code>01000</code></td><td>mem | rs2</td><td>Setting bits</td></tr>
+        <tr><td>amomin</td><td><code>10000</code></td><td>min(mem, rs2) signed</td><td></td></tr>
+        <tr><td>amomax</td><td><code>10100</code></td><td>max(mem, rs2) signed</td><td></td></tr>
+        <tr><td>amominu</td><td><code>11000</code></td><td>min(mem, rs2) unsigned</td><td></td></tr>
+        <tr><td>amomaxu</td><td><code>11100</code></td><td>max(mem, rs2) unsigned</td><td></td></tr>
+        <tr><td>amocas (Zacas)</td><td><code>00101</code></td><td>rs2 if mem == rd</td><td>funct3 010/011/100 = W/D/Q</td></tr>
+      </tbody>
+    </table></div>
+    <p>Every AMO requires its address to be <b>naturally aligned</b> to the operand size (4-byte boundary for words, 8-byte for doublewords). A misaligned address raises an address-misaligned exception or an access fault. However, if the privileged spec's <i>misaligned atomicity granule</i> PMA is present, an access that falls entirely within that granule may execute atomically without an exception.</p>
+
+    <div class="sim" id="amo-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>AMO Playground (32-bit)</h3></div>
+      <div class="sim-pad">
+        <div class="amo-layout">
+          <div class="amo-box">
+            <h4>Before and after</h4>
+            <div class="amo-line" id="amo-before"></div>
+            <div class="amo-line" id="amo-after" style="margin-top:8px"></div>
+          </div>
+          <div class="amo-box">
+            <h4>Encoding</h4>
+            <div class="amo-line" id="amo-assembly"></div>
+            <div class="encoding-word" id="amo-word">0x00000000</div>
+            <div class="amo-line" id="amo-fields" style="margin-top:6px"></div>
+          </div>
+        </div>
+      </div>
+      <div class="step-description" id="amo-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Operation</span>
+          <div class="segmented" id="amo-operation">
+            <button data-value="swap" class="on">swap</button><button data-value="add">add</button><button data-value="and">and</button><button data-value="or">or</button><button data-value="xor">xor</button>
+            <button data-value="min">min</button><button data-value="max">max</button><button data-value="minu">minu</button><button data-value="maxu">maxu</button>
+          </div>
+        </div>
+        <div class="control"><span>Values (decimal or 0x hex)</span>
+          <div class="amo-inputs">
+            <label class="control"><span>Memory [a2]</span><input type="text" id="amo-memory-input" value="0xffffffff" spellcheck="false"></label>
+            <label class="control"><span>a1 (rs2)</span><input type="text" id="amo-source-input" value="1" spellcheck="false"></label>
+          </div>
+        </div>
+        <div class="control"><span>Ordering bits</span>
+          <div class="button-row">
+            <label class="checkbox"><input type="checkbox" id="amo-acquire"> aq</label>
+            <label class="checkbox"><input type="checkbox" id="amo-release"> rl</label>
+          </div>
+        </div>
+        <div class="control"><span>Examples</span>
+          <div class="button-row">
+            <button class="button" data-preset="-1|1|max">-1 and 1 (max)</button>
+            <button class="button" data-preset="0x80000000|0x7fffffff|minu">0x80000000 (minu)</button>
+            <button class="button" data-preset="0|1|swap">Acquire a lock</button>
+            <button class="button" data-preset="0x7fffffff|1|add">Add overflow</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">rd (a0) ← old value</span><span class="value" id="amo-result-register">—</span></div>
+        <div class="stat"><span class="key">New memory value</span><span class="value" id="amo-result-memory">—</span></div>
+        <div class="stat"><span class="key">Signed view</span><span class="value" id="amo-result-signed">—</span></div>
+        <div class="stat"><span class="key">Unsigned view</span><span class="value" id="amo-result-unsigned">—</span></div>
+      </div>
+      <div class="sim-note">In the “-1 and 1” example, switch the operation between <b>max</b> and <b>maxu</b>. The same bits 0xffffffff are read as -1 (the smallest) in a signed comparison and as 4294967295 (the largest) in an unsigned one, so the results are exact opposites. Also check that turning on aq/rl changes bits 26·25 of the encoding.</div>
+    </div>
+
+    <div class="callout tip"><strong>rd = x0 means “I don't need the value”</strong><p>When you don't need the old value, as in a parallel reduction, write <code>amoadd.w x0, t1, (a0)</code>. The spec's commentary explains that large implementations can optimize this case by skipping the return of the old value and handling the operation on the memory side. This is why AMOs scale better than LR/SC across many cores.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="locks">
+    <h2>Building Locks: Spinlocks, Ticket Locks, and Waiting While Asleep</h2>
+    <p>To illustrate how AMOs are used, the spec includes a <b>test-and-test-and-set</b> spinlock example. First, an ordinary <code>lw</code> checks whether the lock is free (test); if it looks free, <code>amoswap.w.aq</code> writes 1 and returns the old value (test-and-set). If the old value was 0, you got the lock.</p>
+    <div class="codebox" data-title="Spec example — mutual exclusion (a0 = address of the lock variable)" id="spinlock-source"></div>
+    <p>The acquiring AMO carries <b>aq</b>, so the critical section's accesses cannot appear to move ahead of the lock acquisition; the releasing AMO carries <b>rl</b>, so the critical section's accesses cannot appear to happen after the release. The spec recommends releasing the lock with <code>amoswap</code> rather than <code>sw</code> as well, which makes it easier for hardware optimizations such as <span class="term">speculative lock elision</span> to recognize the lock pattern.</p>
+
+    <h3>Ticket Locks: Waiting in Line</h3>
+    <p>A simple spinlock is not fair: a lucky hart can keep grabbing the lock. A <b>ticket lock</b> guarantees order, like the take-a-number machine at a bank. On arrival you take a ticket with <code>amoadd.w</code>, then wait until “now serving” reaches your number.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 260" role="img" aria-label="A ticket lock that hands out tickets with amoadd">
+        <defs><marker id="ticket-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <g transform="translate(300,20)">
+          <rect width="260" height="96" rx="14" class="f-gold-soft"/>
+          <text x="130" y="26" text-anchor="middle" class="t t-bold">Lock struct (memory)</text>
+          <rect x="16" y="40" width="108" height="44" rx="8" class="f-elev"/><text x="70" y="58" text-anchor="middle" class="t-faint">next_ticket</text><text x="70" y="77" text-anchor="middle" class="t-mono t-bold">7</text>
+          <rect x="136" y="40" width="108" height="44" rx="8" class="f-elev"/><text x="190" y="58" text-anchor="middle" class="t-faint">now_serving</text><text x="190" y="77" text-anchor="middle" class="t-mono t-bold">5</text>
+        </g>
+        <g transform="translate(40,170)"><rect width="180" height="70" rx="12" class="f-ok-soft"/><text x="90" y="28" text-anchor="middle" class="t t-bold">Hart 2 · ticket 5</text><text x="90" y="50" text-anchor="middle" class="t-ok">in critical section</text></g>
+        <g transform="translate(340,170)"><rect width="180" height="70" rx="12" class="f-surface"/><text x="90" y="28" text-anchor="middle" class="t t-bold">Hart 0 · ticket 6</text><text x="90" y="50" text-anchor="middle" class="t-dim">waits: now_serving = 6</text></g>
+        <g transform="translate(640,170)"><rect width="180" height="70" rx="12" class="f-accent-soft"/><text x="90" y="28" text-anchor="middle" class="t t-bold">Hart 1 · new arrival</text><text x="90" y="50" text-anchor="middle" class="t-mono">amoadd.w → 7</text></g>
+        <path d="M730 168 C730 120 640 90 566 72" class="s-accent flow-dash" marker-end="url(#ticket-arrow)"/>
+        <text x="700" y="112" class="t-accent" style="font-size:12px">take a ticket (atomic)</text>
+        <path d="M430 168 V122" class="s-line s-dashed" marker-end="url(#ticket-arrow)"/>
+        <text x="440" y="150" class="t-faint">keeps checking with lw</text>
+        <path d="M130 168 C130 120 250 100 296 90" class="s-ok" marker-end="url(#ticket-arrow)"/>
+        <text x="160" y="164" class="t-ok" style="font-size:12px">when done, now_serving++</text>
+      </svg></div>
+      <figcaption><b>Figure 10-7.</b> A ticket lock. Only taking a ticket needs to be atomic with <code>amoadd.w</code>. <code>now_serving</code> is incremented only by the hart that holds the lock, so there is no race on it. Harts acquire the lock in arrival order, so there is no starvation.</figcaption>
+    </figure>
+    <div class="codebox" data-title="Ticket lock sketch (a0 = &amp;next_ticket, a0+4 = &amp;now_serving)" id="ticket-source"></div>
+
+    <h3>Spinning vs. Sleeping While You Wait (Zawrs)</h3>
+    <p>A spinlock's wait loop keeps executing instructions while doing nothing useful. It burns power, and on an SMT core it steals execution resources from the sibling hart. <b>Zawrs</b> reduces this waste. After placing a reservation on the lock variable with <code>lr.w</code>, executing <code>wrs.nto</code> (no timeout) stalls the hart in a low-power state <b>for as long as the reservation is valid and no interrupt is pending</b>. When another hart writes the lock variable, the reservation is broken and the hart wakes up. <code>wrs.sto</code> (short timeout) also wakes up on its own after a short, implementation-defined time.</p>
+
+    <div class="sim" id="spinlock-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Three Harts Fighting Over a Lock</h3></div>
+      <div class="sim-view"><canvas id="spinlock-canvas" aria-label="Animation of three harts competing for a single lock"></canvas></div>
+      <div class="sim-controls">
+        <div class="control"><span>Wait method</span>
+          <div class="segmented" id="spinlock-mode">
+            <button data-value="spin" class="on">spin with lw</button>
+            <button data-value="zawrs">lr.w + wrs.nto (Zawrs)</button>
+          </div>
+        </div>
+        <label class="control"><span>Speed <output id="spinlock-speed-output"></output></span><input type="range" id="spinlock-speed" min="1" max="6" value="3"></label>
+        <div class="control"><span>Playback</span>
+          <div class="button-row"><button class="button primary" id="spinlock-toggle">Pause</button><button class="button" id="spinlock-reset">Reset</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Lock owner</span><span class="value" id="spinlock-owner">none</span></div>
+        <div class="stat"><span class="key">Lock acquisitions</span><span class="value" id="spinlock-acquisitions">0</span></div>
+        <div class="stat"><span class="key">Reads while waiting (lw/lr)</span><span class="value" id="spinlock-waiting-reads">0</span></div>
+        <div class="stat"><span class="key">Waiting reads per acquisition</span><span class="value" id="spinlock-ratio">—</span></div>
+      </div>
+      <div class="sim-note">In spin mode, watch the blue dots (waiting reads) shuttle back and forth endlessly and note the “waiting reads per acquisition” number, then switch to Zawrs mode and compare. In Zawrs mode, waiting harts sleep (dimmed) and wake up to check again only when someone <b>writes</b> the lock variable (whether an acquiring amoswap or a releasing one). On real hardware, spin reads are usually served from the hart's own cache, but the core still burns power executing instructions the whole time.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="new-extensions">
+    <h2>Newer Atomic Extensions: Zacas, Zabha, Zawrs, Zalasr</h2>
+    <h3>Zacas — Hardware Compare-and-Swap</h3>
+    <p>The A extension's designers originally chose LR/SC over CAS. The spec's commentary cites CAS's <span class="term">ABA problem</span> and the need for a new instruction format to hold three source operands, among other reasons. But because CAS-based algorithms are widely used and scale better across many cores, Zacas was added. <code>amocas.w rd, rs2, (rs1)</code> reads the memory value and compares it with the <b>expected value</b> in <code>rd</code>; if they are equal, it writes <code>rs2</code>. Either way, the value read is returned in <code>rd</code>.</p>
+    <div class="codebox" data-title="Operation as defined in the Zacas spec (AMOCAS.W on RV32)">temp = mem[X(rs1)]
+if ( temp == X(rd) )
+    mem[X(rs1)] = X(rs2)
+X(rd) = temp</div>
+    <ul>
+      <li><b>AMOCAS.D</b> on RV32 uses a <b>register pair</b> (rd, rd+1). The first register must be even-numbered; odd-numbered encodings are reserved. If x0 is specified as the pair, the source reads as zero for both halves and the result is discarded.</li>
+      <li><b>AMOCAS.Q</b> (RV64 only) compares and swaps 128 bits. It is used in lock-free queues that update a pointer together with a modification count to avoid the ABA problem.</li>
+      <li>A failed AMOCAS may perform no write, or it may <b>write back the old value</b>. It therefore always requires write permission. The release semantics of rl apply only on success, while the acquire semantics of aq apply regardless of success or failure.</li>
+    </ul>
+
+    <h3>Zabha — Byte and Halfword AMOs</h3>
+    <p>The A extension has no 8- or 16-bit AMOs, so compilers emulated them with word AMOs or LR/SC loops. That approach makes code longer, has the side effect of touching neighboring bytes in I/O regions, and causes fairness problems in large systems. Zabha adds <code>amo&lt;op&gt;.b/h</code> with funct3 = 000 (B) and 001 (H), and also provides <code>amocas.b/h</code> when Zacas is present. Results are always sign-extended. Byte·halfword versions of LR/SC were left out as being “of little use.”</p>
+
+    <h3>Zawrs — Sleeping on a Reservation Set</h3>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Flow of a wait loop using Zawrs and the WRS instruction encoding">
+        <defs><marker id="zawrs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <g transform="translate(20,20)"><rect width="170" height="56" rx="10" class="f-accent-soft"/><text x="85" y="24" text-anchor="middle" class="t-mono">lr.w t0, (a0)</text><text x="85" y="44" text-anchor="middle" class="t-faint">read + reserve</text></g>
+        <path d="M192 48 H226" class="s-accent" marker-end="url(#zawrs-arrow)"/>
+        <g transform="translate(230,20)"><rect width="170" height="56" rx="10" class="f-surface"/><text x="85" y="24" text-anchor="middle" class="t-mono">beqz t0, done</text><text x="85" y="44" text-anchor="middle" class="t-faint">exit if value is right</text></g>
+        <path d="M402 48 H436" class="s-accent" marker-end="url(#zawrs-arrow)"/>
+        <g transform="translate(440,20)"><rect width="170" height="56" rx="10" class="f-teal-soft"/><text x="85" y="24" text-anchor="middle" class="t-mono">wrs.nto</text><text x="85" y="44" text-anchor="middle" class="t-faint">low-power stall</text></g>
+        <g transform="translate(650,8)"><rect width="190" height="80" rx="10" class="f-elev"/><text x="95" y="22" text-anchor="middle" class="t-dim">Wake-up conditions</text><text x="95" y="42" text-anchor="middle" class="t" style="font-size:12.5px">write to set (resv. lost)</text><text x="95" y="60" text-anchor="middle" class="t" style="font-size:12.5px">pending interrupt seen</text><text x="95" y="76" text-anchor="middle" class="t-faint">(.sto: short timeout)</text></g>
+        <path d="M612 48 H646" class="s-line s-dashed"/>
+        <path d="M525 80 C525 130 105 130 105 82" class="s-accent flow-dash" marker-end="url(#zawrs-arrow)"/>
+        <text x="315" y="146" text-anchor="middle" class="t-accent" style="font-size:12.5px">on wake-up, recheck from the top (wake-ups may be spurious)</text>
+        <!-- Encoding -->
+        <g transform="translate(20,184)">
+          <text x="0" y="0" class="t t-bold">Encoding (SYSTEM opcode 1110011, funct3 = 0, rs1 = rd = 0)</text>
+          <g class="t-faint" font-size="11"><text x="4" y="22">31</text><text x="300" y="22" text-anchor="end">20</text><text x="312" y="22">19</text><text x="400" y="22" text-anchor="end">15</text><text x="412" y="22">14</text><text x="470" y="22" text-anchor="end">12</text><text x="482" y="22">11</text><text x="570" y="22" text-anchor="end">7</text><text x="582" y="22">6</text><text x="690" y="22" text-anchor="end">0</text></g>
+          <rect x="0" y="28" width="306" height="40" class="f-violet-soft"/><text x="153" y="53" text-anchor="middle" class="t-mono">funct12</text>
+          <rect x="306" y="28" width="100" height="40" class="f-surface"/><text x="356" y="53" text-anchor="middle" class="t-mono">00000</text>
+          <rect x="406" y="28" width="70" height="40" class="f-surface"/><text x="441" y="53" text-anchor="middle" class="t-mono">000</text>
+          <rect x="476" y="28" width="100" height="40" class="f-surface"/><text x="526" y="53" text-anchor="middle" class="t-mono">00000</text>
+          <rect x="576" y="28" width="120" height="40" class="f-accent-soft"/><text x="636" y="53" text-anchor="middle" class="t-mono">1110011</text>
+          <text x="0" y="92" class="t-mono">wrs.nto : funct12 = 0x00d  →  0x00d00073</text>
+          <text x="420" y="92" class="t-mono">wrs.sto : funct12 = 0x01d  →  0x01d00073</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 10-8.</b> The Zawrs wait loop and encoding. A WRS instruction stalls only while the reservation set is valid and no interrupt is pending, and an implementation may wake up at any time, so it must always be used inside a loop that rechecks the condition. The resume rules for interrupts are the same as for WFI.</figcaption>
+    </figure>
+    <p>WRS can be used in every privilege mode. Unlike WFI, it is <b>designed to be used in user mode</b>. However, when <code>mstatus.TW</code> is 1, a <code>wrs.nto</code> executed in a mode other than M that does not complete within an implementation-defined time raises an illegal-instruction exception (or, under virtualization, a virtual-instruction exception depending on <code>hstatus.VTW</code>). This mechanism lets the operating system reclaim a hart that “sleeps too long.”</p>
+
+    <h3>Zalasr — Standalone Load-Acquire / Store-Release</h3>
+    <p>The A extension's LR and SC are designed to be used only as a pair. So until now, C++'s <code>atomic_load(acquire)</code> was compiled to <code>lw; fence r,rw</code>, and <code>atomic_store(release)</code> to <code>fence rw,w; sw</code>. Zalasr turns each of these into a single instruction.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>funct5</th><th>Required bit</th><th>Rules</th></tr></thead>
+      <tbody>
+        <tr><td><code>l{b|h|w|d}.{aq|aqrl} rd, (rs1)</code></td><td><code>00110</code></td><td>aq = 1 (rs2 = 0)</td><td>Encodings with aq = 0 are reserved. <code>ld.aq</code> is RV64 only</td></tr>
+        <tr><td><code>s{b|h|w|d}.{rl|aqrl} rs2, (rs1)</code></td><td><code>00111</code></td><td>rl = 1 (rd = 0)</td><td>Encodings with rl = 0 are reserved. <code>sd.rl</code> is RV64 only</td></tr>
+      </tbody>
+    </table></div>
+    <p>For example, <code>lw.aq a0, (a1)</code> is <code>0x3405a52f</code> and <code>sw.rl a0, (a1)</code> is <code>0x3aa5a02f</code>. The spec sums it up: “Zaamo, Zabha, and Zalasr together allow every C++ atomic operation to be supported with a single instruction.” Versions with neither bit set are unnecessary, since aligned ordinary loads/stores suffice, and load-release and store-acquire were left out because language memory models don't use them.</p>
+    <div class="callout history"><strong>An extension new in v20260120</strong><p>The first line of the changes listed in the preface of ISA manual v20260120, the version this book follows, is “Addition of the Zalasr extension for Load-Acquire/Store-Release operations.” The extension list in the same document shows Zalasr 1.0 as Ratified.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>If another hart slips in between a read and a write, a <b>lost update</b> occurs. The A extension provides atomic instructions that prevent this, and it consists of <b>Zalrsc (LR/SC) + Zaamo (AMO)</b>.</li>
+      <li>Every atomic instruction has <b>aq</b>·<b>rl</b> bits. aq keeps later accesses from leaking ahead, rl keeps earlier accesses from leaking behind, and both together give sequential consistency.</li>
+      <li><b>LR</b> registers a reservation set, and <b>SC</b> writes only if the reservation is valid. On success rd = 0; on failure, a nonzero value. An SC clears the reservation whether it succeeds or fails.</li>
+      <li>Forward progress is guaranteed only for <b>constrained LR/SC loops</b> that obey conditions such as at most 16 instructions, base I instructions only, and no loads/stores between LR and SC.</li>
+      <li>AMOs use opcode <code>0101111</code>, with funct5 selecting the operation (swap 00001, add 00000, xor 00100, and 01100, or 01000, min 10000, max 10100, minu 11000, maxu 11100). rd receives the <b>old value</b>.</li>
+      <li>A spinlock is acquired with <code>amoswap.w.aq</code> and released with <code>amoswap.w.rl x0, x0</code>. <b>Zawrs</b>'s <code>wrs.nto/sto</code> let a hart wait in low power on an LR reservation.</li>
+      <li><b>Zacas</b> adds AMOCAS.W/D/Q (compare-and-swap), <b>Zabha</b> adds 8- and 16-bit AMOs, and <b>Zalasr</b> adds standalone load-acquire/store-release.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>After executing <code>sc.w t2, t0, (a0)</code>, t2 is 0. What does that mean?</p><div class="options">
+        <button class="option" data-correct>The SC succeeded and the value of t0 was written to memory</button>
+        <button class="option">The SC failed and memory is unchanged</button>
+        <button class="option">The old value in memory was 0</button>
+        <button class="option">The reservation is still valid</button>
+      </div><div class="quiz-explanation">An SC writes 0 to rd on success and a nonzero value on failure. Whether it succeeds or fails, the reservation is gone after the SC executes.</div></div>
+      <div class="quiz-question"><p>Which pair of subextensions makes up the A extension?</p><div class="options">
+        <button class="option">Zacas + Zabha</button>
+        <button class="option" data-correct>Zalrsc + Zaamo</button>
+        <button class="option">Zawrs + Zalasr</button>
+        <button class="option">Zicsr + Zifencei</button>
+      </div><div class="quiz-explanation">A v2.1 consists of Zalrsc, which holds LR/SC, and Zaamo, which holds the AMOs. Small cores without a cache can implement only Zaamo.</div></div>
+      <div class="quiz-question"><p>If the memory value is <code>0xffffffff</code> and rs2 is 1, what value is left in memory after <code>amomaxu.w</code>?</p><div class="options">
+        <button class="option">0x00000001</button>
+        <button class="option" data-correct>0xffffffff</button>
+        <button class="option">0x00000000</button>
+        <button class="option">0xfffffffe</button>
+      </div><div class="quiz-explanation">In an unsigned comparison, 0xffffffff is 4294967295, the largest value. With the signed amomax.w, -1 &lt; 1, so 1 would be left.</div></div>
+      <div class="quiz-question"><p>What is the best reason to release a lock with <code>amoswap.w.rl x0, x0, (a0)</code>?</p><div class="options">
+        <button class="option">To make the release visible to other harts sooner</button>
+        <button class="option" data-correct>So that accesses inside the critical section are not observed after the release</button>
+        <button class="option">So that accesses after the release are not seen before the release</button>
+        <button class="option">To check the old value</button>
+      </div><div class="quiz-explanation">rl (release) keeps “earlier accesses from leaking past this instruction.” If the critical section's writes became visible after the lock was released, another hart could see half-updated data.</div></div>
+      <div class="quiz-question"><p>Which of these instructions may appear between the LR and SC of a <b>constrained LR/SC loop</b>?</p><div class="options">
+        <button class="option"><code>lw t1, 0(a1)</code></button>
+        <button class="option"><code>mul t0, t0, t1</code></button>
+        <button class="option" data-correct><code>addi t0, t0, 1</code></button>
+        <button class="option"><code>fence rw, rw</code></button>
+      </div><div class="quiz-explanation">Only base I instructions are allowed between LR and SC, excluding loads·stores, FENCE, SYSTEM, backward branches, and so on. mul belongs to the M extension, so it is not allowed.</div></div>
+      <div class="quiz-question"><p>Which of the following is <b>not</b> a condition that wakes a hart that executed Zawrs's <code>wrs.nto</code>?</p><div class="options">
+        <button class="option">Another hart wrote to the reservation set</button>
+        <button class="option">A pending interrupt was observed</button>
+        <button class="option" data-correct>Another hart read a value in the reservation set</button>
+        <button class="option">The implementation ended the stall on its own</button>
+      </div><div class="quiz-explanation">Reads do not break a reservation. The hart wakes when a write invalidates the reservation or an interrupt is pending, and the implementation may also wake it occasionally for any reason.</div></div>
+      <div class="quiz-question"><p>On RV32, where does <code>amocas.d</code> get its 64-bit expected value?</p><div class="options">
+        <button class="option">From rs2 alone</button>
+        <button class="option" data-correct>From the register pair rd, rd+1, starting at an even-numbered register</button>
+        <button class="option">From the next address in memory</button>
+        <button class="option">From fcsr</button>
+      </div><div class="quiz-explanation">AMOCAS.D on RV32 and AMOCAS.Q on RV64 handle the expected value (rd, rd+1) and the new value (rs2, rs2+1) as register pairs, and the first register must be even-numbered.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html" target="_blank" rel="noopener">"A" Extension for Atomic Instructions, Version 2.1</a> (Unprivileged ISA v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html" target="_blank" rel="noopener">"Zawrs" Extension for Wait-on-Reservation-Set instructions, Version 1.01</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zacas.html" target="_blank" rel="noopener">"Zacas" Extension for Atomic Compare-and-Swap (CAS) Instructions, Version 1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zabha.html" target="_blank" rel="noopener">"Zabha" Extension for Byte and Halfword Atomic Memory Operations, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zalasr.html" target="_blank" rel="noopener">"Zalasr" Atomic Load-Acquire and Store-Release Instructions, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html" target="_blank" rel="noopener">RVWMO Memory Consistency Model</a> — the precise definition of the Atomicity Axiom (<a href="memory-model.html">Chapter 11</a>)</li>
+      <li>Maged M. Michael, Michael L. Scott, “Simple, Fast, and Practical Non-Blocking and Blocking Concurrent Queue Algorithms” (PODC 1996) — the algorithm followed by the AMOCAS.Q queue example in the Zacas spec</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Code boxes: show the spec examples with syntax highlighting.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const CAS_SOURCE = [
+    "# a0 holds address of memory location",
+    "# a1 holds expected value",
+    "# a2 holds desired value",
+    "# a0 holds return value, 0 if successful, !0 otherwise",
+    "cas:",
+    "    lr.w t0, (a0)        # Load original value.",
+    "    bne t0, a1, fail     # Doesn't match, so fail.",
+    "    sc.w t0, a2, (a0)    # Try to update.",
+    "    bnez t0, cas         # Retry if store-conditional failed.",
+    "    li a0, 0             # Set return to success.",
+    "    jr ra                # Return.",
+    "fail:",
+    "    li a0, 1             # Set return to failure.",
+    "    jr ra                # Return.",
+  ].join("\n");
+  const SPINLOCK_SOURCE = [
+    "    li           t0, 1        # Initialize swap value.",
+    "again:",
+    "    lw           t1, (a0)     # Check if lock is held.",
+    "    bnez         t1, again    # Retry if held.",
+    "    amoswap.w.aq t1, t0, (a0) # Attempt to acquire lock.",
+    "    bnez         t1, again    # Retry if held.",
+    "    # ...",
+    "    # Critical section.",
+    "    # ...",
+    "    amoswap.w.rl x0, x0, (a0) # Release lock by storing 0.",
+  ].join("\n");
+  const TICKET_SOURCE = [
+    "lock:",
+    "    li       t0, 1",
+    "    amoadd.w t1, t0, (a0)       # t1 = my ticket (next_ticket++)",
+    "    addi     t3, a0, 4          # t3 = &now_serving",
+    "wait:",
+    "    lw       t2, 0(t3)          # number now being served",
+    "    bne      t2, t1, wait       # not my turn yet: check again",
+    "    fence    r, rw              # acquire: keep the critical section after this",
+    "    # ... critical section ...",
+    "unlock:",
+    "    addi     t3, a0, 4",
+    "    li       t0, 1",
+    "    amoadd.w.rl x0, t0, (t3)    # now_serving++ (release)",
+  ].join("\n");
+  document.getElementById("cas-source").innerHTML = Riscv.highlightAssembly(CAS_SOURCE);
+  document.getElementById("spinlock-source").innerHTML = Riscv.highlightAssembly(SPINLOCK_SOURCE);
+  document.getElementById("ticket-source").innerHTML = Riscv.highlightAssembly(TICKET_SOURCE);
+})();
+
+/* ---------------------------------------------------------------------------
+   Two-hart race simulator
+   - Each method (plain/amo/lrsc) is defined as an array of "instruction objects",
+     and only the hart the user picks executes one instruction at a time.
+   - When another hart writes counter (plain store, AMO, or successful SC), my reservation is broken.
+     This is the spec rule "if another hart's store is observed between LR and SC, the SC must fail".
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const HART_COUNT = 2;
+  const EXPECTED_FINAL_VALUE = 2;
+  const SC_FAILURE_CODE = 1;
+  const TRIAL_COUNT = 10000;
+  const STEP_LIMIT_PER_TRIAL = 400;
+  const ALTERNATE_STEP_MILLISECONDS = 650;
+  const LOG_LINE_LIMIT = 40;
+
+  // Write counter, breaking the other harts' reservations
+  function writeCounter(machineState, writerIndex, value) {
+    machineState.counter = value | 0;
+    machineState.harts.forEach((hart, hartIndex) => {
+      if (hartIndex !== writerIndex) hart.hasReservation = false;
+    });
+  }
+
+  const PROGRAMS = {
+    plain: [
+      { text: "lw   t0, 0(a0)", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        hart.registers.t0 = machineState.counter;
+        return "t0 ← memory counter = " + hart.registers.t0;
+      } },
+      { text: "addi t0, t0, 1", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        hart.registers.t0 = (hart.registers.t0 + 1) | 0;
+        return "t0 = " + hart.registers.t0 + " (still only in the register)";
+      } },
+      { text: "sw   t0, 0(a0)", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        writeCounter(machineState, hartIndex, hart.registers.t0);
+        return "memory counter ← " + hart.registers.t0;
+      } },
+    ],
+    amo: [
+      { text: "li   t1, 1", execute(machineState, hartIndex) {
+        machineState.harts[hartIndex].registers.t1 = 1;
+        return "t1 = 1";
+      } },
+      { text: "amoadd.w t0, t1, (a0)", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        const oldValue = machineState.counter;
+        writeCounter(machineState, hartIndex, oldValue + hart.registers.t1);
+        hart.registers.t0 = oldValue;
+        return "atomic read-add-write: counter " + oldValue + " → " + machineState.counter + ", t0 ← old value " + oldValue;
+      } },
+    ],
+    lrsc: [
+      { text: "retry: lr.w t0, (a0)", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        hart.registers.t0 = machineState.counter;
+        hart.hasReservation = true;
+        return "t0 ← " + hart.registers.t0 + ", reservation placed on counter";
+      } },
+      { text: "       addi t0, t0, 1", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        hart.registers.t0 = (hart.registers.t0 + 1) | 0;
+        return "t0 = " + hart.registers.t0;
+      } },
+      { text: "       sc.w t2, t0, (a0)", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        let message;
+        if (hart.hasReservation) {
+          writeCounter(machineState, hartIndex, hart.registers.t0);
+          hart.registers.t2 = 0;
+          message = "reservation valid → <b>success</b>: counter ← " + hart.registers.t0 + ", t2 = 0";
+        } else {
+          hart.registers.t2 = SC_FAILURE_CODE;
+          machineState.scFailureCount += 1;
+          message = "reservation broken → <b>failure</b>: memory unchanged, t2 = " + SC_FAILURE_CODE;
+        }
+        // Success or failure, executing an SC clears this hart's reservation
+        hart.hasReservation = false;
+        return message;
+      } },
+      { text: "       bnez t2, retry", execute(machineState, hartIndex) {
+        const hart = machineState.harts[hartIndex];
+        if (hart.registers.t2 !== 0) {
+          hart.programCounter = -1; // 1 is added below, returning to instruction 0 (retry)
+          return "t2 ≠ 0 → back to retry and try again";
+        }
+        return "t2 = 0 → exit the loop";
+      } },
+    ],
+  };
+
+  function createMachineState() {
+    const harts = [];
+    for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) {
+      harts.push({ programCounter: 0, registers: { t0: 0, t1: 0, t2: 0 }, hasReservation: false });
+    }
+    return { counter: 0, harts, scFailureCount: 0 };
+  }
+
+  function isHartDone(machineState, mode, hartIndex) {
+    return machineState.harts[hartIndex].programCounter >= PROGRAMS[mode].length;
+  }
+
+  function stepHart(machineState, mode, hartIndex) {
+    const hart = machineState.harts[hartIndex];
+    const instruction = PROGRAMS[mode][hart.programCounter];
+    const message = instruction.execute(machineState, hartIndex);
+    hart.programCounter += 1;
+    return { instruction, message };
+  }
+
+  // Run to completion in a random order and return the final counter (for statistics, no drawing)
+  function runRandomTrial(mode) {
+    const machineState = createMachineState();
+    for (let stepCount = 0; stepCount < STEP_LIMIT_PER_TRIAL; stepCount += 1) {
+      const runnable = [];
+      for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) {
+        if (!isHartDone(machineState, mode, hartIndex)) runnable.push(hartIndex);
+      }
+      if (runnable.length === 0) break;
+      const chosen = runnable[Math.floor(Math.random() * runnable.length)];
+      stepHart(machineState, mode, chosen);
+    }
+    return machineState.counter;
+  }
+
+  /* ---------- Display ---------- */
+  const memoryValue = document.getElementById("race-memory-value");
+  const memoryNote = document.getElementById("race-memory-note");
+  const description = document.getElementById("race-description");
+  const logBox = document.getElementById("race-log");
+  const finalReadout = document.getElementById("race-final");
+  const failureReadout = document.getElementById("race-sc-failures");
+  const trialReadout = document.getElementById("race-trial-result");
+  const hartPanels = [document.getElementById("race-hart-0"), document.getElementById("race-hart-1")];
+  const HART_COLORS = ["var(--accent)", "var(--violet)"];
+
+  let mode = "plain";
+  let machineState = createMachineState();
+  let logLines = [];
+  let alternateTimer = null;
+  let nextAlternateHart = 0;
+
+  hartPanels.forEach((panel, hartIndex) => {
+    panel.innerHTML =
+      '<h4><span style="color:' + HART_COLORS[hartIndex] + '">Hart ' + hartIndex + '</span><span class="pill" data-role="reservation">no reservation</span></h4>' +
+      '<div class="listing" data-role="listing"></div>' +
+      '<div class="registers" data-role="registers"></div>' +
+      '<button class="button primary" data-role="step">Step hart ' + hartIndex + "</button>";
+    panel.querySelector('[data-role="step"]').addEventListener("click", () => {
+      stopAlternate();
+      performStep(hartIndex);
+    });
+  });
+
+  function performStep(hartIndex) {
+    if (isHartDone(machineState, mode, hartIndex)) return;
+    const result = stepHart(machineState, mode, hartIndex);
+    const line = "hart " + hartIndex + " │ " + result.instruction.text.trim().padEnd(24, " ") + " │ " + result.message.replace(/<[^>]+>/g, "");
+    logLines.push(line);
+    if (logLines.length > LOG_LINE_LIMIT) logLines.shift();
+    description.innerHTML = "<b>Hart " + hartIndex + "</b>: <code>" + result.instruction.text.trim() + "</code> — " + result.message;
+    render();
+  }
+
+  function render() {
+    const program = PROGRAMS[mode];
+    hartPanels.forEach((panel, hartIndex) => {
+      const hart = machineState.harts[hartIndex];
+      const isDone = isHartDone(machineState, mode, hartIndex);
+      panel.querySelector('[data-role="listing"]').innerHTML = program.map((instruction, index) =>
+        '<div class="row' + (index === hart.programCounter ? " current" : "") + '">' + instruction.text + "</div>").join("") +
+        '<div class="row' + (isDone ? " current" : "") + '">' + (isDone ? "✓ done" : "&nbsp;") + "</div>";
+      const reservationPill = panel.querySelector('[data-role="reservation"]');
+      reservationPill.textContent = hart.hasReservation ? "reservation valid" : "no reservation";
+      reservationPill.className = "pill" + (hart.hasReservation ? " gold" : "");
+      reservationPill.hidden = mode !== "lrsc";
+      const SHOWN_REGISTERS_BY_MODE = { plain: ["t0"], amo: ["t0", "t1"], lrsc: ["t0", "t2"] };
+      const shownRegisters = SHOWN_REGISTERS_BY_MODE[mode];
+      panel.querySelector('[data-role="registers"]').innerHTML = shownRegisters.map((name) =>
+        '<div class="cell"><div class="cell-name"><span>' + name + '</span></div><div class="cell-value">' + hart.registers[name] + "</div></div>").join("");
+      panel.querySelector('[data-role="step"]').disabled = isDone;
+    });
+    memoryValue.textContent = machineState.counter;
+    const isAllDone = machineState.harts.every((hart, hartIndex) => isHartDone(machineState, mode, hartIndex));
+    const isLost = isAllDone && machineState.counter !== EXPECTED_FINAL_VALUE;
+    memoryValue.classList.toggle("lost", isLost);
+    if (isAllDone) {
+      memoryNote.textContent = isLost ? "An update was lost!" : "Matches the expected 2 ✓";
+      finalReadout.textContent = machineState.counter + (isLost ? " ✕" : " ✓");
+    } else {
+      memoryNote.textContent = "Expected: 2";
+      finalReadout.textContent = "—";
+    }
+    failureReadout.textContent = machineState.scFailureCount;
+    logBox.textContent = logLines.length ? logLines.join("\n") : "(no instructions executed yet)";
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function reset() {
+    stopAlternate();
+    machineState = createMachineState();
+    logLines = [];
+    nextAlternateHart = 0;
+    description.innerHTML = "Pick a method, then press each hart's <b>Step</b> button in whatever order you like.";
+    render();
+  }
+
+  // Step harts 0 and 1 alternately; skip a hart that has finished.
+  function alternateStep() {
+    const isAllDone = machineState.harts.every((hart, hartIndex) => isHartDone(machineState, mode, hartIndex));
+    if (isAllDone) { stopAlternate(); return; }
+    let hartIndex = nextAlternateHart;
+    if (isHartDone(machineState, mode, hartIndex)) hartIndex = 1 - hartIndex;
+    performStep(hartIndex);
+    nextAlternateHart = 1 - hartIndex;
+  }
+  function stopAlternate() {
+    if (alternateTimer) clearInterval(alternateTimer);
+    alternateTimer = null;
+    document.getElementById("race-alternate").textContent = "Alternate to the end";
+  }
+  document.getElementById("race-alternate").addEventListener("click", () => {
+    if (alternateTimer) { stopAlternate(); return; }
+    const isAllDone = machineState.harts.every((hart, hartIndex) => isHartDone(machineState, mode, hartIndex));
+    if (isAllDone) reset();
+    alternateStep();
+    alternateTimer = setInterval(alternateStep, ALTERNATE_STEP_MILLISECONDS);
+    document.getElementById("race-alternate").textContent = "Stop";
+  });
+  document.getElementById("race-reset").addEventListener("click", reset);
+  document.getElementById("race-trials").addEventListener("click", () => {
+    let lostCount = 0;
+    for (let trialIndex = 0; trialIndex < TRIAL_COUNT; trialIndex += 1) {
+      if (runRandomTrial(mode) !== EXPECTED_FINAL_VALUE) lostCount += 1;
+    }
+    const percent = (lostCount / TRIAL_COUNT) * 100;
+    trialReadout.textContent = percent.toFixed(1) + "% (" + lostCount + "/" + TRIAL_COUNT + ")";
+  });
+  book.segmented("race-mode", (value) => {
+    mode = value;
+    trialReadout.textContent = "—";
+    reset();
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   AMO playground: compute each AMO's result and encoding on 32-bit values.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const AMO_OPCODE = 0b0101111;
+  const WORD_WIDTH_FUNCT3 = 0b010;
+  const DESTINATION_REGISTER = 10; // a0
+  const SOURCE_REGISTER = 11; // a1
+  const ADDRESS_REGISTER = 12; // a2
+  const FUNCT5_SHIFT = 27;
+  const ACQUIRE_SHIFT = 26;
+  const RELEASE_SHIFT = 25;
+  const RS2_SHIFT = 20;
+  const RS1_SHIFT = 15;
+  const FUNCT3_SHIFT = 12;
+  const RD_SHIFT = 7;
+
+  const OPERATIONS = {
+    swap: { funct5: 0b00001, describe: "New value = rs2", compute: (memoryValue, sourceValue) => sourceValue },
+    add: { funct5: 0b00000, describe: "New value = mem + rs2 (wraps modulo 2^32)", compute: (memoryValue, sourceValue) => (memoryValue + sourceValue) | 0 },
+    and: { funct5: 0b01100, describe: "New value = mem AND rs2", compute: (memoryValue, sourceValue) => memoryValue & sourceValue },
+    or: { funct5: 0b01000, describe: "New value = mem OR rs2", compute: (memoryValue, sourceValue) => memoryValue | sourceValue },
+    xor: { funct5: 0b00100, describe: "New value = mem XOR rs2", compute: (memoryValue, sourceValue) => memoryValue ^ sourceValue },
+    min: { funct5: 0b10000, describe: "New value = signed minimum", compute: (memoryValue, sourceValue) => Math.min(memoryValue | 0, sourceValue | 0) },
+    max: { funct5: 0b10100, describe: "New value = signed maximum", compute: (memoryValue, sourceValue) => Math.max(memoryValue | 0, sourceValue | 0) },
+    minu: { funct5: 0b11000, describe: "New value = unsigned minimum", compute: (memoryValue, sourceValue) => (Math.min(memoryValue >>> 0, sourceValue >>> 0)) | 0 },
+    maxu: { funct5: 0b11100, describe: "New value = unsigned maximum", compute: (memoryValue, sourceValue) => (Math.max(memoryValue >>> 0, sourceValue >>> 0)) | 0 },
+  };
+
+  const memoryInput = document.getElementById("amo-memory-input");
+  const sourceInput = document.getElementById("amo-source-input");
+  const acquireBox = document.getElementById("amo-acquire");
+  const releaseBox = document.getElementById("amo-release");
+  let operationName = "swap";
+
+  // Convert "0x..." hex or decimal like "-5" to a 32-bit integer. Returns null if it cannot be parsed.
+  function parseWord(text) {
+    const trimmed = String(text).trim().toLowerCase();
+    if (/^-?0x[0-9a-f]+$/.test(trimmed)) {
+      const isNegative = trimmed.startsWith("-");
+      const magnitude = BigInt(trimmed.replace("-", ""));
+      const value = isNegative ? -magnitude : magnitude;
+      return Number(BigInt.asIntN(32, value));
+    }
+    if (/^-?\d+$/.test(trimmed)) return Number(BigInt.asIntN(32, BigInt(trimmed)));
+    return null;
+  }
+  const hex = (value) => book.toHex(value >>> 0, 32);
+  const binaryGroups = (value) => book.toBinary(value >>> 0, 32, 8);
+
+  function render() {
+    const memoryValue = parseWord(memoryInput.value);
+    const sourceValue = parseWord(sourceInput.value);
+    memoryInput.style.outline = memoryValue === null ? "2px solid var(--bad)" : "";
+    sourceInput.style.outline = sourceValue === null ? "2px solid var(--bad)" : "";
+    if (memoryValue === null || sourceValue === null) return;
+    const operation = OPERATIONS[operationName];
+    const newValue = operation.compute(memoryValue, sourceValue) | 0;
+    const isAcquire = acquireBox.checked;
+    const isRelease = releaseBox.checked;
+    let suffix = "";
+    if (isAcquire && isRelease) suffix = ".aqrl";
+    else if (isAcquire) suffix = ".aq";
+    else if (isRelease) suffix = ".rl";
+    const mnemonic = "amo" + operationName + ".w" + suffix;
+
+    document.getElementById("amo-before").innerHTML =
+      "mem[a2] = <b>" + hex(memoryValue) + "</b><br>" + binaryGroups(memoryValue) + "<br>a1 (rs2) = <b>" + hex(sourceValue) + "</b><br>" + binaryGroups(sourceValue);
+    document.getElementById("amo-after").innerHTML =
+      "a0 (rd) ← <span class=\"changed-value\">" + hex(memoryValue) + "</span> (old value)<br>mem[a2] ← <span class=\"changed-value\">" + hex(newValue) + "</span><br>" + binaryGroups(newValue);
+
+    const word = ((operation.funct5 << FUNCT5_SHIFT) | ((isAcquire ? 1 : 0) << ACQUIRE_SHIFT) | ((isRelease ? 1 : 0) << RELEASE_SHIFT) |
+      (SOURCE_REGISTER << RS2_SHIFT) | (ADDRESS_REGISTER << RS1_SHIFT) | (WORD_WIDTH_FUNCT3 << FUNCT3_SHIFT) |
+      (DESTINATION_REGISTER << RD_SHIFT) | AMO_OPCODE) >>> 0;
+    document.getElementById("amo-assembly").innerHTML = "<b>" + mnemonic + "</b> a0, a1, (a2)";
+    document.getElementById("amo-word").textContent = hex(word);
+    document.getElementById("amo-fields").innerHTML =
+      "funct5=" + book.toBinary(operation.funct5, 5) + " aq=" + (isAcquire ? 1 : 0) + " rl=" + (isRelease ? 1 : 0) +
+      "<br>rs2=01011 rs1=01100 funct3=010<br>rd=01010 opcode=0101111";
+
+    document.getElementById("amo-result-register").textContent = hex(memoryValue);
+    document.getElementById("amo-result-memory").textContent = hex(newValue);
+    document.getElementById("amo-result-signed").textContent = (memoryValue | 0) + " → " + (newValue | 0);
+    document.getElementById("amo-result-unsigned").textContent = (memoryValue >>> 0) + " → " + (newValue >>> 0);
+
+    let note = operation.describe + ". ";
+    if (operationName === "max" || operationName === "maxu" || operationName === "min" || operationName === "minu") {
+      const signedOrder = (memoryValue | 0) > (sourceValue | 0);
+      const unsignedOrder = (memoryValue >>> 0) > (sourceValue >>> 0);
+      if (signedOrder !== unsignedOrder) note += "For these two values, <b>signed and unsigned comparison give opposite orderings</b>. Switch to the paired instruction (" + (operationName.endsWith("u") ? operationName.slice(0, -1) : operationName + "u") + ") and the result changes.";
+      else note += "For these two values, signed and unsigned comparison agree. Try values whose most significant bits differ.";
+    } else if (operationName === "swap") {
+      note += "Used as a lock: an old value of 0 means you acquired the lock; 1 means someone already holds it.";
+    } else if (operationName === "add") {
+      note += "Using the old value returned in rd gives fetch-and-add; with rd = x0 it is a pure atomic add.";
+    } else {
+      note += "Used to atomically set (or), clear (and), or flip (xor) specific bits of an I/O register.";
+    }
+    if (isAcquire || isRelease) note += " The ordering bits do not affect the result value; they only change the order other harts observe.";
+    document.getElementById("amo-description").innerHTML = note;
+  }
+
+  const operationControl = book.segmented("amo-operation", (value) => { operationName = value; render(); });
+  [memoryInput, sourceInput].forEach((input) => input.addEventListener("input", render));
+  [acquireBox, releaseBox].forEach((box) => box.addEventListener("change", render));
+  document.querySelectorAll("#amo-sim [data-preset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const parts = button.dataset.preset.split("|");
+      memoryInput.value = parts[0];
+      sourceInput.value = parts[1];
+      operationControl.set(parts[2]);
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Spinlock animation: three harts compete for one lock.
+   - Memory accesses are drawn as "packets" traveling between a hart and the lock.
+   - The read/swap/write happens atomically the moment a packet reaches memory.
+   - Zawrs mode: reserve with lr.w → if the lock is 1, sleep with wrs.nto.
+     When anyone writes the lock variable (acquiring or releasing amoswap), the reservations break and everyone wakes up.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const HART_COUNT = 3;
+  const PACKET_TRAVEL_SECONDS = 0.32;
+  // Spin reads usually finish in the hart's own cache, so draw them traveling faster than other accesses
+  const SPIN_READ_TRAVEL_SECONDS = 0.16;
+  const SPIN_PAUSE_SECONDS = 0.05;
+  const OUTSIDE_MINIMUM_SECONDS = 0.8;
+  const OUTSIDE_RANGE_SECONDS = 2.2;
+  const CRITICAL_MINIMUM_SECONDS = 1.6;
+  const CRITICAL_RANGE_SECONDS = 0.9;
+  const TOKEN_TRAVEL_SECONDS = 0.4;
+
+  const canvasElement = document.getElementById("spinlock-canvas");
+  const ownerReadout = document.getElementById("spinlock-owner");
+  const acquisitionReadout = document.getElementById("spinlock-acquisitions");
+  const waitingReadReadout = document.getElementById("spinlock-waiting-reads");
+  const ratioReadout = document.getElementById("spinlock-ratio");
+
+  let mode = "spin";
+  let speed = 3;
+  let world = null;
+
+  const randomBetween = (minimum, range) => minimum + Math.random() * range;
+
+  function createWorld() {
+    const harts = [];
+    for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) {
+      harts.push({
+        state: "outside",
+        timer: randomBetween(0.2, 1.2) + hartIndex * 0.15,
+        packet: null,
+        label: "other work",
+        sleepPhase: 0,
+      });
+    }
+    return { lockValue: 0, owner: -1, harts, acquisitions: 0, waitingReads: 0, tokenPosition: { hartIndex: -1, progress: 1 }, flash: 0 };
+  }
+
+  function sendPacket(hart, kind) {
+    hart.packet = { kind, progress: 0, isReturning: false, result: null };
+  }
+
+  // A write to the lock variable breaks the reservations of harts sleeping in Zawrs, waking them
+  function wakeSleepers(writerIndex) {
+    world.harts.forEach((hart, hartIndex) => {
+      if (hartIndex !== writerIndex && hart.state === "sleeping") {
+        hart.state = "waiting";
+        hart.label = "woke → lr.w again";
+        sendPacket(hart, "lr");
+      }
+    });
+  }
+
+  // What happens atomically when a packet reaches memory
+  function arriveAtMemory(hart, hartIndex) {
+    const packet = hart.packet;
+    world.flash = 1;
+    if (packet.kind === "read" || packet.kind === "lr") {
+      packet.result = world.lockValue;
+      world.waitingReads += 1;
+    } else if (packet.kind === "swap") {
+      packet.result = world.lockValue;
+      world.lockValue = 1;
+      wakeSleepers(hartIndex);
+    } else if (packet.kind === "release") {
+      world.lockValue = 0;
+      world.owner = -1;
+      world.tokenPosition = { hartIndex, progress: 1, isReturning: true };
+      wakeSleepers(hartIndex);
+    }
+  }
+
+  // Decide what to do when a packet returns to the hart
+  function arriveAtHart(hart, hartIndex) {
+    const packet = hart.packet;
+    hart.packet = null;
+    if (packet.kind === "read") {
+      if (packet.result === 0) { hart.label = "free! amoswap.w.aq"; sendPacket(hart, "swap"); }
+      else { hart.label = "lw → 1, check again"; hart.state = "pausing"; hart.timer = SPIN_PAUSE_SECONDS; }
+    } else if (packet.kind === "lr") {
+      if (packet.result === 0) { hart.label = "free! amoswap.w.aq"; sendPacket(hart, "swap"); }
+      else { hart.label = "asleep in wrs.nto"; hart.state = "sleeping"; }
+    } else if (packet.kind === "swap") {
+      if (packet.result === 0) {
+        hart.state = "critical";
+        hart.timer = randomBetween(CRITICAL_MINIMUM_SECONDS, CRITICAL_RANGE_SECONDS);
+        hart.label = "critical section";
+        world.owner = hartIndex;
+        world.acquisitions += 1;
+        world.tokenPosition = { hartIndex, progress: 0, isReturning: false };
+      } else if (mode === "spin") {
+        hart.label = "old 1 → failed, spin again"; hart.state = "pausing"; hart.timer = SPIN_PAUSE_SECONDS;
+      } else {
+        hart.label = "old 1 → lr.w again"; sendPacket(hart, "lr");
+      }
+    } else if (packet.kind === "release") {
+      hart.state = "outside";
+      hart.timer = randomBetween(OUTSIDE_MINIMUM_SECONDS, OUTSIDE_RANGE_SECONDS);
+      hart.label = "other work";
+    }
+  }
+
+  function update(deltaSeconds) {
+    const scaledDelta = deltaSeconds * speed / 3;
+    world.flash = Math.max(0, world.flash - scaledDelta * 3);
+    if (world.tokenPosition.progress < 1) world.tokenPosition.progress = Math.min(1, world.tokenPosition.progress + scaledDelta / TOKEN_TRAVEL_SECONDS);
+    world.harts.forEach((hart, hartIndex) => {
+      hart.sleepPhase += scaledDelta;
+      if (hart.packet) {
+        const travelSeconds = hart.packet.kind === "read" ? SPIN_READ_TRAVEL_SECONDS : PACKET_TRAVEL_SECONDS;
+        hart.packet.progress += scaledDelta / travelSeconds;
+        if (hart.packet.progress >= 1) {
+          if (!hart.packet.isReturning) {
+            arriveAtMemory(hart, hartIndex);
+            hart.packet.isReturning = true;
+            hart.packet.progress = 0;
+          } else {
+            arriveAtHart(hart, hartIndex);
+          }
+        }
+        return;
+      }
+      if (hart.state === "outside" || hart.state === "pausing" || hart.state === "critical") {
+        hart.timer -= scaledDelta;
+        if (hart.timer > 0) return;
+        if (hart.state === "critical") {
+          hart.label = "release: amoswap.w.rl";
+          hart.state = "releasing";
+          sendPacket(hart, "release");
+        } else {
+          hart.state = "waiting";
+          if (mode === "spin") { hart.label = "check with lw"; sendPacket(hart, "read"); }
+          else { hart.label = "lr.w: check + reserve"; sendPacket(hart, "lr"); }
+        }
+      }
+    });
+    canvas.redraw();
+  }
+
+  const PACKET_COLORS = { read: "accent", lr: "teal", swap: "gold", release: "ok" };
+  const LABEL_FONT_SIZE = 12.5;
+  const MINIMUM_LABEL_FONT_SIZE = 8;
+  const LABEL_PADDING = 10;
+
+  // Shrink the font so the status text never overflows the hart box, even on narrow screens
+  function fitFontSize(context, text, maximumWidth, startSize, colors) {
+    let size = startSize;
+    while (size > MINIMUM_LABEL_FONT_SIZE) {
+      context.font = "400 " + size + "px " + colors.font;
+      if (context.measureText(text).width <= maximumWidth) break;
+      size -= 0.5;
+    }
+    return size;
+  }
+  const PACKET_TAGS = { read: "lw", lr: "lr", swap: "swap", release: "rl" };
+
+  function draw(context, width, height, colors) {
+    if (!world) return;
+    const lockWidth = Math.min(200, width * 0.36);
+    const lockHeight = 62;
+    const lockX = width / 2 - lockWidth / 2;
+    const lockY = 22;
+    const hartWidth = Math.min(190, (width - 40) / 3 - 10);
+    const hartHeight = 74;
+    const hartY = height - hartHeight - 40;
+    const hartCenters = [];
+    for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) hartCenters.push(width * (hartIndex * 2 + 1) / (HART_COUNT * 2));
+    const isNarrow = width < 520;
+
+    // Path lines
+    hartCenters.forEach((centerX) => {
+      context.save();
+      context.strokeStyle = colors.border;
+      context.setLineDash([4, 5]);
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(centerX, hartY);
+      context.lineTo(width / 2, lockY + lockHeight);
+      context.stroke();
+      context.restore();
+    });
+
+    // Lock variable
+    context.save();
+    book.roundedRectangle(context, lockX, lockY, lockWidth, lockHeight, 12);
+    context.fillStyle = world.lockValue ? colors.goldSoft : colors.surface;
+    context.fill();
+    context.lineWidth = 1.5 + world.flash * 2.5;
+    context.strokeStyle = world.lockValue ? colors.gold : colors.border;
+    context.stroke();
+    context.restore();
+    book.drawText(context, "lock (memory)", width / 2, lockY + 18, { size: 12, color: colors.dim, align: "center" });
+    book.drawText(context, "= " + world.lockValue, width / 2, lockY + 42, { size: 20, bold: true, mono: true, color: world.lockValue ? colors.gold : colors.text, align: "center" });
+
+    // Harts
+    world.harts.forEach((hart, hartIndex) => {
+      const centerX = hartCenters[hartIndex];
+      const boxX = centerX - hartWidth / 2;
+      const isSleeping = hart.state === "sleeping";
+      const isCritical = hart.state === "critical" || hart.state === "releasing";
+      context.save();
+      context.globalAlpha = isSleeping ? 0.45 : 1;
+      book.roundedRectangle(context, boxX, hartY, hartWidth, hartHeight, 12);
+      context.fillStyle = isCritical ? colors.okSoft : (hart.state === "outside" ? colors.surface : colors.accentSoft);
+      context.fill();
+      context.lineWidth = isCritical ? 2.5 : 1.2;
+      context.strokeStyle = isCritical ? colors.ok : colors.border;
+      context.stroke();
+      context.restore();
+      book.drawText(context, "Hart " + hartIndex, centerX, hartY + 20, { size: 14, bold: true, color: colors.text, align: "center" });
+      const labelSize = fitFontSize(context, hart.label, hartWidth - LABEL_PADDING, LABEL_FONT_SIZE, colors);
+      book.drawText(context, hart.label, centerX, hartY + 46, { size: labelSize, color: isCritical ? colors.ok : colors.dim, align: "center" });
+      if (isSleeping) {
+        const bob = Math.sin(hart.sleepPhase * 3) * 3;
+        book.drawText(context, "z z z", centerX + hartWidth / 2 - 22, hartY - 10 + bob, { size: 13, bold: true, color: colors.teal, align: "center" });
+      }
+      // Packet
+      if (hart.packet) {
+        const fraction = book.easeInOut(Math.min(1, hart.packet.progress));
+        const startX = centerX;
+        const startY = hartY;
+        const endX = width / 2;
+        const endY = lockY + lockHeight;
+        const travel = hart.packet.isReturning ? 1 - fraction : fraction;
+        const packetX = book.linearInterpolate(startX, endX, travel);
+        const packetY = book.linearInterpolate(startY, endY, travel);
+        context.beginPath();
+        context.arc(packetX, packetY, 7, 0, Math.PI * 2);
+        context.fillStyle = colors[PACKET_COLORS[hart.packet.kind]];
+        context.fill();
+        let tagText = PACKET_TAGS[hart.packet.kind];
+        if (hart.packet.isReturning && hart.packet.result !== null) tagText = String(hart.packet.result);
+        if (!isNarrow) book.drawText(context, tagText, packetX + 11, packetY, { size: 11, mono: true, bold: true, color: colors.dim });
+      }
+    });
+
+    // Lock token: flies to the owner and returns on release
+    const token = world.tokenPosition;
+    if (token.hartIndex >= 0) {
+      const fraction = book.easeInOut(token.progress);
+      const hartX = hartCenters[token.hartIndex];
+      const hartTokenY = hartY + hartHeight + 18;
+      const lockTokenX = lockX + lockWidth + 16;
+      const lockTokenY = lockY + lockHeight / 2;
+      let tokenX;
+      let tokenY;
+      if (token.isReturning) {
+        tokenX = book.linearInterpolate(hartX, lockTokenX, fraction);
+        tokenY = book.linearInterpolate(hartTokenY, lockTokenY, fraction);
+      } else {
+        tokenX = book.linearInterpolate(lockTokenX, hartX, fraction);
+        tokenY = book.linearInterpolate(lockTokenY, hartTokenY, fraction);
+      }
+      context.save();
+      book.roundedRectangle(context, tokenX - 24, tokenY - 10, 48, 20, 6);
+      context.fillStyle = colors.gold;
+      context.fill();
+      context.restore();
+      book.drawText(context, "LOCK", tokenX, tokenY + 1, { size: 11, bold: true, mono: true, color: colors.background, align: "center" });
+    }
+
+    // Legend
+    if (!isNarrow) {
+      const legend = mode === "spin"
+        ? [["lw waiting read", colors.accent], ["amoswap.w.aq", colors.gold], ["amoswap.w.rl (release)", colors.ok]]
+        : [["lr.w (reserve)", colors.teal], ["amoswap.w.aq", colors.gold], ["amoswap.w.rl (release)", colors.ok]];
+      legend.forEach((entry, index) => {
+        const legendY = 20 + index * 18;
+        context.beginPath();
+        context.arc(16, legendY, 5, 0, Math.PI * 2);
+        context.fillStyle = entry[1];
+        context.fill();
+        book.drawText(context, entry[0], 28, legendY, { size: 11.5, color: colors.dim });
+      });
+    }
+
+    ownerReadout.textContent = world.owner >= 0 ? "Hart " + world.owner : "none";
+    acquisitionReadout.textContent = world.acquisitions;
+    waitingReadReadout.textContent = world.waitingReads;
+    ratioReadout.textContent = world.acquisitions ? (world.waitingReads / world.acquisitions).toFixed(1) : "—";
+  }
+
+  world = createWorld();
+  const canvas = book.createCanvas(canvasElement, draw, { aspectRatio: 0.52, minimumHeight: 300, maximumHeight: 420 });
+  const loop = book.animationLoop(canvasElement, update);
+  const toggleButton = document.getElementById("spinlock-toggle");
+  toggleButton.textContent = loop.isRunning() ? "Pause" : "Play";
+  toggleButton.addEventListener("click", () => {
+    if (loop.isRunning()) { loop.stop(); toggleButton.textContent = "Play"; }
+    else { loop.start(); toggleButton.textContent = "Pause"; }
+  });
+  document.getElementById("spinlock-reset").addEventListener("click", () => { world = createWorld(); canvas.redraw(); });
+  book.segmented("spinlock-mode", (value) => { mode = value; world = createWorld(); canvas.redraw(); });
+  book.range("spinlock-speed", (value) => { speed = value; }, (value) => "×" + (value / 3).toFixed(1));
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1642 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18 Traps: Exceptions and Interrupts · RISC-V Book</title>
+<meta name="description" content="What happens inside a hart on a single ecall or a single timer tick. Follow mtvec·mepc·mcause·mtval, the cause-code table, delegation (medeleg/mideleg), interrupt priority and the global-enable rule, the mtime·stimecmp timers, and the PLIC·AIA interrupt controllers through figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Trap step-by-step runner */
+  .stepper-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 700px) { .stepper-layout { grid-template-columns: 150px minmax(0, 1fr); } }
+  .privilege-ladder { display: grid; gap: 6px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (min-width: 700px) { .privilege-ladder { grid-template-columns: minmax(0, 1fr); align-content: start; } }
+  .privilege-ladder .level { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--surface); color: var(--text-faint); font-size: 13px; line-height: 1.4; transition: background 0.3s, color 0.3s, border-color 0.3s; }
+  .privilege-ladder .level b { display: block; font-family: var(--mono); font-size: 17px; }
+  .privilege-ladder .level.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .privilege-ladder .level.active b { color: var(--accent); }
+  .stepper-instruction { font-family: var(--mono); font-size: 14px; padding: 8px 12px; border-radius: 9px; background: var(--canvas-bg); border: 1px solid var(--border); margin-bottom: 10px; overflow-wrap: anywhere; }
+  .stepper-instruction .label { color: var(--text-faint); font-family: var(--font); font-size: 12.5px; margin-right: 6px; }
+  .step-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+  .step-list span { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--surface); color: var(--text-faint); white-space: nowrap; }
+  .step-list span.done { background: var(--ok-soft); color: var(--ok); }
+  .step-list span.current { background: var(--accent-2-soft); color: var(--accent-2); font-weight: 700; }
+  .control select { max-width: 100%; }
+  /* Interrupt arbitration table */
+  .arbitration-table td, .arbitration-table th { vertical-align: middle; }
+  .arbitration-table .bit { width: 30px; height: 28px; }
+  .arbitration-table .fixed-zero { font-family: var(--mono); color: var(--text-faint); font-size: 13px; }
+  .arbitration-table tr.winner td { background: var(--accent-2-soft); }
+  .arbitration-table .verdict { font-size: 13.5px; color: var(--text-dim); min-width: 170px; }
+  .arbitration-table .verdict.eligible { color: var(--ok); font-weight: 700; }
+  .arbitration-table .verdict.winner-text { color: var(--accent-2); font-weight: 800; }
+  .arbitration-toggles { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  /* PLIC animation */
+  .plic-scroll { overflow-x: auto; }
+  .plic-scroll > div { min-width: 740px; }
+  .plic-table .bit { width: 30px; height: 28px; }
+  .plic-table td, .plic-table th { vertical-align: middle; }
+  .plic-table select { font: inherit; font-family: var(--mono); font-size: 14px; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+  /* Vector jump table */
+  .vector-input { width: 150px; }
+  .vector-scroll { overflow-x: auto; }
+  .vector-scroll svg { display: block; width: 100%; height: auto; min-width: 560px; max-width: 700px; margin: 0 auto; }
+  .cause-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin: 22px 0; }
+  .cause-card { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); padding: 12px 16px; }
+  .cause-card b { display: block; margin-bottom: 4px; }
+  .cause-card p { margin: 0; font-size: 14.5px; color: var(--text-dim); line-height: 1.6; }
+</style>
+</head>
+<body data-chapter="trap">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 18</div>
+    <h1>Traps: Exceptions and Interrupts</h1>
+    <p class="lead">When a user program executes a single <code>ecall</code>, the hart drops what it is doing and jumps into operating-system code. The same thing happens when a timer fires, or when the program touches a page that is not yet in memory. Breaking the normal flow of execution and handing control to a handler like this is called a <strong>trap</strong>. In this chapter we follow, in order, <strong>the sequence in which CSRs change</strong> at the moment a trap occurs, who receives which trap (delegation), which interrupt is taken first when several arrive at once, and how interrupt controllers such as the PLIC and AIA carry a device's signal all the way to a hart.</p>
+    <ul class="objectives">
+      <li>Explain the role mtvec·mepc·mcause·mtval·mscratch play in trap handling.</li>
+      <li>Read the exception and interrupt cause codes in mcause, and know the priority when several exceptions coincide.</li>
+      <li>Trace, step by step, how mstatus's MIE·MPIE·MPP (and their S-mode counterparts) change on trap entry and on MRET/SRET.</li>
+      <li>Compute how the handler address is determined in Direct and Vectored modes.</li>
+      <li>Use medeleg·mideleg delegation and the “global interrupt enable” rule to decide where each interrupt goes.</li>
+      <li>Understand the mtime·mtimecmp·stimecmp timers, the PLIC's claim/complete, and the big picture of the AIA.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Privileged · Machine-Level ISA</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html" target="_blank" rel="noopener">Privileged · Supervisor-Level ISA</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/plic/v1.0.0/index.html" target="_blank" rel="noopener">PLIC v1.0.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/aia/v1.0/index.html" target="_blank" rel="noopener">AIA v1.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="what-is-trap">
+    <h2>Traps: Breaking the Flow to Reach a Handler</h2>
+    <p>Recall the definitions from <a href="intro.html">Chapter 1</a>. An <span class="term">exception</span> is an unusual condition caused by the instruction currently executing, while an <span class="term">interrupt</span> is an event that arrives asynchronously from outside, unrelated to any instruction. Whichever it is, the act of transferring control to a handler is called a <span class="term">trap</span>. As we saw in <a href="privilege.html">Chapter 17</a>, the only normal ways for a hart to change privilege mode are a trap (going up) and an xRET instruction (going down).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 305" role="img" aria-label="Flow in which an ecall in a U-mode program traps to an S-mode handler and returns with sret">
+        <defs>
+          <marker id="trap-flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="trap-flow-path-go" d="M300 185 C 410 185 410 65 520 65"/>
+          <path id="trap-flow-path-back" d="M520 225 L300 225"/>
+        </defs>
+        <text x="180" y="34" text-anchor="middle" class="t t-bold">User program · U-mode</text>
+        <text x="650" y="34" text-anchor="middle" class="t t-bold">Trap handler · S-mode</text>
+        <rect x="60" y="50" width="240" height="30" rx="7" class="f-elev"/><text x="76" y="70" class="t-mono">addi a0, a0, 1</text>
+        <rect x="60" y="90" width="240" height="30" rx="7" class="f-elev"/><text x="76" y="110" class="t-mono">lw   a1, 0(a2)</text>
+        <rect x="60" y="130" width="240" height="30" rx="7" class="f-elev"/><text x="76" y="150" class="t-mono">li   a7, 64</text>
+        <rect x="60" y="170" width="240" height="30" rx="7" class="f-gold-soft"/><text x="76" y="190" class="t-mono">ecall</text><text x="290" y="190" text-anchor="end" class="t-faint">pc = 0x10148</text>
+        <rect x="60" y="210" width="240" height="30" rx="7" class="f-ok-soft"/><text x="76" y="230" class="t-mono">add  a0, a0, a1</text><text x="290" y="230" text-anchor="end" class="t-faint">0x1014c</text>
+        <rect x="520" y="50" width="260" height="30" rx="7" class="f-violet-soft"/><text x="536" y="70" class="t-mono">csrrw sp, sscratch, sp</text>
+        <rect x="520" y="90" width="260" height="30" rx="7" class="f-elev"/><text x="536" y="110" class="t">Save registers to memory</text>
+        <rect x="520" y="130" width="260" height="30" rx="7" class="f-elev"/><text x="536" y="150" class="t">scause = 8 → handle syscall</text>
+        <rect x="520" y="170" width="260" height="30" rx="7" class="f-elev"/><text x="536" y="190" class="t-mono">sepc ← sepc + 4</text>
+        <rect x="520" y="210" width="260" height="30" rx="7" class="f-violet-soft"/><text x="536" y="230" class="t-mono">sret</text>
+        <use href="#trap-flow-path-go" class="s-accent flow-dash" marker-end="url(#trap-flow-arrow)"/>
+        <use href="#trap-flow-path-back" class="s-accent flow-dash" marker-end="url(#trap-flow-arrow)"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3s" begin="-0.4s" repeatCount="indefinite"><mpath href="#trap-flow-path-go"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3s" begin="-1.9s" repeatCount="indefinite"><mpath href="#trap-flow-path-back"/></animateMotion></circle>
+        <circle cx="410" cy="125" r="11" class="f-accent"/><text x="410" y="130" text-anchor="middle" class="t-on-accent" style="font-size:13px">1</text>
+        <circle cx="410" cy="225" r="11" class="f-accent"/><text x="410" y="230" text-anchor="middle" class="t-on-accent" style="font-size:13px">2</text>
+        <text x="410" y="272" text-anchor="middle" class="t-dim">① ecall → trap: sepc ← 0x10148 (the ecall's own address), scause ← 8, SPP ← U, pc ← stvec</text>
+        <text x="410" y="294" text-anchor="middle" class="t-dim">② sret → pc ← sepc (0x1014c, after the handler added 4), mode ← SPP (U), SIE ← SPIE</text>
+      </svg></div>
+      <figcaption><b>Figure 18-1.</b> One round trip of a system call. The gold dot ① goes up with the trap and ② comes back down with sret. The hardware writes the address of the <code>ecall</code> <b>itself</b> into <code>sepc</code>, so the handler must add 4 on its own to return to the next instruction.</figcaption>
+    </figure>
+
+    <p>The spec names traps according to the mode that receives them. A trap that raises the privilege level (U→S, S→M, and so on) is a <span class="term">vertical trap</span>; a trap that stays at the same level (for example, an exception raised in S-mode and handled in S-mode) is a <span class="term">horizontal trap</span>. Either way, the hardware does the same thing: <b>it records the return address and the cause in CSRs, disables interrupts, switches mode, and jumps to the handler address.</b></p>
+
+    <h3>Precise Traps</h3>
+    <p>For a handler to fix a problem and re-execute, it must be clear “how far execution got” when the trap occurred. A trap is <span class="term">precise</span> when every instruction before the trapping one has completed, and the trapping instruction and everything after it have left no trace. The unprivileged spec lets the execution environment (EEI) decide whether each trap is handled precisely, but recommends that <b>precision be preserved wherever possible</b>. The privileged spec states flatly that PMP violations are “always trapped precisely” (<a href="memory-protection.html">Chapter 20</a>); conversely, it notes that cases that are hard to catch precisely, such as an error response returned by an older bus, may be reported as an imprecise bus-error interrupt.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>Synchronous exception</th><th>Asynchronous interrupt</th></tr></thead>
+      <tbody>
+        <tr><td><b>Cause</b></td><td>The current instruction (illegal instruction, page fault, <code>ecall</code>, <code>ebreak</code> …)</td><td>An outside event (timer, device, signal from another hart, counter overflow)</td></tr>
+        <tr><td><b>xepc</b></td><td>Address of the instruction that raised the exception</td><td>Address of the instruction that had not yet executed when the interrupt arrived</td></tr>
+        <tr><td><b>xcause MSB</b></td><td>0</td><td>1</td></tr>
+        <tr><td><b>Reproducibility</b></td><td>Same input, same place, every time</td><td>Can arrive at any time</td></tr>
+        <tr><td><b>Can it be disabled?</b></td><td>No (delegation only chooses who receives it)</td><td>Masked by mie bits and the global enable bits</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="trap-csrs">
+    <h2>The CSRs That Record a Trap</h2>
+    <p>M-mode and S-mode are the two levels that can receive traps. Each has an identically shaped set of CSRs; only the first letter of the name, <code>m</code>/<code>s</code>, differs, and the roles pair up. They are the handler address (<code>xtvec</code>), the return address (<code>xepc</code>), the cause (<code>xcause</code>), extra information (<code>xtval</code>), and a scratch slot for the handler (<code>xscratch</code>).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Role</th><th>M-mode CSR</th><th>S-mode CSR</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Status</td><td><code>mstatus</code> 0x300</td><td><code>sstatus</code> 0x100</td><td>Global interrupt enable (xIE) and the state just before the trap (xPIE·xPP)</td></tr>
+        <tr><td>Delegation</td><td><code>medeleg</code> 0x302<br><code>mideleg</code> 0x303</td><td>—</td><td>Decides whether exceptions and interrupts are handed to S-mode</td></tr>
+        <tr><td>Interrupt enable</td><td><code>mie</code> 0x304</td><td><code>sie</code> 0x104</td><td>Per-interrupt enable and disable</td></tr>
+        <tr><td>Handler address</td><td><code>mtvec</code> 0x305</td><td><code>stvec</code> 0x105</td><td>BASE and MODE (Direct/Vectored)</td></tr>
+        <tr><td>Scratch</td><td><code>mscratch</code> 0x340</td><td><code>sscratch</code> 0x140</td><td>Used by the handler to obtain its first register</td></tr>
+        <tr><td>Return address</td><td><code>mepc</code> 0x341</td><td><code>sepc</code> 0x141</td><td>Virtual address of the trapping (interrupted) instruction</td></tr>
+        <tr><td>Cause</td><td><code>mcause</code> 0x342</td><td><code>scause</code> 0x142</td><td>Interrupt bit + cause code</td></tr>
+        <tr><td>Extra information</td><td><code>mtval</code> 0x343</td><td><code>stval</code> 0x143</td><td>Faulting address, instruction bits, or 0</td></tr>
+        <tr><td>Interrupt pending</td><td><code>mip</code> 0x344</td><td><code>sip</code> 0x144</td><td>Interrupts currently waiting</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Bit layout of the mtvec, mcause, mepc, and mtval registers">
+        <text x="20" y="62" class="t-accent">mtvec</text>
+        <text x="104" y="38" class="t-faint">MXLEN-1</text><text x="676" y="38" text-anchor="end" class="t-faint">2</text><text x="684" y="38" class="t-faint">1</text><text x="796" y="38" text-anchor="end" class="t-faint">0</text>
+        <rect x="100" y="42" width="580" height="34" rx="4" class="f-accent-soft"/><text x="390" y="64" text-anchor="middle" class="t">BASE[MXLEN-1:2] (WARL)</text>
+        <rect x="680" y="42" width="120" height="34" rx="4" class="f-gold-soft"/><text x="740" y="64" text-anchor="middle" class="t">MODE (WARL)</text>
+
+        <text x="20" y="132" class="t-accent">mcause</text>
+        <text x="104" y="108" class="t-faint">MXLEN-1</text><text x="204" y="108" class="t-faint">MXLEN-2</text><text x="796" y="108" text-anchor="end" class="t-faint">0</text>
+        <rect x="100" y="112" width="100" height="34" rx="4" class="f-violet-soft"/><text x="150" y="134" text-anchor="middle" class="t">Interrupt</text>
+        <rect x="200" y="112" width="600" height="34" rx="4" class="f-teal-soft"/><text x="500" y="134" text-anchor="middle" class="t">Exception Code (WLRL)</text>
+
+        <text x="20" y="202" class="t-accent">mepc</text>
+        <text x="104" y="178" class="t-faint">MXLEN-1</text><text x="796" y="178" text-anchor="end" class="t-faint">0</text>
+        <rect x="100" y="182" width="700" height="34" rx="4" class="f-surface"/><text x="450" y="204" text-anchor="middle" class="t">Virtual address of the trapping (interrupted) instruction · mepc[0] is always 0</text>
+
+        <text x="20" y="272" class="t-accent">mtval</text>
+        <text x="104" y="248" class="t-faint">MXLEN-1</text><text x="796" y="248" text-anchor="end" class="t-faint">0</text>
+        <rect x="100" y="252" width="700" height="34" rx="4" class="f-surface"/><text x="450" y="274" text-anchor="middle" class="t">Exception-specific info: faulting virtual address · illegal instruction bits · or 0</text>
+      </svg></div>
+      <figcaption><b>Figure 18-2.</b> The shape of the trap CSRs. mtvec's BASE is 4-byte aligned, so MODE occupies the two low-order bit positions. mcause separates interrupts from exceptions with a single most-significant bit, so a handler can tell them apart with one <code>bltz</code>. The S-mode stvec·scause·sepc·stval have the same shape (only the width is SXLEN).</figcaption>
+    </figure>
+
+    <p>There are a few detailed rules.</p>
+    <ul>
+      <li><b>mepc</b> is WARL and must be able to hold every valid virtual address. Without the C extension (IALIGN=32), its two low-order bits read as 0. The hardware writes it only when a trap is taken into M-mode; otherwise only software writes it.</li>
+      <li>The cause-code field of <b>mcause</b> is WLRL. It is only guaranteed to hold the codes the implementation supports. scause must be able to hold 0–31 (the low 5 bits).</li>
+      <li><b>mtval</b> may be 0. The platform decides which exceptions must leave information. When it is nonzero, it holds the faulting virtual address for address-related exceptions and the instruction bits (right-justified) for illegal-instruction exceptions.</li>
+    </ul>
+
+    <h3>mscratch: The Handler's First Register</h3>
+    <p>The moment a handler is entered, there is a problem: every integer register holds a value belonging to the interrupted program. To do anything, the handler has to free up a register, yet it does not even have a register in which to compute where to save one. RISC-V solves this with <code>xscratch</code> and the CSR swap instruction. Software normally keeps the address of a per-hart save area in <code>mscratch</code>, and the handler's very first instruction swaps it with <code>sp</code>.</p>
+    <div class="codebox" data-title="trap_entry.S — the mscratch swap idiom (RV64)" id="trap-scratch-code"></div>
+    <div class="callout history"><strong>A Different Path from MIPS's k0/k1</strong><p>MIPS solved this problem by setting aside two user registers (k0/k1) for the operating system's exclusive use. A note in the spec points out that this approach reduces the number of user registers, does not scale to more privilege levels or nested traps, and adds a security burden because the registers must be cleared before returning to the user. RISC-V gets the same effect with a CSR swap so as not to “pollute” the user ISA with operating-system concerns.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="cause-codes">
+    <h2>Cause Codes: What mcause Tells You</h2>
+    <p>The value written to mcause combines the <b>Interrupt bit</b> and the <b>cause code</b>. On RV32, a machine timer interrupt reads as <code>0x80000007</code>, and an <code>ecall</code> from U-mode reads as <code>0x00000008</code>. The tables below reproduce the table in the v20260120 spec. Missing numbers are reserved.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th class="number">Code</th><th>Exception (Interrupt = 0)</th><th>Value left in xtval (if nonzero)</th></tr></thead>
+      <tbody>
+        <tr><td class="number">0</td><td>Instruction address misaligned</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">1</td><td>Instruction access fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">2</td><td>Illegal instruction</td><td>Instruction bits (optional)</td></tr>
+        <tr><td class="number">3</td><td>Breakpoint</td><td>For an address breakpoint, that address; for <code>ebreak</code>, 0 or the instruction address</td></tr>
+        <tr><td class="number">4</td><td>Load address misaligned</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">5</td><td>Load access fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">6</td><td>Store/AMO address misaligned</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">7</td><td>Store/AMO access fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">8</td><td>Environment call from U-mode</td><td>0</td></tr>
+        <tr><td class="number">9</td><td>Environment call from S-mode</td><td>0</td></tr>
+        <tr><td class="number">11</td><td>Environment call from M-mode</td><td>0</td></tr>
+        <tr><td class="number">12</td><td>Instruction page fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">13</td><td>Load page fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">15</td><td>Store/AMO page fault</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">16</td><td>Double trap (Ssdbltrp)</td><td>The original cause goes in <code>mtval2</code></td></tr>
+        <tr><td class="number">18</td><td>Software check (CFI, etc.)</td><td>0 · 2 (landing pad) · 3 (shadow stack)</td></tr>
+        <tr><td class="number">19</td><td>Hardware error</td><td>Faulting virtual address</td></tr>
+        <tr><td class="number">24–31, 48–63</td><td>Designated for custom use</td><td>—</td></tr>
+      </tbody>
+    </table></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th class="number">Code</th><th>Interrupt (Interrupt = 1)</th><th>Usual source</th></tr></thead>
+      <tbody>
+        <tr><td class="number">1</td><td>Supervisor software interrupt (SSI)</td><td>An S-level signal sent by another hart, or M-mode software</td></tr>
+        <tr><td class="number">3</td><td>Machine software interrupt (MSI)</td><td>Memory-mapped msip register (inter-hart interrupt)</td></tr>
+        <tr><td class="number">5</td><td>Supervisor timer interrupt (STI)</td><td>stimecmp (Sstc), or M-mode software setting STIP</td></tr>
+        <tr><td class="number">7</td><td>Machine timer interrupt (MTI)</td><td>mtime ≥ mtimecmp</td></tr>
+        <tr><td class="number">9</td><td>Supervisor external interrupt (SEI)</td><td>An external interrupt controller such as a PLIC·APLIC·IMSIC</td></tr>
+        <tr><td class="number">11</td><td>Machine external interrupt (MEI)</td><td>External interrupt controller</td></tr>
+        <tr><td class="number">13</td><td>Counter-overflow interrupt (LCOFI)</td><td>Sscofpmf performance-counter overflow</td></tr>
+        <tr><td class="number">≥ 16</td><td>Platform use</td><td>Defined by the platform</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Why ecall Has Three Codes</strong><p>The same <code>ecall</code> is reported as 8, 9, or 11 depending on the mode that executed it. According to a note in the spec, this makes selective delegation possible, as in “delegate U-mode ecalls to S, but let M receive S-mode ecalls.” That is exactly the typical setup for Unix-like operating systems. Code 10 is reserved.</p></div>
+
+    <h3>When Exceptions Coincide: Synchronous Exception Priority</h3>
+    <p>A single instruction can satisfy several exception conditions at once. A load that is both misaligned and targets an unmapped page is one example. In that case, the exception reported in mcause is chosen by a fixed priority defined in the spec.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 400" role="img" aria-label="Synchronous exception priority ladder">
+        <defs><marker id="trap-priority-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <text x="30" y="30" text-anchor="middle" class="t-bad">High</text>
+        <path d="M30 40 V368" class="s-line" marker-end="url(#trap-priority-arrow)"/>
+        <text x="30" y="392" text-anchor="middle" class="t-faint">Low</text>
+        <g>
+          <rect x="60" y="20" width="740" height="38" rx="8" class="f-bad-soft"/><text x="80" y="44" class="t-mono t-gold">3</text><text x="270" y="44" class="t">Instruction address breakpoint</text>
+          <rect x="60" y="64" width="740" height="38" rx="8" class="f-elev"/><text x="80" y="88" class="t-mono t-gold">12, 1</text><text x="270" y="88" class="t">First page fault or access fault during instruction address translation</text>
+          <rect x="60" y="108" width="740" height="38" rx="8" class="f-elev"/><text x="80" y="132" class="t-mono t-gold">1</text><text x="270" y="132" class="t">Instruction access fault when fetching from the physical address</text>
+          <rect x="60" y="152" width="740" height="38" rx="8" class="f-accent-soft"/><text x="80" y="176" class="t-mono t-gold">2 · 0 · 8,9,11 · 3</text><text x="270" y="176" class="t">Illegal instr. · misaligned fetch · ecall · ebreak · data breakpoint</text>
+          <rect x="60" y="196" width="740" height="38" rx="8" class="f-elev"/><text x="80" y="220" class="t-mono t-gold">4, 6</text><text x="270" y="220" class="t">Load/store address misaligned (if the implementation chooses)</text>
+          <rect x="60" y="240" width="740" height="38" rx="8" class="f-elev"/><text x="80" y="264" class="t-mono t-gold">13, 15, 5, 7</text><text x="270" y="264" class="t">First page fault or access fault during data address translation</text>
+          <rect x="60" y="284" width="740" height="38" rx="8" class="f-elev"/><text x="80" y="308" class="t-mono t-gold">5, 7</text><text x="270" y="308" class="t">Access fault when accessing data at the physical address</text>
+          <rect x="60" y="328" width="740" height="38" rx="8" class="f-surface"/><text x="80" y="352" class="t-mono t-gold">4, 6</text><text x="270" y="352" class="t">Load/store address misaligned (if not reported earlier)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 18-3.</b> Synchronous exception priority (spec Table 7). Problems in the instruction-fetch stage come first; problems in the data-access stage come later. Load/store misalignment appears in two places. An implementation that does not support misaligned accesses at all can raise the misaligned exception right away, before translation, whereas one that supports them only for some addresses must translate and check first, so the spec lets the implementation choose the order.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="entry-exit">
+    <h2>Trap Entry and xRET Return, One Step at a Time</h2>
+    <p>Let <i>x</i> (M or S) be the mode that receives the trap and <i>y</i> the mode just before the trap. The hardware behavior defined by the spec is short.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Trap entry (y → x)</th><th>xRET return (when xPP holds y)</th></tr></thead>
+      <tbody>
+        <tr><td><code>xepc</code> ← address of the trapping (interrupted) instruction</td><td><code>pc</code> ← <code>xepc</code></td></tr>
+        <tr><td><code>xcause</code> ← Interrupt bit + cause code</td><td><code>xIE</code> ← <code>xPIE</code></td></tr>
+        <tr><td><code>xtval</code> ← extra information or 0</td><td>mode ← y (the value of xPP)</td></tr>
+        <tr><td><code>xPIE</code> ← <code>xIE</code>, then <code>xIE</code> ← 0</td><td><code>xPIE</code> ← 1</td></tr>
+        <tr><td><code>xPP</code> ← y, mode ← x</td><td><code>xPP</code> ← least-privileged supported mode (U if present)</td></tr>
+        <tr><td><code>pc</code> ← address given by <code>xtvec</code></td><td>if y ≠ M, <code>mstatus.MPRV</code> ← 0</td></tr>
+      </tbody>
+    </table></div>
+    <p>xPP can hold only modes up to x. That is why MPP is 2 bits (U=00, S=01, M=11) and SPP is 1 bit (U=0, S=1). xIE·xPIE·xPP behave like a tiny stack of depth two: a trap “pushes” and an xRET “pops.” Setting xPP to the least-privileged mode after a return is meant to expose software bugs that mismanage this stack.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="Changes to mstatus fields when trapping from S-mode to M-mode and returning with MRET">
+        <defs><marker id="trap-stack-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="130" y="28" text-anchor="middle" class="t t-bold">① Just before trap (S-mode)</text>
+        <text x="410" y="28" text-anchor="middle" class="t t-bold">② Right after entry (M-mode)</text>
+        <text x="690" y="28" text-anchor="middle" class="t t-bold">③ After MRET</text>
+        <g>
+          <rect x="20" y="40" width="220" height="214" rx="12" class="f-surface"/>
+          <rect x="32" y="56" width="196" height="38" rx="7" class="f-elev"/><text x="44" y="80" class="t">Current mode</text><text x="216" y="80" text-anchor="end" class="t-mono">S</text>
+          <rect x="32" y="102" width="196" height="38" rx="7" class="f-elev"/><text x="44" y="126" class="t">MIE</text><text x="216" y="126" text-anchor="end" class="t-mono">1</text>
+          <rect x="32" y="148" width="196" height="38" rx="7" class="f-elev"/><text x="44" y="172" class="t">MPIE</text><text x="216" y="172" text-anchor="end" class="t-mono">0</text>
+          <rect x="32" y="194" width="196" height="38" rx="7" class="f-elev"/><text x="44" y="218" class="t">MPP</text><text x="216" y="218" text-anchor="end" class="t-mono">U (00)</text>
+        </g>
+        <g>
+          <rect x="300" y="40" width="220" height="214" rx="12" class="f-surface"/>
+          <rect x="312" y="56" width="196" height="38" rx="7" class="f-gold-soft"/><text x="324" y="80" class="t">Current mode</text><text x="496" y="80" text-anchor="end" class="t-mono">M</text>
+          <rect x="312" y="102" width="196" height="38" rx="7" class="f-gold-soft"/><text x="324" y="126" class="t">MIE</text><text x="496" y="126" text-anchor="end" class="t-mono">0</text>
+          <rect x="312" y="148" width="196" height="38" rx="7" class="f-gold-soft"/><text x="324" y="172" class="t">MPIE ← MIE</text><text x="496" y="172" text-anchor="end" class="t-mono">1</text>
+          <rect x="312" y="194" width="196" height="38" rx="7" class="f-gold-soft"/><text x="324" y="218" class="t">MPP ← prev. mode</text><text x="496" y="218" text-anchor="end" class="t-mono">S (01)</text>
+        </g>
+        <g>
+          <rect x="580" y="40" width="220" height="214" rx="12" class="f-surface"/>
+          <rect x="592" y="56" width="196" height="38" rx="7" class="f-ok-soft"/><text x="604" y="80" class="t">mode ← MPP</text><text x="776" y="80" text-anchor="end" class="t-mono">S</text>
+          <rect x="592" y="102" width="196" height="38" rx="7" class="f-ok-soft"/><text x="604" y="126" class="t">MIE ← MPIE</text><text x="776" y="126" text-anchor="end" class="t-mono">1</text>
+          <rect x="592" y="148" width="196" height="38" rx="7" class="f-ok-soft"/><text x="604" y="172" class="t">MPIE ← 1</text><text x="776" y="172" text-anchor="end" class="t-mono">1</text>
+          <rect x="592" y="194" width="196" height="38" rx="7" class="f-ok-soft"/><text x="604" y="218" class="t">MPP ← U</text><text x="776" y="218" text-anchor="end" class="t-mono">U (00)</text>
+        </g>
+        <path d="M244 147 H294" class="s-accent flow-dash" marker-end="url(#trap-stack-arrow)"/>
+        <path d="M524 147 H574" class="s-accent flow-dash" marker-end="url(#trap-stack-arrow)"/>
+        <text x="410" y="290" text-anchor="middle" class="t-dim">Trap entry: MPIE ← MIE, MIE ← 0, MPP ← S (previous mode), mode ← M, write mepc·mcause·mtval</text>
+        <text x="410" y="314" text-anchor="middle" class="t-dim">MRET: MIE ← MPIE, mode ← MPP, MPIE ← 1, MPP ← U (least-privileged mode), pc ← mepc</text>
+      </svg></div>
+      <figcaption><b>Figure 18-4.</b> The “depth-two stack” in mstatus. A trap pushes MIE into MPIE and clears it, so the start of the handler is not disturbed by interrupts. MRET restores that value and drops to the mode MPP points to.</figcaption>
+    </figure>
+
+    <p>Pick various scenarios in the runner below and advance one step at a time. The CSRs that change at each step are highlighted in gold. Values are for RV32, with mtvec = <code>0x80000100</code> and stvec = <code>0x80200800</code> (both in Direct mode).</p>
+
+    <div class="sim" id="trap-stepper-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Trap Step-by-Step Runner</h3></div>
+      <div class="sim-pad">
+        <div class="stepper-layout">
+          <div class="privilege-ladder" id="stepper-ladder">
+            <div class="level" data-mode="3"><b>M</b>Machine mode</div>
+            <div class="level" data-mode="1"><b>S</b>Supervisor</div>
+            <div class="level" data-mode="0"><b>U</b>User mode</div>
+          </div>
+          <div>
+            <div class="stepper-instruction" id="stepper-instruction"></div>
+            <div class="cell-grid" id="stepper-cells"></div>
+            <div class="step-list" id="stepper-step-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="step-description" id="stepper-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Scenario</span>
+          <select id="stepper-scenario">
+            <option value="ecall-delegated">U-mode ecall · medeleg[8]=1 (delegated to S)</option>
+            <option value="ecall-machine">U-mode ecall · no delegation (M receives it)</option>
+            <option value="illegal-supervisor">mret executed in S-mode → illegal instruction</option>
+            <option value="timer-user">Machine timer during U-mode (MIE=0)</option>
+            <option value="timer-machine-masked">Machine timer during M-mode (MIE=0)</option>
+            <option value="supervisor-timer">S timer during U-mode (Sstc, delegated, SIE=0)</option>
+            <option value="page-fault">U-mode load page fault (delegated to S)</option>
+            <option value="breakpoint-machine">M-mode ebreak · even with medeleg[3]=1</option>
+          </select>
+        </label>
+        <div class="control"><span>Run</span>
+          <div class="button-row">
+            <button class="button primary" id="stepper-next">Step</button>
+            <button class="button" id="stepper-play">Auto play</button>
+            <button class="button" id="stepper-reset">Restart</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Step</span><span class="value" id="stepper-progress">0 / 0</span></div>
+        <div class="stat"><span class="key">medeleg (bits set)</span><span class="value" id="stepper-medeleg">—</span></div>
+        <div class="stat"><span class="key">mideleg (bits set)</span><span class="value" id="stepper-mideleg">—</span></div>
+      </div>
+      <div class="sim-note">Compare “Machine timer during U-mode (MIE=0)” with “Machine timer during M-mode (MIE=0).” MIE is 0 in both, yet the first one traps and the second does not. Also check that in “M-mode ebreak” the trap does not go down to S even though medeleg[3] is set.</div>
+    </div>
+
+    <div class="callout warn"><strong>What the Handler Must Do Itself</strong><p>For <code>ecall</code>·<code>ebreak</code>, the hardware writes the address of the instruction <b>itself</b> into xepc. If the handler simply executes xRET, the same <code>ecall</code> runs again forever. A system-call handler must add 4 to xepc (2 for the compressed <code>c.ebreak</code>), whereas a page-fault handler does the opposite and leaves xepc unchanged so the same instruction re-executes. Also, with the A extension, xRET may or may not clear an LR reservation, so if necessary the handler clears it with a dummy SC.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="vectored">
+    <h2>Handler Addresses: Direct and Vectored</h2>
+    <p>The two low-order bits of mtvec, MODE, select how the handler address is determined. With <b>MODE=0 (Direct)</b>, every trap goes to the single address BASE. With <b>MODE=1 (Vectored)</b>, synchronous exceptions still go to BASE, but interrupts go to <code>BASE + 4 × cause code</code>. For example, a machine timer interrupt (7) goes to <code>BASE + 0x1c</code>, and in stvec a supervisor timer interrupt (5) goes to <code>BASE + 0x14</code>. MODE values of 2 and above are reserved.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 340" role="img" aria-label="Comparison of handler addresses in Direct mode and Vectored mode">
+        <defs><marker id="trap-vector-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="200" y="28" text-anchor="middle" class="t-accent">Direct (MODE = 0)</text>
+        <rect x="30" y="56" width="130" height="44" rx="9" class="f-elev"/><text x="95" y="83" text-anchor="middle" class="t">All traps</text>
+        <path d="M162 78 H212" class="s-accent flow-dash" marker-end="url(#trap-vector-arrow)"/>
+        <rect x="216" y="56" width="160" height="44" rx="9" class="f-gold-soft"/><text x="296" y="83" text-anchor="middle" class="t t-bold">BASE: one handler</text>
+        <rect x="216" y="112" width="160" height="150" rx="9" class="f-surface"/>
+        <text x="228" y="138" class="t-mono">csrr t0, mcause</text>
+        <text x="228" y="162" class="t-mono">bltz t0, irq</text>
+        <text x="228" y="186" class="t-faint"># exceptions: by cause</text>
+        <text x="228" y="210" class="t-mono">irq:</text>
+        <text x="228" y="234" class="t-faint"># look up by cause</text>
+        <line x1="410" y1="20" x2="410" y2="320" stroke="var(--border)" stroke-dasharray="4 5"/>
+        <text x="620" y="28" text-anchor="middle" class="t-accent">Vectored (MODE = 1)</text>
+        <rect x="440" y="48" width="120" height="30" rx="8" class="f-bad-soft"/><text x="500" y="68" text-anchor="middle" class="t">Exceptions</text>
+        <rect x="440" y="168" width="120" height="30" rx="8" class="f-teal-soft"/><text x="500" y="188" text-anchor="middle" class="t">MTI (7)</text>
+        <rect x="440" y="228" width="120" height="30" rx="8" class="f-teal-soft"/><text x="500" y="248" text-anchor="middle" class="t">MEI (11)</text>
+        <g>
+          <rect x="590" y="48" width="210" height="30" rx="5" class="f-gold-soft"/><text x="600" y="68" class="t-mono">+0x00</text><text x="660" y="68" class="t-dim">All exceptions</text>
+          <rect x="590" y="78" width="210" height="30" rx="5" class="f-elev"/><text x="600" y="98" class="t-mono">+0x04</text><text x="660" y="98" class="t-dim">SSI (1)</text>
+          <rect x="590" y="108" width="210" height="30" rx="5" class="f-elev"/><text x="600" y="128" class="t-mono">+0x0c</text><text x="660" y="128" class="t-dim">MSI (3)</text>
+          <rect x="590" y="138" width="210" height="30" rx="5" class="f-elev"/><text x="600" y="158" class="t-mono">+0x14</text><text x="660" y="158" class="t-dim">STI (5)</text>
+          <rect x="590" y="168" width="210" height="30" rx="5" class="f-gold-soft"/><text x="600" y="188" class="t-mono">+0x1c</text><text x="660" y="188" class="t-dim">MTI (7)</text>
+          <rect x="590" y="198" width="210" height="30" rx="5" class="f-elev"/><text x="600" y="218" class="t-mono">+0x24</text><text x="660" y="218" class="t-dim">SEI (9)</text>
+          <rect x="590" y="228" width="210" height="30" rx="5" class="f-gold-soft"/><text x="600" y="248" class="t-mono">+0x2c</text><text x="660" y="248" class="t-dim">MEI (11)</text>
+          <rect x="590" y="258" width="210" height="30" rx="5" class="f-elev"/><text x="600" y="278" class="t-mono">+0x34</text><text x="660" y="278" class="t-dim">LCOFI (13)</text>
+        </g>
+        <path d="M562 63 H586" class="s-accent flow-dash" marker-end="url(#trap-vector-arrow)"/>
+        <path d="M562 183 H586" class="s-accent flow-dash" marker-end="url(#trap-vector-arrow)"/>
+        <path d="M562 243 H586" class="s-accent flow-dash" marker-end="url(#trap-vector-arrow)"/>
+        <text x="610" y="316" text-anchor="middle" class="t-dim">Interrupt → BASE + 4 × cause code</text>
+      </svg></div>
+      <figcaption><b>Figure 18-5.</b> Direct and Vectored. Each slot in Vectored mode is 4 bytes, room for exactly one instruction (usually a <code>j</code> to the corresponding handler). Slots whose cause codes are reserved (+0x08, +0x10 …) are omitted from the figure. The +0x00 slot is shared by all synchronous exceptions.</figcaption>
+    </figure>
+
+    <div class="sim" id="vector-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>mtvec Jump-Table Calculator</h3></div>
+      <div class="sim-view vector-scroll scroll-x"><div class="sim-pad"><svg id="vector-svg" viewBox="0 0 640 420" role="img" aria-label="mtvec jump table and destination address"></svg></div></div>
+      <div class="sim-controls">
+        <label class="control"><span>BASE to write into mtvec (hex)</span><input type="text" class="vector-input" id="vector-base" value="0x80000100" spellcheck="false"></label>
+        <div class="control"><span>MODE</span><div class="segmented" id="vector-mode"><button data-value="0">Direct (0)</button><button data-value="1" class="on">Vectored (1)</button></div></div>
+        <label class="control"><span>Trap cause</span>
+          <select id="vector-cause">
+            <option value="interrupt-1">Interrupt 1 · SSI</option>
+            <option value="interrupt-3">Interrupt 3 · MSI</option>
+            <option value="interrupt-5">Interrupt 5 · STI</option>
+            <option value="interrupt-7" selected>Interrupt 7 · MTI</option>
+            <option value="interrupt-9">Interrupt 9 · SEI</option>
+            <option value="interrupt-11">Interrupt 11 · MEI</option>
+            <option value="interrupt-13">Interrupt 13 · LCOFI</option>
+            <option value="exception-2">Exception 2 · Illegal instruction</option>
+            <option value="exception-8">Exception 8 · U-mode ecall</option>
+            <option value="exception-13">Exception 13 · Load page fault</option>
+          </select>
+        </label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">mtvec value (BASE | MODE)</span><span class="value" id="vector-register">—</span></div>
+        <div class="stat"><span class="key">Handler address (pc)</span><span class="value" id="vector-target">—</span></div>
+        <div class="stat"><span class="key">Calculation</span><span class="value" id="vector-formula">—</span></div>
+      </div>
+      <div class="sim-note">Switch the cause to MEI and the target becomes BASE + 0x2c. With the same cause, switching MODE to Direct sends it back to BASE. Also confirm that exception causes always go to the +0x00 slot, even in Vectored mode. If you write a BASE that is not a multiple of 4, such as one ending in <code>…02</code>, the two low-order bits are discarded.</div>
+    </div>
+    <div class="callout tip"><strong>Alignment Requirements Vary by Implementation</strong><p>BASE is always 4-byte aligned, but the spec allows an implementation to require stricter alignment (for example, 64 or 256 bytes) in Vectored mode. This lets the address be formed simply by concatenating bits, without an adder. Because mtvec is WARL, it is safest to write the value you want and then read it back to check that it was actually accepted. The reset vector and NMI vector addresses are defined by the platform specification.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="delegation">
+    <h2>Delegation: Sending Traps Straight to S-Mode</h2>
+    <p>By default, every trap is taken by M-mode. But routing every user-program system call or page fault through M-mode firmware and then bouncing it back to the kernel would be slow. So a hart with S-mode must have the <span class="term">delegation registers</span><span class="english">(medeleg, mideleg)</span>. Setting bit i of <code>medeleg</code> sends exceptions with cause i, and setting bit i of <code>mideleg</code> sends interrupts with cause i, straight to the S-mode handler <b>when they occur in S-mode or U-mode</b>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Deciding an exception's destination from medeleg">
+        <defs>
+          <marker id="trap-delegation-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="trap-delegation-path-user" d="M212 63 L292 118 L520 112 L598 72"/>
+          <path id="trap-delegation-path-supervisor" d="M212 143 L292 136 L520 150 L598 216"/>
+          <path id="trap-delegation-path-machine" d="M212 223 C 380 280 500 270 598 236"/>
+        </defs>
+        <rect x="20" y="40" width="190" height="46" rx="10" class="f-elev"/><text x="115" y="68" text-anchor="middle" class="t">U-mode · ecall (8)</text>
+        <rect x="20" y="120" width="190" height="46" rx="10" class="f-elev"/><text x="115" y="148" text-anchor="middle" class="t">S-mode · illegal (2)</text>
+        <rect x="20" y="200" width="190" height="46" rx="10" class="f-elev"/><text x="115" y="228" text-anchor="middle" class="t">M-mode · ecall (11)</text>
+        <text x="406" y="80" text-anchor="middle" class="t-mono">medeleg = {8, 12, 13, 15}</text>
+        <rect x="600" y="40" width="200" height="64" rx="12" class="f-violet-soft"/><text x="700" y="66" text-anchor="middle" class="t t-bold">S-mode handler (stvec)</text><text x="700" y="88" text-anchor="middle" class="t-dim">scause · sepc · stval · SPP</text>
+        <rect x="600" y="196" width="200" height="64" rx="12" class="f-accent-soft"/><text x="700" y="222" text-anchor="middle" class="t t-bold">M-mode handler (mtvec)</text><text x="700" y="244" text-anchor="middle" class="t-dim">mcause · mepc · mtval · MPP</text>
+        <path d="M212 63 L292 118" class="s-line flow-dash"/><path d="M520 112 L596 73" class="s-ok flow-dash" marker-end="url(#trap-delegation-arrow)"/>
+        <path d="M212 143 L292 136" class="s-line flow-dash"/><path d="M520 150 L596 214" class="s-bad flow-dash" marker-end="url(#trap-delegation-arrow)"/>
+        <use href="#trap-delegation-path-machine" class="s-accent flow-dash"/>
+        <text x="572" y="112" class="t-ok">Yes</text>
+        <text x="540" y="196" text-anchor="end" class="t-bad">No</text>
+        <text x="410" y="290" text-anchor="middle" class="t-faint">A trap raised in M-mode is always taken by M-mode, regardless of the delegation bits</text>
+        <circle r="6" fill="var(--violet)"><animateMotion dur="2.6s" begin="-0.3s" repeatCount="indefinite"><mpath href="#trap-delegation-path-user"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.6s" begin="-1.2s" repeatCount="indefinite"><mpath href="#trap-delegation-path-supervisor"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.6s" begin="-2.0s" repeatCount="indefinite"><mpath href="#trap-delegation-path-machine"/></animateMotion></circle>
+        <rect x="292" y="92" width="228" height="70" rx="12" class="f-gold-soft"/>
+        <text x="406" y="122" text-anchor="middle" class="t t-bold">mode &lt; M and</text>
+        <text x="406" y="144" text-anchor="middle" class="t t-bold">medeleg[cause] = 1 ?</text>
+      </svg></div>
+      <figcaption><b>Figure 18-6.</b> The delegation decision. A U-mode ecall (8) is delegated and goes to S. An illegal instruction (2) in S-mode goes to M because its bit is clear. An M-mode ecall (11) skips the delegation check and goes straight to M.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the Spec</strong>
+      <blockquote>“Traps never transition from a more-privileged mode to a less-privileged mode. For example, if M-mode has delegated illegal-instruction exceptions to S-mode, and M-mode software later executes an illegal instruction, the trap is taken in M-mode, rather than being delegated to S-mode.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II, Machine-Level ISA — Machine Trap Delegation Registers</a> — delegation only decides “where a trap raised in a lower mode is taken.”</p></div>
+
+    <p>When a delegated trap enters S-mode, only the S-side CSRs change. <code>scause</code>·<code>sepc</code>·<code>stval</code> are written, and mstatus's SPP·SPIE·SIE are updated. <b>mcause·mepc·mtval and MPP·MPIE are left untouched.</b> The remaining rules are as follows.</p>
+    <ul>
+      <li><code>medeleg</code> is 64 bits (on RV32, the upper half is accessed through <code>medelegh</code> 0x312). <code>mideleg</code> is MXLEN bits, with the same bit layout as mip (STI delegation is bit 5).</li>
+      <li>Bits for exceptions that can only occur in M-mode must be read-only zero. In particular, <code>medeleg[11]</code> (M-mode ecall) is read-only zero, and because a double trap cannot be delegated, <code>medeleg[16]</code> is read-only zero as well.</li>
+      <li>Which bits can be delegated varies by implementation. You can find out by writing 1 to every bit and reading it back. However, medeleg must not have any read-only-one bits.</li>
+      <li>Delegating an interrupt masks it in the delegating mode (M-mode). For example, if mideleg[5] is set, STI is not taken while executing in M-mode.</li>
+    </ul>
+    <div class="callout deep"><strong>One More Layer with a Hypervisor</strong><p>With the H extension, <code>hedeleg</code>·<code>hideleg</code> are added to pass traps taken by HS-mode on to VS-mode. It is the same principle stacked one layer higher, so we cover it in <a href="hypervisor.html">Chapter 21</a>.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="interrupts">
+    <h2>Interrupts: Pending, Enable, and Priority</h2>
+    <p>Interrupt i must pass through three gates to become a trap: <b>① pending</b> (mip[i]=1), <b>② individually enabled</b> (mie[i]=1), and <b>③ globally enabled</b>. The bit numbers of mip and mie match the interrupt cause codes in mcause. Bits 15:0 are for standard interrupts; 16 and above are for platform use.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 210" role="img" aria-label="Standard bit layout of mip and mie, and the bits visible in sip" id="trap-interrupt-bits-svg"></svg></div>
+      <figcaption><b>Figure 18-7.</b> Bits 15:0 of mip/mie. Blue cells are M-level, violet cells are S-level, and the teal cell is the counter-overflow (LCOFI) interrupt. The sip/sie in the lower row are a restricted view of mip/mie: only the bits delegated by <code>mideleg</code> are visible, and the rest are read-only zero.</figcaption>
+    </figure>
+
+    <h3>The Global Enable Rule</h3>
+    <p>The global enable bits are mstatus's MIE (M-level) and SIE (S-level). The key to the rule is that it is judged relative to the “current mode.”</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Current mode ↓ / interrupt destination →</th><th>Interrupt bound for M (mideleg[i]=0)</th><th>Interrupt bound for S (mideleg[i]=1)</th></tr></thead>
+      <tbody>
+        <tr><td><b>M</b></td><td>Only when MIE=1</td><td>Masked (not taken)</td></tr>
+        <tr><td><b>S</b></td><td><b>Always enabled</b> (MIE ignored)</td><td>Only when SIE=1</td></tr>
+        <tr><td><b>U</b></td><td><b>Always enabled</b> (MIE ignored)</td><td><b>Always enabled</b> (SIE ignored)</td></tr>
+      </tbody>
+    </table></div>
+    <p>In the spec's own words: while a hart is executing in mode x, “interrupts for lower-privilege modes are always globally disabled,” and “interrupts for higher-privilege modes are always globally enabled.” So if a higher mode wants to block a particular interrupt before handing control to a lower mode, it must clear <b>the individual bit in mie</b>, not the global bit. When several interrupts arrive at once, <b>interrupts bound for M come before interrupts bound for S</b>, and within the same destination a fixed order applies.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Destination</th><th>Priority (high → low)</th></tr></thead>
+      <tbody>
+        <tr><td>M-mode</td><td><code>MEI → MSI → MTI → SEI → SSI → STI → LCOFI</code></td></tr>
+        <tr><td>S-mode</td><td><code>SEI → SSI → STI → LCOFI</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>A note in the spec explains the reasoning behind this order. Higher-mode interrupts must come first so that preemption is possible. External interrupts come before internal ones (timer, software) because they come from devices that may need a fast response. Software interrupts are used for inter-hart messages, whereas timers are for time slicing, where precision matters less, so software comes before timer.</p>
+
+    <div class="sim" id="arbitration-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Interrupt Arbiter</h3></div>
+      <div class="sim-pad">
+        <div class="arbitration-toggles">
+          <div class="control"><span>Current mode</span><div class="segmented" id="arbitration-mode"><button data-value="3">M</button><button data-value="1" class="on">S</button><button data-value="0">U</button></div></div>
+          <label class="checkbox"><input type="checkbox" id="arbitration-mie" checked> mstatus.MIE</label>
+          <label class="checkbox"><input type="checkbox" id="arbitration-sie"> mstatus.SIE</label>
+        </div>
+        <div class="table-wrap"><table class="arbitration-table compact">
+          <thead><tr><th>Interrupt (cause)</th><th>mip</th><th>mie</th><th>mideleg</th><th>Verdict</th></tr></thead>
+          <tbody id="arbitration-rows"></tbody>
+        </table></div>
+      </div>
+      <div class="step-description" id="arbitration-description"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Interrupt taken</span><span class="value" id="arbitration-winner">—</span></div>
+        <div class="stat"><span class="key">Destination</span><span class="value" id="arbitration-target">—</span></div>
+        <div class="stat"><span class="key">xcause (RV32)</span><span class="value" id="arbitration-cause">—</span></div>
+      </div>
+      <div class="sim-note">The initial state is S-mode with SIE=0. STI is delegated and therefore blocked by SIE, but MTI goes to M, so it is taken regardless of MIE. What happens if you switch the mode to U? If you clear MTIP, STI goes to S this time. Switch the mode to M and clear MIE to make every interrupt wait. The mideleg bits of the M-level interrupts (MSI·MTI·MEI) are fixed at 0, as on a typical platform that does not delegate them.</div>
+    </div>
+
+    <h3>Timers: mtime, mtimecmp, and stimecmp</h3>
+    <p>The platform provides a 64-bit real-time counter, <code>mtime</code>, that increments at a constant frequency, and a 64-bit per-hart compare register, <code>mtimecmp</code>, as <b>memory-mapped registers</b>. Their addresses are defined by the platform (a device commonly called the CLINT or ACLINT holds these registers along with the msip registers for inter-hart interrupts; see <a href="platform.html">Chapter 22</a>). When the unsigned comparison <code>mtime ≥ mtimecmp</code> becomes true, MTIP is set, and it stays set until a larger value is written to mtimecmp. Wall-clock time is used instead of a cycle counter because time must stay accurate even on processors whose clock frequency changes frequently to save power.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Paths by which mtime/mtimecmp produce MTIP and time/stimecmp produce STIP">
+        <defs><marker id="trap-timer-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="20" y="28" width="170" height="44" rx="9" class="f-teal-soft"/><text x="105" y="48" text-anchor="middle" class="t t-bold">mtime</text><text x="105" y="65" text-anchor="middle" class="t-faint">memory-mapped · counts up</text>
+        <rect x="20" y="84" width="170" height="44" rx="9" class="f-elev"/><text x="105" y="104" text-anchor="middle" class="t t-bold">mtimecmp</text><text x="105" y="121" text-anchor="middle" class="t-faint">per hart · memory-mapped</text>
+        <rect x="236" y="54" width="80" height="50" rx="25" class="f-gold-soft"/><text x="276" y="85" text-anchor="middle" class="t t-bold">≥ ?</text>
+        <rect x="372" y="54" width="110" height="50" rx="9" class="f-accent-soft"/><text x="427" y="84" text-anchor="middle" class="t-mono">mip.MTIP</text>
+        <rect x="536" y="44" width="140" height="70" rx="9" class="f-surface"/><text x="606" y="72" text-anchor="middle" class="t">mie.MTIE</text><text x="606" y="94" text-anchor="middle" class="t-faint">+ global enable rule</text>
+        <rect x="716" y="54" width="94" height="50" rx="9" class="f-accent-soft"/><text x="763" y="84" text-anchor="middle" class="t t-bold">M trap 7</text>
+        <path d="M190 50 C 214 50 214 70 234 72" class="s-accent flow-dash"/>
+        <path d="M190 106 C 214 106 214 88 234 86" class="s-accent flow-dash"/>
+        <path d="M318 79 H368" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <path d="M484 79 H532" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <path d="M678 79 H712" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <path d="M105 128 V158" class="s-line s-dashed"/>
+        <text x="116" y="150" class="t-faint">read-only shadow</text>
+        <rect x="20" y="164" width="170" height="44" rx="9" class="f-teal-soft"/><text x="105" y="184" text-anchor="middle" class="t t-bold">time CSR</text><text x="105" y="201" text-anchor="middle" class="t-faint">0xC01 · shadow of mtime</text>
+        <rect x="20" y="220" width="170" height="44" rx="9" class="f-elev"/><text x="105" y="240" text-anchor="middle" class="t t-bold">stimecmp</text><text x="105" y="257" text-anchor="middle" class="t-faint">CSR 0x14D · Sstc</text>
+        <rect x="236" y="190" width="80" height="50" rx="25" class="f-gold-soft"/><text x="276" y="221" text-anchor="middle" class="t t-bold">≥ ?</text>
+        <rect x="372" y="190" width="110" height="50" rx="9" class="f-violet-soft"/><text x="427" y="220" text-anchor="middle" class="t-mono">mip.STIP</text>
+        <rect x="536" y="180" width="140" height="70" rx="9" class="f-surface"/><text x="606" y="208" text-anchor="middle" class="t">STIE · mideleg[5]</text><text x="606" y="230" text-anchor="middle" class="t-faint">+ global enable rule</text>
+        <rect x="716" y="190" width="94" height="50" rx="9" class="f-violet-soft"/><text x="763" y="220" text-anchor="middle" class="t t-bold">S trap 5</text>
+        <path d="M190 186 C 214 186 214 206 234 208" class="s-accent flow-dash"/>
+        <path d="M190 242 C 214 242 214 224 234 222" class="s-accent flow-dash"/>
+        <path d="M318 215 H368" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <path d="M484 215 H532" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <path d="M678 215 H712" class="s-accent flow-dash" marker-end="url(#trap-timer-arrow)"/>
+        <text x="410" y="288" text-anchor="middle" class="t-dim">Without Sstc, M-mode manages the S-mode timer on its behalf via SBI calls and sets STIP itself</text>
+      </svg></div>
+      <figcaption><b>Figure 18-8.</b> Two timer paths. The top one is the machine timer present on every platform; the bottom one is the S-mode-only timer added by the Sstc extension. A delegated STI goes straight to the S-mode handler. There may be a small delay before a change in the comparison result is reflected in MTIP·STIP, so if a handler raises the compare value and returns immediately, one extra spurious timer interrupt may arrive.</figcaption>
+    </figure>
+    <p>Before the <a href="https://docs.riscv.org/reference/isa/v20260120/priv/sstc.html" target="_blank" rel="noopener">Sstc</a> extension existed, an S-mode operating system had to ask M-mode through an SBI call every time it set the timer. M-mode multiplexed several logical timers onto its single timer and, when one expired, set STIP to pass it on to S. Sstc removes this round trip by giving S-mode <code>stimecmp</code> (on RV32, the upper half is <code>stimecmph</code> 0x15D). STIP is set when <code>time ≥ stimecmp</code>, and M-mode must set <code>menvcfg.STCE</code> for S-mode to be able to access stimecmp.</p>
+    <p>On RV32, mtimecmp must be written in two 32-bit halves. To avoid a spurious interrupt caused by an intermediate value, the spec gives the following sequence as an example: first write −1 (all ones) to the low half so that the compare value never becomes smaller, even momentarily.</p>
+    <div class="codebox" data-title="Writing the 64-bit mtimecmp on RV32 (new value in a1:a0)" id="trap-timecmp-code"></div>
+
+    <h3>WFI: Resting While Waiting for an Interrupt</h3>
+    <p><code>wfi</code> is a hint that says “this hart may be stalled until there is an interrupt to service.” If an interrupt arrives while waiting, the trap happens at the next instruction, so mepc points to the instruction after <code>wfi</code>. It has a few notable properties.</p>
+    <ul>
+      <li>Waking from WFI is not affected by the global enable bits (MIE·SIE) or mideleg. <b>When an individually enabled (mie) interrupt becomes pending</b>, the hart must wake up, whatever its level. This makes it possible to wait in WFI with interrupts globally disabled and then continue handling the event without taking a trap.</li>
+      <li>An implementation may wake up for no reason at all, or even implement WFI as a NOP. Software must therefore recheck the condition after WFI and loop.</li>
+      <li>If mstatus.TW=1, a WFI in a mode below M that does not complete within an implementation-specific time raises an illegal-instruction exception. A hypervisor uses this to swap an idle guest for another guest. If S-mode is present, a WFI in U-mode also raises the exception under the same condition.</li>
+    </ul>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="controllers">
+    <h2>Interrupt Controllers: PLIC and AIA</h2>
+    <p>mip has only two bits for external interrupts, MEIP and SEIP. The <b>interrupt controller</b> outside the hart is what funnels dozens or hundreds of device interrupts onto these two lines. A note in the spec likewise explains that the hart's few local interrupt sources are kept simple with fixed priorities, while complex prioritization is left to the external controller.</p>
+
+    <h3>PLIC: The Platform-Level Interrupt Controller</h3>
+    <p>The <span class="term">PLIC</span> distributes up to 1023 interrupt sources (ID 0 is reserved to mean “none”) to up to 15872 <b>contexts</b>. A context is usually “one privilege mode on one hart,” and which context corresponds to which hart and mode is documented by the implementation.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="PLIC structure: sources, gateways, core, and contexts">
+        <defs><marker id="trap-plic-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="20" y="40" width="110" height="40" rx="8" class="f-elev"/><text x="75" y="65" text-anchor="middle" class="t">Device · ID 1</text>
+        <rect x="20" y="100" width="110" height="40" rx="8" class="f-elev"/><text x="75" y="125" text-anchor="middle" class="t">Device · ID 2</text>
+        <rect x="20" y="160" width="110" height="40" rx="8" class="f-elev"/><text x="75" y="185" text-anchor="middle" class="t">Device · ID 3</text>
+        <text x="75" y="228" text-anchor="middle" class="t-dim">⋮</text>
+        <rect x="20" y="240" width="110" height="40" rx="8" class="f-elev"/><text x="75" y="265" text-anchor="middle" class="t">ID 1023</text>
+        <rect x="160" y="40" width="96" height="40" rx="8" class="f-surface"/><text x="208" y="65" text-anchor="middle" class="t-dim">Gateway</text>
+        <rect x="160" y="100" width="96" height="40" rx="8" class="f-surface"/><text x="208" y="125" text-anchor="middle" class="t-dim">Gateway</text>
+        <rect x="160" y="160" width="96" height="40" rx="8" class="f-surface"/><text x="208" y="185" text-anchor="middle" class="t-dim">Gateway</text>
+        <rect x="160" y="240" width="96" height="40" rx="8" class="f-surface"/><text x="208" y="265" text-anchor="middle" class="t-dim">Gateway</text>
+        <path d="M130 60 H156" class="s-accent flow-dash"/><path d="M130 120 H156" class="s-accent flow-dash"/><path d="M130 180 H156" class="s-accent flow-dash"/><path d="M130 260 H156" class="s-accent flow-dash"/>
+        <path d="M256 60 H290" class="s-accent flow-dash"/><path d="M256 120 H290" class="s-accent flow-dash"/><path d="M256 180 H290" class="s-accent flow-dash"/><path d="M256 260 H290" class="s-accent flow-dash"/>
+        <rect x="290" y="28" width="260" height="264" rx="14" class="f-accent-soft"/>
+        <text x="420" y="56" text-anchor="middle" class="t-accent">PLIC core</text>
+        <rect x="306" y="70" width="228" height="34" rx="7" class="f-elev"/><text x="320" y="92" class="t">Per-source priority (0 = off)</text>
+        <rect x="306" y="112" width="228" height="34" rx="7" class="f-elev"/><text x="320" y="134" class="t">Per-source pending bit (IP)</text>
+        <rect x="306" y="154" width="228" height="34" rx="7" class="f-elev"/><text x="320" y="176" class="t">Per-context enable bits</text>
+        <rect x="306" y="196" width="228" height="34" rx="7" class="f-elev"/><text x="320" y="218" class="t">Per-context threshold</text>
+        <rect x="306" y="238" width="228" height="34" rx="7" class="f-gold-soft"/><text x="320" y="260" class="t">Per-context claim / complete</text>
+        <rect x="630" y="40" width="170" height="40" rx="8" class="f-violet-soft"/><text x="715" y="65" text-anchor="middle" class="t">Context 0 · hart 0 M</text>
+        <rect x="630" y="100" width="170" height="40" rx="8" class="f-violet-soft"/><text x="715" y="125" text-anchor="middle" class="t">Context 1 · hart 0 S</text>
+        <rect x="630" y="160" width="170" height="40" rx="8" class="f-violet-soft"/><text x="715" y="185" text-anchor="middle" class="t">Context 2 · hart 1 M</text>
+        <rect x="630" y="240" width="170" height="40" rx="8" class="f-violet-soft"/><text x="715" y="265" text-anchor="middle" class="t">Context 3 · hart 1 S</text>
+        <path d="M550 60 H626" class="s-gold flow-dash" marker-end="url(#trap-plic-arrow)"/>
+        <path d="M550 120 H626" class="s-gold flow-dash" marker-end="url(#trap-plic-arrow)"/>
+        <path d="M550 180 H626" class="s-gold flow-dash" marker-end="url(#trap-plic-arrow)"/>
+        <path d="M550 260 H626" class="s-line s-dashed" marker-start="url(#trap-plic-arrow)"/>
+        <text x="588" y="52" text-anchor="middle" class="t-faint">EIP</text>
+        <text x="588" y="252" text-anchor="middle" class="t-faint">claim</text>
+        <text x="410" y="318" text-anchor="middle" class="t-dim">Which context is which hart and mode is up to the implementation (this is one example)</text>
+      </svg></div>
+      <figcaption><b>Figure 18-9.</b> The structure of the PLIC. A device signal passes through a gateway and becomes a pending bit. For each context, if there is an interrupt that is “enabled + pending + higher in priority than the threshold,” the core raises that context's external interrupt line (MEIP or SEIP).</figcaption>
+    </figure>
+    <p>The rules are simple.</p>
+    <ul>
+      <li><b>Priority</b> is a small unsigned integer. 0 means “never interrupt,” and 1 is the lowest. Among equal priorities, <b>the smaller ID</b> wins.</li>
+      <li><b>Threshold</b>: a context masks every interrupt whose priority is <b>less than or equal to</b> its threshold. With a threshold of 0, it accepts every interrupt with nonzero priority.</li>
+      <li><b>Claim</b>: when the handler <b>reads</b> the claim/complete register, the PLIC returns the ID of the highest-priority pending interrupt for that context and atomically clears its pending bit. If there is none, it returns 0. Claim is not affected by the threshold.</li>
+      <li><b>Complete</b>: when handling is finished, the handler <b>writes</b> the ID it received back to the same register. The gateway forwards the next interrupt from that source to the core only after it receives the completion.</li>
+    </ul>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Offset (base +)</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x000004</code> – <code>0x000FFC</code></td><td>Priorities of sources 1–1023 (32 bits per source; 0x000000 is reserved)</td></tr>
+        <tr><td><code>0x001000</code> – <code>0x00107C</code></td><td>Pending bit array (ID N is bit N mod 32 of word N/32)</td></tr>
+        <tr><td><code>0x002000</code> + 0x80 × context</td><td>Per-context enable bit array</td></tr>
+        <tr><td><code>0x200000</code> + 0x1000 × context</td><td>Per-context priority threshold</td></tr>
+        <tr><td><code>0x200004</code> + 0x1000 × context</td><td>Per-context claim (read) / complete (write)</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="plic-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Following the PLIC: Notify → Claim → Handle → Complete</h3></div>
+      <div class="sim-view plic-scroll scroll-x"><div><canvas id="plic-canvas"></canvas></div></div>
+      <div class="sim-pad">
+        <div class="table-wrap"><table class="plic-table compact">
+          <thead><tr><th>Source</th><th>Priority</th><th>Context 0 enable</th><th>Context 1 enable</th><th>Device</th></tr></thead>
+          <tbody id="plic-rows"></tbody>
+        </table></div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Context 0 threshold <output id="plic-threshold-0-output"></output></span><input type="range" id="plic-threshold-0" min="0" max="7" value="0"></label>
+        <label class="control"><span>Context 1 threshold <output id="plic-threshold-1-output"></output></span><input type="range" id="plic-threshold-1" min="0" max="7" value="2"></label>
+        <div class="control"><span>Playback</span>
+          <div class="button-row">
+            <button class="button primary" id="plic-burst">Fire three devices at once</button>
+            <button class="button" id="plic-auto">Auto-fire on</button>
+            <button class="button" id="plic-reset">Restart</button>
+          </div>
+        </div>
+      </div>
+      <div class="log-box" id="plic-log"></div>
+      <div class="sim-note">Press “Fire three devices at once.” NIC (#3) and DMA (#5) share priority 5, so #3, with the smaller ID, is claimed first. Context 1's threshold is 2, so UART (#1) and GPIO (#4), whose priorities are 2 or lower, cannot notify context 1. If both contexts enable the same source, both are notified, but only one claim succeeds and the other receives ID 0.</div>
+    </div>
+
+    <h3>AIA: An Architecture for the Era of Message-Signaled Interrupts</h3>
+    <p>Devices such as PCI Express signal an interrupt by performing a <b>memory write</b> to a particular address instead of asserting a wire. This is a <span class="term">message-signaled interrupt</span><span class="english">(MSI)</span>. The <a href="https://docs.riscv.org/reference/aia/v1.0/index.html" target="_blank" rel="noopener">AIA</a> (Advanced Interrupt Architecture) specification defines two kinds of controllers along with hart-side CSR extensions (Smaia·Ssaia).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 270" role="img" aria-label="The two AIA configurations: wired delivery through the APLIC and MSI delivery through IMSICs">
+        <defs><marker id="trap-aia-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="200" y="26" text-anchor="middle" class="t-accent">① Without IMSIC: APLIC as the hub</text>
+        <rect x="20" y="50" width="100" height="36" rx="8" class="f-elev"/><text x="70" y="73" text-anchor="middle" class="t">Device A</text>
+        <rect x="20" y="100" width="100" height="36" rx="8" class="f-elev"/><text x="70" y="123" text-anchor="middle" class="t">Device B</text>
+        <rect x="20" y="150" width="100" height="36" rx="8" class="f-elev"/><text x="70" y="173" text-anchor="middle" class="t">Device C</text>
+        <rect x="150" y="50" width="100" height="136" rx="12" class="f-gold-soft"/><text x="200" y="112" text-anchor="middle" class="t t-bold">APLIC</text><text x="200" y="132" text-anchor="middle" class="t-faint">1023 wired</text>
+        <path d="M120 68 H146" class="s-accent flow-dash"/><path d="M120 118 H146" class="s-accent flow-dash"/><path d="M120 168 H146" class="s-accent flow-dash"/>
+        <rect x="290" y="60" width="96" height="44" rx="9" class="f-violet-soft"/><text x="338" y="87" text-anchor="middle" class="t">Hart 0</text>
+        <rect x="290" y="132" width="96" height="44" rx="9" class="f-violet-soft"/><text x="338" y="159" text-anchor="middle" class="t">Hart 1</text>
+        <path d="M250 82 H286" class="s-gold flow-dash" marker-end="url(#trap-aia-arrow)"/>
+        <path d="M250 154 H286" class="s-gold flow-dash" marker-end="url(#trap-aia-arrow)"/>
+        <text x="200" y="222" text-anchor="middle" class="t-dim">Separate control interfaces per M/S level</text>
+        <line x1="410" y1="16" x2="410" y2="256" stroke="var(--border)" stroke-dasharray="4 5"/>
+        <text x="620" y="26" text-anchor="middle" class="t-accent">② With IMSIC: an MSI receiver per hart</text>
+        <rect x="430" y="50" width="120" height="36" rx="8" class="f-elev"/><text x="490" y="73" text-anchor="middle" class="t">PCIe device</text>
+        <rect x="430" y="150" width="120" height="36" rx="8" class="f-elev"/><text x="490" y="173" text-anchor="middle" class="t">Wired device</text>
+        <rect x="580" y="150" width="70" height="36" rx="8" class="f-gold-soft"/><text x="615" y="173" text-anchor="middle" class="t">APLIC</text>
+        <rect x="680" y="40" width="130" height="70" rx="10" class="f-violet-soft"/><text x="745" y="64" text-anchor="middle" class="t t-bold">Hart 0</text><rect x="696" y="74" width="98" height="26" rx="6" class="f-teal-soft"/><text x="745" y="92" text-anchor="middle" class="t-mono">IMSIC</text>
+        <rect x="680" y="130" width="130" height="70" rx="10" class="f-violet-soft"/><text x="745" y="154" text-anchor="middle" class="t t-bold">Hart 1</text><rect x="696" y="164" width="98" height="26" rx="6" class="f-teal-soft"/><text x="745" y="182" text-anchor="middle" class="t-mono">IMSIC</text>
+        <path d="M550 68 H676" class="s-accent flow-dash" marker-end="url(#trap-aia-arrow)"/>
+        <text x="612" y="60" text-anchor="middle" class="t-faint">memory write (MSI)</text>
+        <path d="M550 168 H576" class="s-accent flow-dash"/>
+        <path d="M650 168 C 664 168 664 178 676 178" class="s-accent flow-dash" marker-end="url(#trap-aia-arrow)"/>
+        <text x="620" y="222" text-anchor="middle" class="t-dim">The APLIC forwards wired interrupts as MSIs</text>
+        <text x="620" y="244" text-anchor="middle" class="t-faint">Up to 2047 MSI identities per IMSIC</text>
+      </svg></div>
+      <figcaption><b>Figure 18-10.</b> The two AIA configurations. In a small system, as in ①, the APLIC plays the role of a traditional PLIC. A large system, especially one with PCI devices, gives each hart an IMSIC as in ②, and devices send interrupts by writing to memory. Combined with the H extension, guest interrupt files can even deliver interrupts directly to virtual machines.</figcaption>
+    </figure>
+    <p>The AIA specification supports up to 16,384 harts and adds hart-side CSRs (indirect access through <code>miselect</code>/<code>mireg</code>, <code>mtopi</code>, and so on) that let software set the relative priority of all interrupts, including timer and software interrupts. We revisit the detailed configuration from the platform's point of view in <a href="platform.html">Chapter 22</a>.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="nmi-double-trap">
+    <h2>NMIs and Double Traps: When the Handler Itself Is at Risk</h2>
+    <p>If another trap occurs early in a trap handler, before critical values such as xepc·xcause have been saved, those values are overwritten and the way back to the original trap is lost. The spec therefore requires handlers to be written so that they neither enable interrupts nor raise exceptions in this window. But what about unavoidable events such as hardware errors?</p>
+    <div class="cause-grid">
+      <div class="cause-card"><b>NMI (basic)</b><p>A non-maskable interrupt for hardware errors. It jumps straight into M-mode at an implementation-defined vector and overwrites mepc·mcause. If it arrives in the middle of an M-mode handler, there is no way back.</p></div>
+      <div class="cause-card"><b>Smrnmi (resumable NMI)</b><p>Adds <code>mnscratch</code> 0x740, <code>mnepc</code> 0x741, <code>mncause</code> 0x742, and <code>mnstatus</code> 0x744 so that an NMI records its state in its own slots. It returns with <code>mnret</code>, and while mnstatus.NMIE is 0, all interrupts are masked.</p></div>
+      <div class="cause-card"><b>Smdbltrp (M-mode double trap)</b><p>The mstatus.MDT bit. When a trap enters M-mode, MDT is set to 1 if it was 0; if it is already 1, this is an “unexpected trap.” MRET·SRET set MDT back to 0.</p></div>
+      <div class="cause-card"><b>Ssdbltrp (S-mode double trap)</b><p>The sstatus.SDT bit (enabled by menvcfg.DTE). If a trap enters S while SDT=1, it is reported to M-mode as cause 16 (double trap), and the original cause is stored in <code>mtval2</code>.</p></div>
+    </div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="The critical window in an M-mode handler and how double traps are handled">
+        <defs><marker id="trap-double-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker></defs>
+        <line x1="40" y1="87" x2="780" y2="87" stroke="var(--border)" stroke-width="2"/>
+        <rect x="100" y="70" width="300" height="34" rx="6" class="f-bad-soft"/><text x="250" y="92" text-anchor="middle" class="t">Unsafe: state not saved (MDT = 1)</text>
+        <rect x="400" y="70" width="300" height="34" rx="6" class="f-ok-soft"/><text x="550" y="92" text-anchor="middle" class="t">Handler body (MDT = 0, reentrant)</text>
+        <circle cx="100" cy="87" r="7" class="f-accent"/><text x="100" y="40" text-anchor="middle" class="t-accent">Trap entry</text><text x="100" y="58" text-anchor="middle" class="t-faint">MDT ← 1</text>
+        <circle cx="400" cy="87" r="7" class="f-accent"/><text x="400" y="40" text-anchor="middle" class="t-accent">State saved</text><text x="400" y="58" text-anchor="middle" class="t-faint">software sets MDT ← 0</text>
+        <circle cx="700" cy="87" r="7" class="f-accent"/><text x="700" y="40" text-anchor="middle" class="t-accent">MRET</text><text x="700" y="58" text-anchor="middle" class="t-faint">MDT ← 0</text>
+        <text x="250" y="132" text-anchor="middle" class="t-bad">⚡ Another trap here!</text>
+        <path d="M250 140 V170" class="s-bad flow-dash" marker-end="url(#trap-double-arrow)"/>
+        <rect x="40" y="176" width="350" height="62" rx="10" class="f-violet-soft"/><text x="215" y="201" text-anchor="middle" class="t t-bold">Smrnmi present and NMIE = 1</text><text x="215" y="224" text-anchor="middle" class="t-dim">To RNMI handler (writes mnepc·mncause)</text>
+        <rect x="420" y="176" width="360" height="62" rx="10" class="f-bad-soft"/><text x="600" y="201" text-anchor="middle" class="t t-bold">Otherwise</text><text x="600" y="224" text-anchor="middle" class="t-dim">Critical-error state: halt and signal platform</text>
+        <path d="M250 170 C 400 160 520 160 590 172" class="s-bad s-dashed"/>
+      </svg></div>
+      <figcaption><b>Figure 18-11.</b> Double-trap handling in Smdbltrp. If another trap into M-mode arrives during the critical window with MDT=1, it is sent to the RNMI handler if there is one (per the spec, the RNMI handler does not receive mtval information, so if needed it decodes the instruction at mnepc itself); otherwise the hart enters a critical-error state without changing any state, including pc, and signals the platform.</figcaption>
+    </figure>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>A trap is a transfer of control to a handler caused by an exception (synchronous) or an interrupt (asynchronous). It is the only normal way to raise the privilege mode, and xRET is the way back down.</li>
+      <li>On trap entry, the hardware <b>writes xepc·xcause·xtval and performs xPIE ← xIE, xIE ← 0, xPP ← previous mode, mode ← x, pc ← xtvec</b>. xRET pops in the reverse direction and sets xPP to the least-privileged mode.</li>
+      <li>The most-significant bit of mcause indicates an interrupt. Exception codes 0–9, 11, 12, 13, 15, 16, 18, and 19 are defined; interrupt codes are 1·3·5·7·9·11·13.</li>
+      <li>In Vectored mode, interrupts go to <b>BASE + 4 × cause</b>, and exceptions always go to BASE.</li>
+      <li><b>medeleg·mideleg</b> send traps raised in S-mode or U-mode straight to S-mode. Traps raised in M-mode are taken by M regardless of delegation.</li>
+      <li>Interrupts bound for a higher mode are always globally enabled in the current mode, and interrupts bound for a lower mode are always disabled. When several occur at once, the M destination comes first, and within M the order is MEI·MSI·MTI·SEI·SSI·STI·LCOFI.</li>
+      <li>MTIP is set by <code>mtime ≥ mtimecmp</code>, and Sstc's STIP by <code>time ≥ stimecmp</code>. The PLIC distributes external interrupts to contexts using priority, threshold, and claim/complete, and the AIA handles MSIs as well with the APLIC and IMSIC.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>An <code>ecall</code> at address 0x10148 in U-mode is delegated to S-mode. What is the value of sepc right after the trap?</p><div class="options">
+        <button class="option" data-correct>0x10148</button>
+        <button class="option">0x1014c</button>
+        <button class="option">The value of stvec</button>
+        <button class="option">0</button>
+      </div><div class="quiz-explanation">ecall and ebreak leave the address of the instruction itself in xepc. To return to the next instruction, the handler must add 4.</div></div>
+      <div class="quiz-question"><p>On RV32, mcause reads <code>0x80000007</code>. What trap is it?</p><div class="options">
+        <button class="option">Store/AMO access fault</button>
+        <button class="option" data-correct>Machine timer interrupt</button>
+        <button class="option">Supervisor timer interrupt</button>
+        <button class="option">M-mode ecall</button>
+      </div><div class="quiz-explanation">The most-significant bit is 1, so it is an interrupt, and cause 7 is MTI. Had the most-significant bit been 0, 7 would be a Store/AMO access fault.</div></div>
+      <div class="quiz-question"><p>With mtvec = <code>0x80000001</code> (BASE 0x80000000, Vectored), what is the handler address for a machine external interrupt?</p><div class="options">
+        <button class="option">0x80000000</button>
+        <button class="option">0x8000000b</button>
+        <button class="option" data-correct>0x8000002c</button>
+        <button class="option">0x80000044</button>
+      </div><div class="quiz-explanation">The cause code of MEI is 11. BASE + 4 × 11 = BASE + 0x2c.</div></div>
+      <div class="quiz-question"><p>With medeleg[2]=1 (illegal instructions delegated), M-mode code executes an illegal instruction. Where does the trap go?</p><div class="options">
+        <button class="option">The S-mode handler</button>
+        <button class="option" data-correct>The M-mode handler</button>
+        <button class="option">No trap occurs</button>
+        <button class="option">It returns to U-mode</button>
+      </div><div class="quiz-explanation">Traps never go from a more-privileged mode down to a less-privileged one. Delegation applies only to traps raised in S-mode or U-mode.</div></div>
+      <div class="quiz-question"><p>The hart is running in U-mode with mstatus.MIE=0, mip.MTIP=1, and mie.MTIE=1. What happens?</p><div class="options">
+        <button class="option">MIE=0, so the interrupt waits</button>
+        <button class="option" data-correct>U-mode is lower than M, so it traps to M-mode regardless of MIE</button>
+        <button class="option">It traps to S-mode</button>
+        <button class="option">It traps only after WFI is executed</button>
+      </div><div class="quiz-explanation">Interrupts bound for a higher mode are always globally enabled in the current mode. MIE matters only while executing in M-mode.</div></div>
+      <div class="quiz-question"><p>When a trap enters S-mode, how do SIE·SPIE in sstatus change?</p><div class="options">
+        <button class="option">SIE ← 1, SPIE ← 0</button>
+        <button class="option" data-correct>SPIE ← SIE, then SIE ← 0</button>
+        <button class="option">Neither changes</button>
+        <button class="option">SIE ← SPIE, SPIE ← 1</button>
+      </div><div class="quiz-explanation">Trap entry pushes xIE into xPIE and clears xIE. The last option is what SRET does.</div></div>
+      <div class="quiz-question"><p>MEI and MTI are both pending and enabled, and MIE=1 in M-mode. Which is taken first?</p><div class="options">
+        <button class="option" data-correct>MEI</button>
+        <button class="option">MTI</button>
+        <button class="option">MTI, because its cause number is smaller</button>
+        <button class="option">Both at once</button>
+      </div><div class="quiz-explanation">The priority order for the M destination is MEI, MSI, MTI, SEI, SSI, STI, LCOFI. It has nothing to do with the size of the cause number.</div></div>
+      <div class="quiz-question"><p>A PLIC context has a threshold of 3, and a source with priority 3 is pending and enabled. What happens to this context?</p><div class="options">
+        <button class="option">It is notified</button>
+        <button class="option" data-correct>It is not notified (priorities at or below the threshold are masked)</button>
+        <button class="option">The priority is raised to 4</button>
+        <button class="option">A claim always returns 0</button>
+      </div><div class="quiz-explanation">The PLIC masks interrupts whose priority is at or below the threshold. Claim itself, however, is not affected by the threshold, so a direct claim can still return that ID.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II: Machine-Level ISA, Version 1.13</a> — the mstatus stack, mtvec, delegation, mip/mie, the mcause table, exception priority, mtime·mtimecmp, WFI, NMI (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html" target="_blank" rel="noopener">Volume II: Supervisor-Level ISA, Version 1.13</a> — sstatus, stvec, sip/sie, scause, sepc, stval, stimecmp</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/sstc.html" target="_blank" rel="noopener">"Sstc" Extension for Supervisor-mode Timer Interrupts, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/rnmi.html" target="_blank" rel="noopener">"Smrnmi" Extension for Resumable Non-Maskable Interrupts, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/smdbltrp.html" target="_blank" rel="noopener">"Smdbltrp"</a> · <a href="https://docs.riscv.org/reference/isa/v20260120/priv/ssdbltrp.html" target="_blank" rel="noopener">"Ssdbltrp"</a> Double Trap Extensions, Version 1.0</li>
+      <li><a href="https://docs.riscv.org/reference/plic/v1.0.0/index.html" target="_blank" rel="noopener">RISC-V Platform-Level Interrupt Controller Specification v1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/aia/v1.0/index.html" target="_blank" rel="noopener">RISC-V Advanced Interrupt Architecture v1.0</a> — APLIC, IMSIC, Smaia/Ssaia</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I: Introduction — Exceptions, Traps, and Interrupts</a> — the four kinds of traps and precision</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Code boxes: colored with the highlighting helper in riscv.js.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const SCRATCH_SOURCE = [
+    "trap_entry:",
+    "        csrrw sp, mscratch, sp     # sp <-> mscratch: get the per-hart save-area address",
+    "        sd    ra, 0(sp)            # now registers can be saved relative to sp",
+    "        sd    t0, 8(sp)",
+    "        # ... save the remaining registers ...",
+    "        csrr  t0, mcause",
+    "        bltz  t0, handle_interrupt # MSB 1 = interrupt",
+    "        # ... handle the exception (for ecall, mepc += 4) ...",
+    "        ld    t0, 8(sp)",
+    "        ld    ra, 0(sp)",
+    "        csrrw sp, mscratch, sp     # restore the user sp and stash the save-area address again",
+    "        mret",
+  ].join("\n");
+  const TIMECMP_SOURCE = [
+    "        li   t0, -1",
+    "        la   t1, mtimecmp",
+    "        sw   t0, 0(t1)    # low half all ones: never smaller than the old value",
+    "        sw   a1, 4(t1)    # high half: never smaller than the new value",
+    "        sw   a0, 0(t1)    # low half: the final new value",
+  ].join("\n");
+  document.getElementById("trap-scratch-code").innerHTML = Riscv.highlightAssembly(SCRATCH_SOURCE);
+  document.getElementById("trap-timecmp-code").innerHTML = Riscv.highlightAssembly(TIMECMP_SOURCE);
+})();
+
+/* ---------------------------------------------------------------------------
+   Figure 18-7: mip/mie bit layout. It repeats 16 cells, so a script builds it.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("trap-interrupt-bits-svg");
+  const CELL_WIDTH = 45;
+  const LEFT_EDGE = 60;
+  const BIT_COUNT = 16;
+  const BIT_NAMES = { 13: "LCOFIP", 11: "MEIP", 9: "SEIP", 7: "MTIP", 5: "STIP", 3: "MSIP", 1: "SSIP" };
+  const BIT_STYLES = { 13: "f-teal-soft", 11: "f-accent-soft", 9: "f-violet-soft", 7: "f-accent-soft", 5: "f-violet-soft", 3: "f-accent-soft", 1: "f-violet-soft" };
+  // Assume only S-level bits and LCOFI can be delegated to sip/sie, and show only those bits
+  const SUPERVISOR_VISIBLE_BITS = [1, 5, 9, 13];
+
+  function createElement(name, attributes, text) {
+    const element = document.createElementNS(SVG_NAMESPACE, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    if (text !== undefined) element.textContent = text;
+    svg.appendChild(element);
+    return element;
+  }
+  function drawRow(top, height, isSupervisorView) {
+    for (let bitIndex = BIT_COUNT - 1; bitIndex >= 0; bitIndex -= 1) {
+      const x = LEFT_EDGE + (BIT_COUNT - 1 - bitIndex) * CELL_WIDTH;
+      const name = BIT_NAMES[bitIndex];
+      const isVisible = Boolean(name) && (!isSupervisorView || SUPERVISOR_VISIBLE_BITS.includes(bitIndex));
+      createElement("rect", { x: x, y: top, width: CELL_WIDTH, height: height, class: isVisible ? BIT_STYLES[bitIndex] : "f-surface" });
+      const label = isVisible ? name : "0";
+      createElement("text", { x: x + CELL_WIDTH / 2, y: top + height / 2 + 4, "text-anchor": "middle", class: isVisible ? "t" : "t-faint", style: "font-size:11px" }, label);
+    }
+  }
+  createElement("text", { x: LEFT_EDGE, y: 18, class: "t-accent" }, "mip / mie (bits 15:0)");
+  for (let bitIndex = 0; bitIndex < BIT_COUNT; bitIndex += 1) {
+    createElement("text", { x: LEFT_EDGE + (BIT_COUNT - 1 - bitIndex) * CELL_WIDTH + CELL_WIDTH / 2, y: 40, "text-anchor": "middle", class: "t-faint" }, String(bitIndex));
+  }
+  drawRow(48, 44, false);
+  createElement("text", { x: LEFT_EDGE, y: 124, class: "t-accent" }, "sip / sie — only bits delegated via mideleg are visible; the rest read as 0");
+  drawRow(136, 40, true);
+  createElement("text", { x: 410, y: 200, "text-anchor": "middle", class: "t-faint" }, "Bits 16 and up: platform use · bits 3, 7, 11 are M-level and normally not delegated");
+})();
+
+/* ---------------------------------------------------------------------------
+   Trap step-by-step runner.
+   buildTrapSteps takes a scenario and builds the list of steps in the spec's entry/return order.
+   The display code only applies each step's changes in turn, so the rules live in this one function.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  /* ENGINE-START trap */
+  const USER_MODE = 0;
+  const SUPERVISOR_MODE = 1;
+  const MACHINE_MODE = 3;
+  const MODE_LETTERS = { 0: "U", 1: "S", 3: "M" };
+  const INTERRUPT_BIT = 0x80000000; // most-significant bit of mcause on RV32
+  const INSTRUCTION_BYTES = 4;
+  const MACHINE_TRAP_VECTOR = 0x80000100;
+  const SUPERVISOR_TRAP_VECTOR = 0x80200800;
+
+  function causeValue(isInterrupt, code) {
+    return ((isInterrupt ? INTERRUPT_BIT : 0) + code) >>> 0;
+  }
+
+  /** Decide, by the spec's rules, which mode takes the trap, or whether it is taken at all. */
+  function decideRoute(state, event, delegation) {
+    const modeLetter = MODE_LETTERS[state.mode];
+    if (!event.isInterrupt) {
+      if (state.mode === MACHINE_MODE) {
+        return { isTaken: true, target: MACHINE_MODE, reason: "An exception raised in M-mode is always taken by M-mode, regardless of the delegation bits (traps never go down)." };
+      }
+      if (delegation.exceptions.includes(event.code)) {
+        return { isTaken: true, target: SUPERVISOR_MODE, reason: "medeleg[" + event.code + "]=1 and the current mode (" + modeLetter + ") is lower than M, so it is delegated to the S-mode handler." };
+      }
+      return { isTaken: true, target: MACHINE_MODE, reason: "medeleg[" + event.code + "]=0, so it is not delegated and M-mode takes it." };
+    }
+    const isDelegated = delegation.interrupts.includes(event.code);
+    if (isDelegated) {
+      if (state.mode === MACHINE_MODE) {
+        return { isTaken: false, reason: "An interrupt delegated with mideleg[" + event.code + "]=1 is masked while executing in M-mode." };
+      }
+      if (state.mode === SUPERVISOR_MODE && !state.SIE) {
+        return { isTaken: false, reason: "In S-mode with SIE=0, an interrupt bound for S waits." };
+      }
+      if (state.mode === USER_MODE) {
+        return { isTaken: true, target: SUPERVISOR_MODE, reason: "mideleg[" + event.code + "]=1 → destination S. The hart is in U-mode, so S-level interrupts are enabled regardless of SIE." };
+      }
+      return { isTaken: true, target: SUPERVISOR_MODE, reason: "mideleg[" + event.code + "]=1 → destination S. The hart is in S-mode and SIE=1." };
+    }
+    if (state.mode === MACHINE_MODE && !state.MIE) {
+      return { isTaken: false, reason: "The destination is M, but the hart is in M-mode with MIE=0. The interrupt stays pending." };
+    }
+    if (state.mode !== MACHINE_MODE) {
+      return { isTaken: true, target: MACHINE_MODE, reason: "mideleg[" + event.code + "]=0 → destination M. The current " + modeLetter + "-mode is lower than M, so M-level interrupts are enabled regardless of MIE (" + state.MIE + ")." };
+    }
+    return { isTaken: true, target: MACHINE_MODE, reason: "Destination M. The hart is in M-mode and MIE=1." };
+  }
+
+  function buildTrapSteps(scenario) {
+    const state = Object.assign({}, scenario.initial);
+    const steps = [];
+    const event = scenario.event;
+    function pushStep(title, text, changes) {
+      Object.assign(state, changes);
+      steps.push({ title: title, text: text, changes: changes });
+    }
+    pushStep("Event", event.description, {});
+    const route = decideRoute(state, event, scenario.delegation);
+    pushStep("Route", route.reason, {});
+    if (!route.isTaken) {
+      pushStep("No trap", "No trap occurred. pc and all CSRs are unchanged; the decision is made again the moment a condition (mode·MIE·SIE·mie) changes.", {});
+      return steps;
+    }
+    const isMachine = route.target === MACHINE_MODE;
+    const prefix = isMachine ? "m" : "s";
+    const interruptedPc = state.pc;
+    pushStep(prefix + "epc ← pc", "Write into " + prefix + "epc the address " + book.toHex(interruptedPc) + " of the instruction " + (event.isInterrupt ? "that has not yet executed (interrupted)" : "that raised the exception") + ".", { [prefix + "epc"]: interruptedPc });
+    const cause = causeValue(event.isInterrupt, event.code);
+    pushStep(prefix + "cause", prefix + "cause ← " + book.toHex(cause) + " (Interrupt=" + (event.isInterrupt ? 1 : 0) + ", cause " + event.code + ").", { [prefix + "cause"]: cause });
+    pushStep(prefix + "tval", prefix + "tval ← " + book.toHex(event.trapValue) + ". " + event.trapValueNote, { [prefix + "tval"]: event.trapValue });
+    if (isMachine) {
+      pushStep("MPIE ← MIE, MIE ← 0", "Push the current MIE (" + state.MIE + ") into MPIE and clear MIE, so the start of the handler is not disturbed by other interrupts.", { MPIE: state.MIE, MIE: 0 });
+      pushStep("MPP ← " + MODE_LETTERS[state.mode] + ", mode ← M", "Record the previous mode " + MODE_LETTERS[state.mode] + " in MPP and move up to M-mode.", { MPP: state.mode, mode: MACHINE_MODE });
+      pushStep("pc ← mtvec", "mtvec is in Direct mode, so pc ← BASE = " + book.toHex(MACHINE_TRAP_VECTOR) + ". The handler code runs from here.", { pc: MACHINE_TRAP_VECTOR });
+    } else {
+      pushStep("SPIE ← SIE, SIE ← 0", "Push the current SIE (" + state.SIE + ") into SPIE and clear SIE. mstatus's MIE·MPIE·MPP are left untouched.", { SPIE: state.SIE, SIE: 0 });
+      const previousSupervisorBit = state.mode === SUPERVISOR_MODE ? 1 : 0;
+      pushStep("SPP ← " + MODE_LETTERS[state.mode] + ", mode ← S", "Record the previous mode in the 1-bit SPP (U=0, S=1) and move up to S-mode.", { SPP: previousSupervisorBit, mode: SUPERVISOR_MODE });
+      pushStep("pc ← stvec", "stvec is in Direct mode, so pc ← BASE = " + book.toHex(SUPERVISOR_TRAP_VECTOR) + ".", { pc: SUPERVISOR_TRAP_VECTOR });
+    }
+    const handlerChanges = {};
+    if (scenario.handler.shouldSkipInstruction) handlerChanges[prefix + "epc"] = interruptedPc + INSTRUCTION_BYTES;
+    pushStep("Run handler", scenario.handler.description, handlerChanges);
+    const returnAddress = state[prefix + "epc"];
+    if (isMachine) {
+      const newMode = state.MPP;
+      const changes = { pc: returnAddress, MIE: state.MPIE, mode: newMode, MPIE: 1, MPP: USER_MODE };
+      const note = newMode === MACHINE_MODE ? " The new mode is M, so MPRV is left unchanged." : " The new mode is not M, so MPRV is also cleared to 0.";
+      pushStep("mret", "pc ← mepc (" + book.toHex(returnAddress) + "), MIE ← MPIE (" + state.MPIE + "), mode ← MPP (" + MODE_LETTERS[newMode] + "), MPIE ← 1, MPP ← U (least-privileged mode)." + note, changes);
+    } else {
+      const newMode = state.SPP === 1 ? SUPERVISOR_MODE : USER_MODE;
+      const changes = { pc: returnAddress, SIE: state.SPIE, mode: newMode, SPIE: 1, SPP: 0 };
+      pushStep("sret", "pc ← sepc (" + book.toHex(returnAddress) + "), SIE ← SPIE (" + state.SPIE + "), mode ← SPP (" + MODE_LETTERS[newMode] + "), SPIE ← 1, SPP ← U. The new mode is not M, so MPRV is also cleared to 0.", changes);
+    }
+    return steps;
+  }
+  /* ENGINE-END trap */
+
+  const USER_INITIAL = { mode: USER_MODE, pc: 0x00010148, MIE: 1, MPIE: 1, MPP: USER_MODE, SIE: 1, SPIE: 1, SPP: 0, mepc: 0, mcause: 0, mtval: 0, sepc: 0, scause: 0, stval: 0 };
+  const LINUX_LIKE_DELEGATION = { exceptions: [8, 12, 13, 15], interrupts: [1, 5, 9] };
+  const SCENARIOS = {
+    "ecall-delegated": {
+      instruction: "0x00010148:  ecall      # a7 = 64 (write)",
+      initial: Object.assign({}, USER_INITIAL),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: false, code: 8, trapValue: 0, trapValueNote: "ecall carries no extra information, so this is 0.", description: "A U-mode program executed ecall. This raises the synchronous exception ‘Environment call from U-mode’ (cause 8)." },
+      handler: { shouldSkipInstruction: true, description: "After handling the system call, the kernel adds 4 to sepc so that ecall is not executed again on return (this is software's job, not the hardware's)." },
+    },
+    "ecall-machine": {
+      instruction: "0x00010148:  ecall",
+      initial: Object.assign({}, USER_INITIAL),
+      delegation: { exceptions: [], interrupts: [] },
+      event: { isInterrupt: false, code: 8, trapValue: 0, trapValueNote: "ecall carries no extra information, so this is 0.", description: "U-mode executed ecall on a hart with no delegation at all, such as an M/U system without S-mode." },
+      handler: { shouldSkipInstruction: true, description: "The M-mode handler (for example, a real-time operating system) services the request and adds 4 to mepc." },
+    },
+    "illegal-supervisor": {
+      instruction: "0x80201004:  mret       # 0x30200073, executed in S-mode",
+      initial: Object.assign({}, USER_INITIAL, { mode: SUPERVISOR_MODE, pc: 0x80201004, SIE: 1, SPIE: 0, SPP: 0 }),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: false, code: 2, trapValue: 0x30200073, trapValueNote: "If the implementation supports it, this holds the illegal instruction's bits (otherwise 0).", description: "S-mode executed mret, an M-mode-only instruction. An xRET for a level above the current one is an illegal-instruction exception (cause 2)." },
+      handler: { shouldSkipInstruction: true, description: "The M-mode handler records the cause and, in this example, adds 4 to mepc to skip the offending instruction." },
+    },
+    "timer-user": {
+      instruction: "0x000102a0:  add  a0, a0, a1   # the timer fires just before this executes",
+      initial: Object.assign({}, USER_INITIAL, { pc: 0x000102a0, MIE: 0 }),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: true, code: 7, trapValue: 0, trapValueNote: "Interrupts leave mtval at 0.", description: "mtime ≥ mtimecmp, so mip.MTIP=1, and mie.MTIE=1. At this moment MIE=0." },
+      handler: { shouldSkipInstruction: false, description: "The M-mode handler writes a larger value into mtimecmp to clear MTIP. The interrupted instruction has not executed yet, so mepc is left unchanged." },
+    },
+    "timer-machine-masked": {
+      instruction: "0x80000a00:  ld   t1, 0(t0)    # M-mode code",
+      initial: Object.assign({}, USER_INITIAL, { mode: MACHINE_MODE, pc: 0x80000a00, MIE: 0, MPIE: 1 }),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: true, code: 7, trapValue: 0, trapValueNote: "", description: "mip.MTIP=1 and mie.MTIE=1, but the hart is in M-mode with MIE=0." },
+      handler: { shouldSkipInstruction: false, description: "" },
+    },
+    "supervisor-timer": {
+      instruction: "0x00010400:  lw   a0, 8(sp)    # S timer fires just before this",
+      initial: Object.assign({}, USER_INITIAL, { pc: 0x00010400, SIE: 0, SPIE: 1 }),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: true, code: 5, trapValue: 0, trapValueNote: "Interrupts leave stval at 0.", description: "Sstc's time ≥ stimecmp sets STIP=1, and sie.STIE=1. It is delegated with mideleg[5]=1, and SIE=0." },
+      handler: { shouldSkipInstruction: false, description: "The kernel sets stimecmp to the next deadline to clear STIP and runs the scheduler. sepc is left unchanged." },
+    },
+    "page-fault": {
+      instruction: "0x000101a4:  lw   a0, 16(a1)   # a1 = 0x00402000",
+      initial: Object.assign({}, USER_INITIAL, { pc: 0x000101a4 }),
+      delegation: LINUX_LIKE_DELEGATION,
+      event: { isInterrupt: false, code: 13, trapValue: 0x00402010, trapValueNote: "Records the faulting virtual address, which tells the kernel which page to fill in.", description: "The page containing the load's virtual address 0x00402010 is not mapped yet. Load page fault (cause 13)." },
+      handler: { shouldSkipInstruction: false, description: "The kernel allocates a page and installs it in the page table (Chapter 19). The same lw must re-execute, so sepc is left unchanged." },
+    },
+    "breakpoint-machine": {
+      instruction: "0x80000040:  ebreak     # M-mode firmware",
+      initial: Object.assign({}, USER_INITIAL, { mode: MACHINE_MODE, pc: 0x80000040, MIE: 1, MPIE: 0, MPP: MACHINE_MODE }),
+      delegation: { exceptions: [3, 8, 12, 13, 15], interrupts: [1, 5, 9] },
+      event: { isInterrupt: false, code: 3, trapValue: 0, trapValueNote: "For ebreak this is 0 or the instruction address. Here it is 0.", description: "M-mode code executed ebreak. medeleg[3]=1, but…" },
+      handler: { shouldSkipInstruction: true, description: "The debug handler reports the state and adds 4 to mepc." },
+    },
+  };
+
+  const FIELDS = [
+    { key: "pc", label: "pc", format: (value) => book.toHex(value) },
+    { key: "MIE", label: "mstatus.MIE", format: String },
+    { key: "MPIE", label: "mstatus.MPIE", format: String },
+    { key: "MPP", label: "mstatus.MPP", format: (value) => MODE_LETTERS[value] },
+    { key: "SIE", label: "mstatus.SIE", format: String },
+    { key: "SPIE", label: "mstatus.SPIE", format: String },
+    { key: "SPP", label: "mstatus.SPP", format: (value) => (value === 1 ? "S" : "U") },
+    { key: "mepc", label: "mepc", format: (value) => book.toHex(value) },
+    { key: "mcause", label: "mcause", format: (value) => book.toHex(value) },
+    { key: "mtval", label: "mtval", format: (value) => book.toHex(value) },
+    { key: "sepc", label: "sepc", format: (value) => book.toHex(value) },
+    { key: "scause", label: "scause", format: (value) => book.toHex(value) },
+    { key: "stval", label: "stval", format: (value) => book.toHex(value) },
+  ];
+  const AUTO_PLAY_INTERVAL_MILLISECONDS = 1300;
+
+  const scenarioSelect = document.getElementById("stepper-scenario");
+  const cellGrid = document.getElementById("stepper-cells");
+  const description = document.getElementById("stepper-description");
+  const stepList = document.getElementById("stepper-step-list");
+  const playButton = document.getElementById("stepper-play");
+  let scenario = null;
+  let steps = [];
+  let state = null;
+  let stepIndex = 0;
+  let lastChangedKeys = [];
+  let playTimer = null;
+
+  function render() {
+    cellGrid.innerHTML = FIELDS.map((field) => {
+      const isChanged = lastChangedKeys.includes(field.key);
+      return '<div class="cell' + (isChanged ? " changed" : "") + '"><div class="cell-name"><span>' + field.label + '</span></div><div class="cell-value">' + field.format(state[field.key]) + "</div></div>";
+    }).join("");
+    document.querySelectorAll("#stepper-ladder .level").forEach((level) => level.classList.toggle("active", Number(level.dataset.mode) === state.mode));
+    stepList.innerHTML = steps.map((step, index) => {
+      let className = "";
+      if (index < stepIndex - 1) className = "done";
+      if (index === stepIndex - 1) className = "current";
+      return '<span class="' + className + '">' + (index + 1) + ". " + step.title + "</span>";
+    }).join("");
+    document.getElementById("stepper-progress").textContent = stepIndex + " / " + steps.length;
+    document.getElementById("stepper-next").disabled = stepIndex >= steps.length;
+  }
+  function loadScenario() {
+    stopPlaying();
+    scenario = SCENARIOS[scenarioSelect.value];
+    steps = buildTrapSteps(scenario);
+    state = Object.assign({}, scenario.initial);
+    stepIndex = 0;
+    lastChangedKeys = [];
+    document.getElementById("stepper-instruction").innerHTML = '<span class="label">Current instruction</span>' + scenario.instruction;
+    document.getElementById("stepper-medeleg").textContent = scenario.delegation.exceptions.length ? scenario.delegation.exceptions.join(", ") : "none";
+    document.getElementById("stepper-mideleg").textContent = scenario.delegation.interrupts.length ? scenario.delegation.interrupts.join(", ") : "none";
+    description.innerHTML = "Press <b>Step</b> to begin. Right now the hart is in " + MODE_LETTERS[state.mode] + "-mode, about to execute the instruction above.";
+    render();
+  }
+  function advance() {
+    if (stepIndex >= steps.length) { stopPlaying(); return; }
+    const step = steps[stepIndex];
+    Object.assign(state, step.changes);
+    lastChangedKeys = Object.keys(step.changes);
+    stepIndex += 1;
+    description.innerHTML = "<b>" + stepIndex + ". " + step.title + "</b> — " + step.text;
+    render();
+    if (stepIndex >= steps.length) stopPlaying();
+  }
+  function stopPlaying() {
+    if (playTimer) clearInterval(playTimer);
+    playTimer = null;
+    playButton.textContent = "Auto play";
+  }
+  scenarioSelect.addEventListener("change", loadScenario);
+  document.getElementById("stepper-next").addEventListener("click", () => { stopPlaying(); advance(); });
+  document.getElementById("stepper-reset").addEventListener("click", loadScenario);
+  playButton.addEventListener("click", () => {
+    if (playTimer) { stopPlaying(); return; }
+    if (stepIndex >= steps.length) loadScenario();
+    playTimer = setInterval(advance, AUTO_PLAY_INTERVAL_MILLISECONDS);
+    playButton.textContent = "Pause";
+  });
+  loadScenario();
+})();
+
+/* ---------------------------------------------------------------------------
+   mtvec jump-table calculator: computes the handler address from BASE·MODE·cause and
+   redraws the SVG with a dot running to the destination slot.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  /* ENGINE-START vector */
+  const DIRECT_MODE = 0;
+  const VECTORED_MODE = 1;
+  const BASE_ALIGNMENT_MASK = 0xfffffffc; // BASE stores only bits XLEN-1:2
+  const BYTES_PER_VECTOR_ENTRY = 4;
+  function computeVectorTarget(writtenBase, mode, isInterrupt, code) {
+    const base = (writtenBase & BASE_ALIGNMENT_MASK) >>> 0;
+    const registerValue = (base | mode) >>> 0;
+    const isVectoredInterrupt = mode === VECTORED_MODE && isInterrupt;
+    const offset = isVectoredInterrupt ? BYTES_PER_VECTOR_ENTRY * code : 0;
+    return { base: base, registerValue: registerValue, offset: offset, target: (base + offset) >>> 0, isVectoredInterrupt: isVectoredInterrupt };
+  }
+  /* ENGINE-END vector */
+  const SLOT_COUNT = 16;
+  const SLOT_HEIGHT = 22;
+  const TABLE_TOP = 44;
+  const TABLE_LEFT = 330;
+  const TABLE_WIDTH = 296;
+  const SLOT_NAMES = { 0: "All exceptions", 1: "SSI (1)", 3: "MSI (3)", 5: "STI (5)", 7: "MTI (7)", 9: "SEI (9)", 11: "MEI (11)", 13: "LCOFI (13)" };
+  const CAUSE_NAMES = { "interrupt-1": "SSI", "interrupt-3": "MSI", "interrupt-5": "STI", "interrupt-7": "MTI", "interrupt-9": "SEI", "interrupt-11": "MEI", "interrupt-13": "LCOFI", "exception-2": "Illegal instr.", "exception-8": "U-mode ecall", "exception-13": "Load page fault" };
+  const ANIMATION_DURATION = "1.6s";
+
+  const svg = document.getElementById("vector-svg");
+  const baseInput = document.getElementById("vector-base");
+  const causeSelect = document.getElementById("vector-cause");
+  let mode = VECTORED_MODE;
+
+  function createElement(name, attributes, text, parent) {
+    const element = document.createElementNS(SVG_NAMESPACE, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    if (text !== undefined) element.textContent = text;
+    (parent || svg).appendChild(element);
+    return element;
+  }
+  function parseBase() {
+    const text = baseInput.value.trim().toLowerCase().replace(/^0x/, "");
+    if (!/^[0-9a-f]{1,8}$/.test(text)) return null;
+    return parseInt(text, 16) >>> 0;
+  }
+  function render() {
+    const writtenBase = parseBase();
+    svg.innerHTML = "";
+    if (writtenBase === null) {
+      createElement("text", { x: 320, y: 200, "text-anchor": "middle", class: "t-bad" }, "Enter BASE as up to 8 hex digits (e.g. 0x80000100)");
+      ["vector-register", "vector-target", "vector-formula"].forEach((id) => { document.getElementById(id).textContent = "—"; });
+      return;
+    }
+    const [kind, codeText] = causeSelect.value.split("-");
+    const isInterrupt = kind === "interrupt";
+    const code = Number(codeText);
+    const result = computeVectorTarget(writtenBase, mode, isInterrupt, code);
+    const targetSlot = result.offset / BYTES_PER_VECTOR_ENTRY;
+
+    createElement("text", { x: TABLE_LEFT, y: 26, class: "t-accent" }, mode === VECTORED_MODE ? "Vectored jump table (4 bytes per slot)" : "Direct: every trap goes to BASE");
+    for (let slot = 0; slot < SLOT_COUNT; slot += 1) {
+      const top = TABLE_TOP + slot * SLOT_HEIGHT;
+      const isTarget = slot === targetSlot;
+      const isUsedInDirect = mode === DIRECT_MODE && slot !== 0;
+      let style = "f-elev";
+      if (isTarget) style = "f-gold-soft";
+      else if (isUsedInDirect) style = "f-surface";
+      createElement("rect", { x: TABLE_LEFT, y: top, width: TABLE_WIDTH, height: SLOT_HEIGHT - 2, rx: 4, class: style });
+      const textClass = isUsedInDirect ? "t-faint" : "t-mono";
+      createElement("text", { x: TABLE_LEFT + 8, y: top + 15, class: textClass, style: "font-size:12px" }, "+0x" + (slot * BYTES_PER_VECTOR_ENTRY).toString(16).padStart(2, "0"));
+      createElement("text", { x: TABLE_LEFT + 62, y: top + 15, class: textClass, style: "font-size:12px" }, book.toHex(result.base + slot * BYTES_PER_VECTOR_ENTRY));
+      let name = SLOT_NAMES[slot] || "Reserved";
+      if (mode === DIRECT_MODE) name = slot === 0 ? "All traps" : "—";
+      createElement("text", { x: TABLE_LEFT + 168, y: top + 15, class: isTarget ? "t t-bold" : "t-dim", style: "font-size:12px" }, name);
+    }
+    // Trap box on the left
+    createElement("rect", { x: 14, y: 168, width: 196, height: 76, rx: 12, class: isInterrupt ? "f-teal-soft" : "f-bad-soft" });
+    createElement("text", { x: 112, y: 196, "text-anchor": "middle", class: "t t-bold" }, (isInterrupt ? "Interrupt " : "Exc. ") + code + " · " + CAUSE_NAMES[causeSelect.value]);
+    createElement("text", { x: 112, y: 222, "text-anchor": "middle", class: "t-dim" }, "mcause = " + book.toHex(((isInterrupt ? 0x80000000 : 0) + code) >>> 0));
+    createElement("text", { x: 112, y: 290, "text-anchor": "middle", class: "t-faint" }, "mtvec = " + book.toHex(result.registerValue));
+    createElement("text", { x: 112, y: 312, "text-anchor": "middle", class: "t-faint" }, result.isVectoredInterrupt ? "BASE + 4 × " + code : "BASE (cause ignored)");
+    // Path to the destination slot and the moving dot
+    const targetY = TABLE_TOP + targetSlot * SLOT_HEIGHT + (SLOT_HEIGHT - 2) / 2;
+    const pathData = "M210 206 C 270 206 270 " + targetY + " " + (TABLE_LEFT - 4) + " " + targetY;
+    createElement("path", { d: pathData, class: "s-accent flow-dash" });
+    const dot = createElement("circle", { r: 6, fill: "var(--accent-2)" });
+    createElement("animateMotion", { dur: ANIMATION_DURATION, begin: "-0.2s", repeatCount: "indefinite", path: pathData }, undefined, dot);
+    if ((writtenBase & 3) !== 0) {
+      createElement("text", { x: 320, y: 412, "text-anchor": "middle", class: "t-warn", style: "font-size:12px" }, "The low 2 bits hold MODE and do not go into BASE → BASE = " + book.toHex(result.base));
+    }
+    document.getElementById("vector-register").textContent = book.toHex(result.registerValue);
+    document.getElementById("vector-target").textContent = book.toHex(result.target);
+    document.getElementById("vector-formula").textContent = result.isVectoredInterrupt ? "BASE + 4×" + code + " = BASE + 0x" + result.offset.toString(16) : "BASE";
+  }
+  book.segmented("vector-mode", (value) => { mode = Number(value); render(); });
+  baseInput.addEventListener("input", render);
+  causeSelect.addEventListener("change", render);
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Interrupt arbiter: decides which interrupt is taken where, from mip·mie·mideleg·mode·MIE·SIE.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  /* ENGINE-START arbitration */
+  const ARBITRATION_USER = 0;
+  const ARBITRATION_SUPERVISOR = 1;
+  const ARBITRATION_MACHINE = 3;
+  // Fixed priority defined by the spec (high → low)
+  const MACHINE_PRIORITY_ORDER = [11, 3, 7, 9, 1, 5, 13];
+  const SUPERVISOR_PRIORITY_ORDER = [9, 1, 5, 13];
+  function arbitrate(configuration) {
+    const verdicts = {};
+    const machineCandidates = [];
+    const supervisorCandidates = [];
+    MACHINE_PRIORITY_ORDER.forEach((code) => {
+      const isPending = configuration.pending.includes(code);
+      const isEnabled = configuration.enabled.includes(code);
+      const isDelegated = configuration.delegated.includes(code);
+      if (!isPending) { verdicts[code] = { isEligible: false, text: "not pending" }; return; }
+      if (!isEnabled) { verdicts[code] = { isEligible: false, text: "mie bit is 0 → masked" }; return; }
+      if (isDelegated) {
+        if (configuration.mode === ARBITRATION_MACHINE) { verdicts[code] = { isEligible: false, text: "delegated to S → masked in M-mode" }; return; }
+        if (configuration.mode === ARBITRATION_SUPERVISOR && !configuration.supervisorInterruptEnable) { verdicts[code] = { isEligible: false, text: "dest. S · in S-mode but SIE=0" }; return; }
+        verdicts[code] = { isEligible: true, target: ARBITRATION_SUPERVISOR, text: configuration.mode === ARBITRATION_USER ? "dest. S · always on in U-mode" : "dest. S · SIE=1" };
+        supervisorCandidates.push(code);
+        return;
+      }
+      if (configuration.mode === ARBITRATION_MACHINE && !configuration.machineInterruptEnable) { verdicts[code] = { isEligible: false, text: "dest. M · in M-mode but MIE=0" }; return; }
+      verdicts[code] = { isEligible: true, target: ARBITRATION_MACHINE, text: configuration.mode === ARBITRATION_MACHINE ? "dest. M · MIE=1" : "dest. M · always on below M" };
+      machineCandidates.push(code);
+    });
+    // Interrupts bound for M come before those bound for S. The candidate arrays were already built in priority order.
+    let winner = null;
+    if (machineCandidates.length) winner = { code: machineCandidates[0], target: ARBITRATION_MACHINE };
+    else {
+      const ordered = SUPERVISOR_PRIORITY_ORDER.filter((code) => supervisorCandidates.includes(code));
+      if (ordered.length) winner = { code: ordered[0], target: ARBITRATION_SUPERVISOR };
+    }
+    return { winner: winner, verdicts: verdicts };
+  }
+  /* ENGINE-END arbitration */
+
+  const INTERRUPTS = [
+    { code: 11, name: "MEI", description: "machine external" },
+    { code: 3, name: "MSI", description: "machine software" },
+    { code: 7, name: "MTI", description: "machine timer" },
+    { code: 9, name: "SEI", description: "S external" },
+    { code: 1, name: "SSI", description: "S software" },
+    { code: 5, name: "STI", description: "S timer" },
+    { code: 13, name: "LCOFI", description: "counter overflow" },
+  ];
+  const MACHINE_LEVEL_CODES = [3, 7, 11];
+  const configuration = { mode: ARBITRATION_SUPERVISOR, machineInterruptEnable: true, supervisorInterruptEnable: false, pending: [7, 5], enabled: [7, 5, 9, 1, 11], delegated: [1, 5, 9] };
+  const rows = document.getElementById("arbitration-rows");
+
+  function bitButton(listName, code) {
+    const isOn = configuration[listName].includes(code);
+    return '<button class="bit' + (isOn ? " on" : "") + '" data-list="' + listName + '" data-code="' + code + '" aria-label="' + listName + " " + code + '">' + (isOn ? 1 : 0) + "</button>";
+  }
+  function render() {
+    const result = arbitrate(configuration);
+    rows.innerHTML = INTERRUPTS.map((interrupt) => {
+      const verdict = result.verdicts[interrupt.code];
+      const isWinner = result.winner && result.winner.code === interrupt.code;
+      const delegationCell = MACHINE_LEVEL_CODES.includes(interrupt.code) ? '<span class="fixed-zero">0</span>' : bitButton("delegated", interrupt.code);
+      let verdictClass = "verdict";
+      if (verdict.isEligible) verdictClass += " eligible";
+      if (isWinner) verdictClass += " winner-text";
+      const verdictText = isWinner ? "▶ taken · " + verdict.text : verdict.text;
+      return '<tr class="' + (isWinner ? "winner" : "") + '"><td><b>' + interrupt.name + "</b> (" + interrupt.code + ')<br><span class="english">' + interrupt.description + "</span></td><td>" + bitButton("pending", interrupt.code) + "</td><td>" + bitButton("enabled", interrupt.code) + "</td><td>" + delegationCell + '</td><td class="' + verdictClass + '">' + verdictText + "</td></tr>";
+    }).join("");
+    const winnerElement = document.getElementById("arbitration-winner");
+    const targetElement = document.getElementById("arbitration-target");
+    const causeElement = document.getElementById("arbitration-cause");
+    const descriptionElement = document.getElementById("arbitration-description");
+    if (!result.winner) {
+      winnerElement.textContent = "none";
+      targetElement.textContent = "—";
+      causeElement.textContent = "—";
+      descriptionElement.innerHTML = "Under the current conditions no interrupt can be taken. Pending interrupts are re-evaluated the moment conditions change (for example, xRET or a write to mstatus).";
+      return;
+    }
+    const interrupt = INTERRUPTS.find((item) => item.code === result.winner.code);
+    const isMachine = result.winner.target === ARBITRATION_MACHINE;
+    winnerElement.textContent = interrupt.name + " (" + interrupt.code + ")";
+    targetElement.textContent = isMachine ? "M-mode" : "S-mode";
+    causeElement.textContent = book.toHex((0x80000000 + interrupt.code) >>> 0);
+    const machineCount = Object.values(result.verdicts).filter((verdict) => verdict.isEligible && verdict.target === ARBITRATION_MACHINE).length;
+    const supervisorCount = Object.values(result.verdicts).filter((verdict) => verdict.isEligible && verdict.target === ARBITRATION_SUPERVISOR).length;
+    let text = "<b>" + interrupt.name + "</b> is taken by " + (isMachine ? "M" : "S") + "-mode. ";
+    if (isMachine && supervisorCount) text += "There are candidates bound for S as well, but interrupts bound for M always come first. ";
+    if (machineCount + supervisorCount > 1) text += "Within the same destination, the choice follows the order " + (isMachine ? "MEI→MSI→MTI→SEI→SSI→STI→LCOFI" : "SEI→SSI→STI→LCOFI") + ".";
+    descriptionElement.innerHTML = text;
+  }
+  rows.addEventListener("click", (event) => {
+    const button = event.target.closest("button.bit");
+    if (!button) return;
+    const list = configuration[button.dataset.list];
+    const code = Number(button.dataset.code);
+    const position = list.indexOf(code);
+    if (position >= 0) list.splice(position, 1);
+    else list.push(code);
+    render();
+  });
+  book.segmented("arbitration-mode", (value) => { configuration.mode = Number(value); render(); });
+  document.getElementById("arbitration-mie").addEventListener("change", (event) => { configuration.machineInterruptEnable = event.target.checked; render(); });
+  document.getElementById("arbitration-sie").addEventListener("change", (event) => { configuration.supervisorInterruptEnable = event.target.checked; render(); });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   PLIC animation: device → gateway/pending → context notification (EIP) → claim → handle → complete.
+   Coordinates are split into three columns (left, middle, right) to fit the canvas width (at least 740px).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  /* ENGINE-START plic */
+  /** Interrupt to notify the context of: pending + enabled + priority > threshold. On a tie, the smaller ID. */
+  function findNotification(sources, enables, threshold) {
+    let best = null;
+    sources.forEach((source, index) => {
+      if (!source.isPending || !enables[index] || source.priority === 0) return;
+      if (source.priority <= threshold) return;
+      if (!best || source.priority > best.priority) best = source; // scanning in order, so on a tie the smaller ID seen first stays
+    });
+    return best;
+  }
+  /** Claim returns the highest-priority pending, enabled source regardless of the threshold. */
+  function findClaim(sources, enables) {
+    return findNotification(sources, enables, 0);
+  }
+  /* ENGINE-END plic */
+
+  const DEVICE_NAMES = ["UART", "SPI", "NIC", "GPIO", "DMA"];
+  const DEFAULT_PRIORITIES = [1, 3, 5, 2, 5];
+  const MAXIMUM_PRIORITY = 7;
+  const TOKEN_SECONDS = 0.55;
+  const NOTIFY_SECONDS = 0.6;
+  const HANDLING_SECONDS = 2.2;
+  const AUTO_RAISE_SECONDS = 1.4;
+  const LOG_LIMIT = 9;
+  const ROW_TOP = 44;
+  const ROW_HEIGHT = 52;
+  const DEVICE_LEFT = 14;
+  const DEVICE_WIDTH = 112;
+  const CORE_LEFT = 190;
+  const CORE_WIDTH = 262;
+  const CONTEXT_WIDTH = 210;
+
+  let sources = [];
+  let contexts = [];
+  let tokens = [];
+  let isAutoRaising = false;
+  let autoTimer = 0;
+  const logElement = document.getElementById("plic-log");
+  const logLines = [];
+
+  function log(text) {
+    logLines.unshift(text);
+    if (logLines.length > LOG_LIMIT) logLines.pop();
+    logElement.textContent = logLines.join("\n");
+  }
+  function resetState() {
+    sources = DEVICE_NAMES.map((name, index) => ({ id: index + 1, name: name, priority: DEFAULT_PRIORITIES[index], isPending: false, isDeviceWaiting: false, servingContext: -1 }));
+    contexts = [0, 1].map((index) => ({
+      index: index, threshold: index === 0 ? 0 : 2,
+      enables: index === 0 ? [true, true, true, true, false] : [false, true, true, true, true],
+      phase: "idle", timer: 0, claimedId: 0, message: "idle", isNotified: false,
+    }));
+    tokens = [];
+    logLines.length = 0;
+    log("Initial state. Context 0 has #1–#4 enabled; context 1 has #2–#5 enabled.");
+  }
+  function layout(width) {
+    const contextLeft = width - CONTEXT_WIDTH - 14;
+    return {
+      contextLeft: contextLeft,
+      contextTop: (index) => 30 + index * 150,
+      rowY: (index) => ROW_TOP + index * ROW_HEIGHT,
+    };
+  }
+  let lastWidth = 760;
+  function addToken(from, to, label, color, onArrive) {
+    tokens.push({ from: from, to: to, label: label, color: color, progress: 0, onArrive: onArrive });
+  }
+  function raiseDevice(index) {
+    const source = sources[index];
+    const positions = layout(lastWidth);
+    const y = positions.rowY(index) + 20;
+    if (source.isPending) { log("#" + source.id + " " + source.name + ": already pending, so the new request is merged."); return; }
+    source.isDeviceWaiting = true;
+    addToken({ x: DEVICE_LEFT + DEVICE_WIDTH, y: y }, { x: CORE_LEFT, y: y }, "", "gold", () => {
+      if (source.servingContext >= 0) { log("#" + source.id + ": still being handled (before complete), so the gateway holds the request."); return; }
+      source.isDeviceWaiting = false;
+      source.isPending = true;
+      log("#" + source.id + " " + source.name + " → pending bit IP=1 (priority " + source.priority + ")");
+    });
+  }
+  function claim(context) {
+    const positions = layout(lastWidth);
+    const y = positions.contextTop(context.index) + 70;
+    context.phase = "claiming";
+    context.message = "reading claim…";
+    addToken({ x: positions.contextLeft, y: y }, { x: CORE_LEFT + CORE_WIDTH, y: y }, "claim", "accent", () => {
+      const source = findClaim(sources, context.enables);
+      const claimedId = source ? source.id : 0;
+      if (source) {
+        source.isPending = false;
+        source.servingContext = context.index;
+      }
+      context.claimedId = claimedId;
+      log("Context " + context.index + " claim → ID " + claimedId + (source ? " (pending bit cleared)" : " (nothing to take)"));
+      context.phase = "returning";
+      addToken({ x: CORE_LEFT + CORE_WIDTH, y: y }, { x: positions.contextLeft, y: y }, "ID " + claimedId, claimedId ? "ok" : "bad", () => {
+        if (claimedId === 0) {
+          context.phase = "idle";
+          context.message = "ID 0 → return without handling";
+          return;
+        }
+        context.phase = "handling";
+        context.timer = HANDLING_SECONDS;
+        context.message = "handling #" + claimedId;
+      });
+    });
+  }
+  function complete(context) {
+    const positions = layout(lastWidth);
+    const y = positions.contextTop(context.index) + 96;
+    const completedId = context.claimedId;
+    context.phase = "completing";
+    context.message = "writing complete (ID " + completedId + ")";
+    addToken({ x: positions.contextLeft, y: y }, { x: CORE_LEFT + CORE_WIDTH, y: y }, "ID " + completedId, "violet", () => {
+      const source = sources[completedId - 1];
+      source.servingContext = -1;
+      log("Context " + context.index + " complete ID " + completedId + " → gateway can accept the next request");
+      if (source.isDeviceWaiting) {
+        source.isDeviceWaiting = false;
+        source.isPending = true;
+        log("#" + source.id + ": the held request now becomes pending");
+      }
+      context.phase = "idle";
+      context.claimedId = 0;
+      context.message = "idle";
+    });
+  }
+  function update(deltaSeconds) {
+    tokens.forEach((token) => { token.progress += deltaSeconds / TOKEN_SECONDS; });
+    const arrived = tokens.filter((token) => token.progress >= 1);
+    tokens = tokens.filter((token) => token.progress < 1);
+    arrived.forEach((token) => token.onArrive());
+    contexts.forEach((context) => {
+      const notification = findNotification(sources, context.enables, context.threshold);
+      context.isNotified = Boolean(notification);
+      if (context.phase === "idle" && notification) {
+        context.phase = "notified";
+        context.timer = NOTIFY_SECONDS;
+        context.message = "EIP=1 → trap entry";
+      } else if (context.phase === "notified") {
+        context.timer -= deltaSeconds;
+        if (context.timer <= 0) claim(context);
+      } else if (context.phase === "handling") {
+        context.timer -= deltaSeconds;
+        if (context.timer <= 0) complete(context);
+      }
+    });
+    if (isAutoRaising) {
+      autoTimer -= deltaSeconds;
+      if (autoTimer <= 0) {
+        autoTimer = AUTO_RAISE_SECONDS;
+        raiseDevice(Math.floor(Math.random() * sources.length));
+      }
+    }
+    canvas.redraw();
+  }
+  function colorFor(name, colors) {
+    const table = { gold: colors.gold, accent: colors.accent, ok: colors.ok, bad: colors.bad, violet: colors.violet };
+    return table[name] || colors.accent;
+  }
+  function draw(context, width, height, colors) {
+    lastWidth = width;
+    const positions = layout(width);
+    // Device column
+    book.drawText(context, "Devices", DEVICE_LEFT, 18, { size: 12, color: colors.faint, bold: true });
+    sources.forEach((source, index) => {
+      const y = positions.rowY(index);
+      book.roundedRectangle(context, DEVICE_LEFT, y, DEVICE_WIDTH, 40, 8);
+      context.fillStyle = source.isDeviceWaiting ? colors.goldSoft : colors.surface;
+      context.fill();
+      context.strokeStyle = source.isDeviceWaiting ? colors.gold : colors.border;
+      context.lineWidth = 1.2;
+      context.stroke();
+      book.drawText(context, "#" + source.id + " " + source.name, DEVICE_LEFT + 10, y + 14, { size: 13, bold: true, color: colors.text });
+      book.drawText(context, "priority " + source.priority + (source.priority === 0 ? " (off)" : ""), DEVICE_LEFT + 10, y + 30, { size: 11, color: colors.dim });
+    });
+    // PLIC core
+    book.roundedRectangle(context, CORE_LEFT, 28, CORE_WIDTH, sources.length * ROW_HEIGHT + 20, 12);
+    context.fillStyle = colors.accentSoft;
+    context.fill();
+    context.strokeStyle = colors.accent;
+    context.stroke();
+    book.drawText(context, "PLIC core", CORE_LEFT + CORE_WIDTH / 2, 18, { size: 12, color: colors.accent, bold: true, align: "center" });
+    const columns = [CORE_LEFT + 18, CORE_LEFT + 72, CORE_LEFT + 140, CORE_LEFT + 200];
+    ["ID", "Priority", "IP", "Serving"].forEach((label, index) => book.drawText(context, label, columns[index], 38, { size: 10.5, color: colors.faint, align: "center" }));
+    sources.forEach((source, index) => {
+      const y = positions.rowY(index) + 20;
+      book.drawText(context, String(source.id), columns[0], y, { size: 13, mono: true, color: colors.text, align: "center", bold: true });
+      book.drawText(context, String(source.priority), columns[1], y, { size: 13, mono: true, color: colors.text, align: "center" });
+      book.roundedRectangle(context, columns[2] - 12, y - 11, 24, 22, 5);
+      context.fillStyle = source.isPending ? colors.gold : colors.elevated;
+      context.fill();
+      context.strokeStyle = colors.border;
+      context.stroke();
+      book.drawText(context, source.isPending ? "1" : "0", columns[2], y, { size: 12, mono: true, bold: true, color: source.isPending ? colors.onAccent : colors.faint, align: "center" });
+      const servingText = source.servingContext >= 0 ? "context " + source.servingContext : "—";
+      book.drawText(context, servingText, columns[3], y, { size: 11.5, color: source.servingContext >= 0 ? colors.violet : colors.faint, align: "center", bold: source.servingContext >= 0 });
+    });
+    // Context column
+    contexts.forEach((plicContext) => {
+      const top = positions.contextTop(plicContext.index);
+      const left = positions.contextLeft;
+      // EIP line
+      context.save();
+      context.strokeStyle = plicContext.isNotified ? colors.gold : colors.border;
+      context.lineWidth = plicContext.isNotified ? 3 : 1.5;
+      context.setLineDash(plicContext.isNotified ? [] : [4, 4]);
+      context.beginPath();
+      context.moveTo(CORE_LEFT + CORE_WIDTH, top + 40);
+      context.lineTo(left, top + 40);
+      context.stroke();
+      context.restore();
+      book.drawText(context, "EIP=" + (plicContext.isNotified ? 1 : 0), (CORE_LEFT + CORE_WIDTH + left) / 2, top + 30, { size: 11, color: plicContext.isNotified ? colors.gold : colors.faint, align: "center", bold: true });
+      book.roundedRectangle(context, left, top, CONTEXT_WIDTH, 120, 12);
+      context.fillStyle = plicContext.phase === "handling" ? colors.violetSoft : colors.elevated;
+      context.fill();
+      context.strokeStyle = plicContext.phase === "idle" ? colors.border : colors.violet;
+      context.lineWidth = 1.4;
+      context.stroke();
+      book.drawText(context, "Context " + plicContext.index + " · hart " + plicContext.index, left + 12, top + 18, { size: 13, bold: true, color: colors.text });
+      book.drawText(context, "threshold " + plicContext.threshold + " (≤" + plicContext.threshold + " masked)", left + 12, top + 38, { size: 11, color: colors.dim });
+      book.drawText(context, plicContext.message, left + 12, top + 62, { size: 12, color: plicContext.phase === "idle" ? colors.faint : colors.accent, bold: plicContext.phase !== "idle" });
+      if (plicContext.phase === "handling") {
+        const fraction = book.clamp(1 - plicContext.timer / HANDLING_SECONDS, 0, 1);
+        book.roundedRectangle(context, left + 12, top + 84, CONTEXT_WIDTH - 24, 10, 5);
+        context.fillStyle = colors.surface;
+        context.fill();
+        book.roundedRectangle(context, left + 12, top + 84, (CONTEXT_WIDTH - 24) * fraction, 10, 5);
+        context.fillStyle = colors.violet;
+        context.fill();
+      }
+      const enabledList = plicContext.enables.map((isEnabled, index) => (isEnabled ? "#" + (index + 1) : null)).filter(Boolean).join(" ");
+      book.drawText(context, "enabled: " + (enabledList || "none"), left + 12, top + 108, { size: 10.5, color: colors.faint });
+    });
+    // Moving tokens
+    tokens.forEach((token) => {
+      const fraction = book.easeInOut(book.clamp(token.progress, 0, 1));
+      const x = book.linearInterpolate(token.from.x, token.to.x, fraction);
+      const y = book.linearInterpolate(token.from.y, token.to.y, fraction);
+      context.beginPath();
+      context.arc(x, y, 6, 0, Math.PI * 2);
+      context.fillStyle = colorFor(token.color, colors);
+      context.fill();
+      if (token.label) book.drawText(context, token.label, x, y - 13, { size: 11, bold: true, color: colorFor(token.color, colors), align: "center" });
+    });
+  }
+
+  const canvasElement = document.getElementById("plic-canvas");
+  resetState();
+  const canvas = book.createCanvas(canvasElement, draw, { aspectRatio: 0.44, minimumHeight: 330, maximumHeight: 340 });
+
+  const rowsElement = document.getElementById("plic-rows");
+  function renderRows() {
+    rowsElement.innerHTML = sources.map((source, index) => {
+      const options = Array.from({ length: MAXIMUM_PRIORITY + 1 }, (unused, value) => '<option value="' + value + '"' + (value === source.priority ? " selected" : "") + ">" + value + "</option>").join("");
+      const enableCells = contexts.map((plicContext) => '<td><button class="bit' + (plicContext.enables[index] ? " on" : "") + '" data-context="' + plicContext.index + '" data-source="' + index + '">' + (plicContext.enables[index] ? 1 : 0) + "</button></td>").join("");
+      return "<tr><td><b>#" + source.id + "</b> " + source.name + '</td><td><select data-source="' + index + '" aria-label="Source ' + source.id + ' priority">' + options + "</select></td>" + enableCells + '<td><button class="button" data-raise="' + index + '">Fire</button></td></tr>';
+    }).join("");
+  }
+  rowsElement.addEventListener("click", (event) => {
+    const raiseButton = event.target.closest("button[data-raise]");
+    if (raiseButton) { raiseDevice(Number(raiseButton.dataset.raise)); return; }
+    const bit = event.target.closest("button.bit");
+    if (!bit) return;
+    const plicContext = contexts[Number(bit.dataset.context)];
+    const index = Number(bit.dataset.source);
+    plicContext.enables[index] = !plicContext.enables[index];
+    renderRows();
+  });
+  rowsElement.addEventListener("change", (event) => {
+    const select = event.target.closest("select");
+    if (!select) return;
+    sources[Number(select.dataset.source)].priority = Number(select.value);
+  });
+  [0, 1].forEach((index) => {
+    book.range("plic-threshold-" + index, (value) => { if (contexts[index]) contexts[index].threshold = value; }, (value) => String(value));
+  });
+  document.getElementById("plic-burst").addEventListener("click", () => { [0, 2, 4].forEach((index) => raiseDevice(index)); });
+  const autoButton = document.getElementById("plic-auto");
+  autoButton.addEventListener("click", () => {
+    isAutoRaising = !isAutoRaising;
+    autoTimer = 0;
+    autoButton.textContent = isAutoRaising ? "Auto-fire off" : "Auto-fire on";
+  });
+  document.getElementById("plic-reset").addEventListener("click", () => {
+    resetState();
+    contexts[0].threshold = Number(document.getElementById("plic-threshold-0").value);
+    contexts[1].threshold = Number(document.getElementById("plic-threshold-1").value);
+    renderRows();
+    canvas.redraw();
+  });
+  renderRows();
+  book.animationLoop(canvasElement, update);
+})();
+</script>
+</body>
+</html>

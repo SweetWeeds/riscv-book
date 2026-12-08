@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 What Is RISC-V? · RISC-V Book</title>
+<meta name="description" content="An illustrated, interactive introduction to RISC-V, the open instruction set architecture: where it came from, its design philosophy, how its specifications are organized, and basic terms such as hart, execution environment, and trap.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .spec-explorer { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 820px) { .spec-explorer { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); } }
+  .spec-explorer svg a { cursor: pointer; }
+  .spec-explorer svg .spec-box { transition: stroke-width 0.15s; }
+  .spec-explorer svg a:hover .spec-box, .spec-explorer svg a.selected .spec-box { stroke-width: 3; }
+  .spec-detail { padding: 18px; border-left: 1px solid var(--border); font-size: 15px; }
+  @media (max-width: 819px) { .spec-detail { border-left: 0; border-top: 1px solid var(--border); } }
+  .spec-detail h4 { margin: 0 0 4px; font-size: 18px; }
+  .spec-detail .version { font-family: var(--mono); font-size: 12.5px; color: var(--accent-2); font-weight: 700; }
+  .spec-detail p { margin: 10px 0; color: var(--text-dim); }
+  .spec-detail ul { margin: 6px 0 12px; padding-left: 1.2em; color: var(--text-dim); font-size: 14px; }
+  .principle-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin: 22px 0; }
+  .principle { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); padding: 14px 16px; }
+  .principle .icon { font-size: 22px; }
+  .principle b { display: block; margin: 4px 0; }
+  .principle p { margin: 0; font-size: 14.5px; color: var(--text-dim); line-height: 1.6; }
+  .emulator { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .emulator { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); } }
+  .program-listing { font-family: var(--mono); font-size: 13px; line-height: 1.5; padding: 10px 0; border-right: 1px solid var(--border); background: var(--canvas-bg); overflow-x: auto; }
+  @media (max-width: 759px) { .program-listing { border-right: 0; border-bottom: 1px solid var(--border); } }
+  .program-listing .row { display: grid; grid-template-columns: 44px 80px 1fr; gap: 8px; padding: 2px 12px; white-space: nowrap; }
+  .program-listing .row .address { color: var(--text-faint); }
+  .program-listing .row .machine-code { color: var(--text-faint); }
+  .program-listing .row.current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .emulator .register-panel { padding: 12px; }
+</style>
+</head>
+<body data-chapter="intro">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 01</div>
+    <h1>What Is RISC-V?</h1>
+    <p class="lead">In the end, the only language a CPU understands is numbers. The rulebook that says which number means which operation is called the <strong>instruction set architecture (ISA)</strong>. The rulebooks for x86 and Arm are owned by specific companies. <strong>RISC-V is an ISA whose rulebook is open: anyone may use it, implement it, and extend it, free of charge.</strong> This chapter takes a big-picture look at why RISC-V came about, the ideas behind its design, and how the official specifications that this book follows are organized.</p>
+    <ul class="objectives">
+      <li>Explain, with a picture, what it means for an ISA to be a contract between hardware and software.</li>
+      <li>Trace how RISC-V grew from a Berkeley project into an international standard.</li>
+      <li>Tell the difference between an “open ISA” and an “open-source CPU.”</li>
+      <li>See exactly where the design principles of simplicity, modularity, and extensibility show up.</li>
+      <li>Distinguish the roles of the unprivileged spec, the privileged spec, profiles, and platform specs, and find the original documents.</li>
+      <li>Learn the spec’s basic vocabulary: hart, execution environment (EEI), exception, interrupt, and trap.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Unprivileged ISA · Introduction</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/home/index.html" target="_blank" rel="noopener">List of Ratified Specifications</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="contract">
+    <h2>The ISA: A Contract Between Hardware and Software</h2>
+    <p>When you write <code>a = b + c;</code> in C, the compiler turns it into instructions the CPU understands. On RISC-V it becomes the single line <code>add a0, a1, a2</code>, and that line in turn becomes the 32-bit number <code>0x00c58533</code>. The agreement that this number shall be read as “add a1 and a2 and put the result in a0” is what we call the <span class="term">ISA</span><span class="english">(Instruction Set Architecture)</span>.</p>
+    <p>The ISA matters because it is <b>the boundary that separates the layers above from the layers below</b>. Above it, compilers, operating systems, and applications are built trusting nothing but the ISA. Below it, chip designers are free to build the inside however they like, as long as they honor the behavior the ISA promises. This boundary is why a fingernail-sized microcontroller and a server chip with dozens of cores can run <b>the same binary</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 400" role="img" aria-label="The same RISC-V binary running on three different implementations">
+        <defs>
+          <marker id="contract-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="contract-path-left" d="M410 196 C410 240 140 250 140 300"/>
+          <path id="contract-path-middle" d="M410 196 L410 300"/>
+          <path id="contract-path-right" d="M410 196 C410 240 680 250 680 300"/>
+        </defs>
+        <!-- Software -->
+        <rect x="160" y="10" width="500" height="52" rx="12" class="f-elev"/>
+        <text x="410" y="34" text-anchor="middle" class="t t-bold">Software: C source <tspan class="t-mono" dx="6">a = b + c;</tspan></text>
+        <text x="410" y="52" text-anchor="middle" class="t-faint">Compilers · operating systems · applications</text>
+        <path d="M410 64 V88" class="s-accent" marker-end="url(#contract-arrow)"/>
+        <rect x="230" y="92" width="360" height="40" rx="10" class="f-surface"/>
+        <text x="410" y="117" text-anchor="middle" class="t-mono">add a0, a1, a2  →  0x00c58533</text>
+        <!-- The contract line -->
+        <rect x="20" y="148" width="780" height="46" rx="10" class="f-gold-soft"/>
+        <text x="410" y="170" text-anchor="middle" class="t-gold" style="font-size:16px">RISC-V ISA — the contract</text>
+        <text x="410" y="187" text-anchor="middle" class="t-dim" style="font-size:12px">All you must honor is the promise: “0x00c58533 means x10 ← x11 + x12”</text>
+        <!-- Flowing lines and dots -->
+        <use href="#contract-path-left" class="s-accent flow-dash"/>
+        <use href="#contract-path-middle" class="s-accent flow-dash"/>
+        <use href="#contract-path-right" class="s-accent flow-dash"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#contract-path-left"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite"><mpath href="#contract-path-middle"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite"><mpath href="#contract-path-right"/></animateMotion></circle>
+        <!-- Three implementations -->
+        <g transform="translate(30,300)">
+          <rect width="220" height="88" rx="12" class="f-teal-soft"/>
+          <text x="110" y="26" text-anchor="middle" class="t t-bold">Microcontroller</text>
+          <text x="110" y="46" text-anchor="middle" class="t-dim">RV32IMC · 2-stage pipeline</text>
+          <text x="110" y="66" text-anchor="middle" class="t-faint">10Ks of gates · a few mW</text>
+          <g transform="translate(70,74)"><rect width="18" height="8" rx="2" class="f-accent pulse"/><rect x="22" width="18" height="8" rx="2" class="f-accent pulse" style="animation-delay:.3s"/></g>
+        </g>
+        <g transform="translate(300,300)">
+          <rect width="220" height="88" rx="12" class="f-accent-soft"/>
+          <text x="110" y="26" text-anchor="middle" class="t t-bold">Application processor</text>
+          <text x="110" y="46" text-anchor="middle" class="t-dim">RV64GC · in-order, 5–8 stages</text>
+          <text x="110" y="66" text-anchor="middle" class="t-faint">Linux · smart devices</text>
+          <g transform="translate(55,74)"><rect width="18" height="8" rx="2" class="f-accent pulse"/><rect x="22" width="18" height="8" rx="2" class="f-accent pulse" style="animation-delay:.2s"/><rect x="44" width="18" height="8" rx="2" class="f-accent pulse" style="animation-delay:.4s"/><rect x="66" width="18" height="8" rx="2" class="f-accent pulse" style="animation-delay:.6s"/><rect x="88" width="18" height="8" rx="2" class="f-accent pulse" style="animation-delay:.8s"/></g>
+        </g>
+        <g transform="translate(570,300)">
+          <rect width="220" height="88" rx="12" class="f-violet-soft"/>
+          <text x="110" y="26" text-anchor="middle" class="t t-bold">Server / high-perf. core</text>
+          <text x="110" y="46" text-anchor="middle" class="t-dim">RVA23 · OoO superscalar</text>
+          <text x="110" y="66" text-anchor="middle" class="t-faint">Billions of transistors</text>
+          <g transform="translate(30,74)"><rect width="14" height="8" rx="2" class="f-accent pulse"/><rect x="18" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.1s"/><rect x="36" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.2s"/><rect x="54" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.3s"/><rect x="72" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.4s"/><rect x="90" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.5s"/><rect x="108" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.6s"/><rect x="126" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.7s"/><rect x="144" width="14" height="8" rx="2" class="f-accent pulse" style="animation-delay:.8s"/></g>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 1-1.</b> The ISA is a contract. The software above produces machine code by reading only the contract, and the three chips below execute that same machine code with the same meaning even though their internals are completely different. The gold dots show the same instruction, <code>0x00c58533</code>, flowing to all three implementations.</figcaption>
+    </figure>
+
+    <p>The boundary becomes even clearer when we separate what the ISA defines from what it leaves open.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Defined by the ISA (the contract)</th><th>Not defined by the ISA (implementation freedom)</th></tr></thead>
+      <tbody>
+        <tr><td>The bit layout and meaning of each instruction</td><td>The number of pipeline stages; how many instructions execute per clock</td></tr>
+        <tr><td>The number and width of registers (x0–x31, XLEN)</td><td>The number of physical registers used for register renaming</td></tr>
+        <tr><td>The rules for reading and writing memory (the memory model)</td><td>Cache size, number of levels, and replacement policy</td></tr>
+        <tr><td>How state changes when an exception or interrupt occurs</td><td>Branch predictor design, clock speed, process technology</td></tr>
+        <tr><td>Privilege modes, CSRs, and the virtual-memory page-table format</td><td>TLB size; how many page-table walkers to build</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>ISA vs. microarchitecture</strong><p>The internal design that implements an ISA is called a <b>microarchitecture</b>. A single RISC-V ISA has many microarchitectures: SiFive’s cores, Alibaba T-Head’s, XiangShan from the Chinese Academy of Sciences, Western Digital’s SweRV, and more. This book is about the ISA; only in Chapter 8 do we take a brief look at a pipeline, to see how the ISA makes implementations easier.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="history">
+    <h2>The Fifth RISC, Born at Berkeley</h2>
+    <p>RISC-V began in the summer of 2010 as a “small summer project” in Professor Krste Asanović’s lab at UC Berkeley, together with Yunsup Lee and Andrew Waterman. The team needed a clean ISA for research and teaching, but existing commercial ISAs came with restrictive licenses and decades of accumulated compatibility baggage. So they decided to build a new one. Because it was the fifth in the line of RISC designs Berkeley had produced since the 1980s (RISC-I, RISC-II, SOAR, SPUR), the name carries the Roman numeral <b>V</b>. Professor David Patterson, who coined the term RISC, also joined the project.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 280" role="img" aria-label="RISC-V timeline">
+        <line x1="30" y1="140" x2="870" y2="140" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+        <line x1="30" y1="140" x2="870" y2="140" class="s-gold flow-dash" stroke-width="2"/>
+        <g class="timeline">
+          <g transform="translate(60,140)"><circle r="9" class="f-accent"/><text y="-56" text-anchor="middle" class="t-accent">1981–88</text><text y="-36" text-anchor="middle" class="t-dim">RISC-I · II · SOAR · SPUR</text><text y="-20" text-anchor="middle" class="t-faint">Berkeley RISC lineage</text></g>
+          <g transform="translate(160,140)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2010</text><text y="54" text-anchor="middle" class="t-dim">Starts at Berkeley</text><text y="70" text-anchor="middle" class="t-faint">Par Lab</text></g>
+          <g transform="translate(255,140)"><circle r="9" class="f-accent"/><text y="-56" text-anchor="middle" class="t-accent">2011</text><text y="-36" text-anchor="middle" class="t-dim">First user ISA doc</text><text y="-20" text-anchor="middle" class="t-faint">As a tech report</text></g>
+          <g transform="translate(345,140)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2014</text><text y="54" text-anchor="middle" class="t-dim">User ISA 2.0</text><text y="70" text-anchor="middle" class="t-faint">Base frozen</text></g>
+          <g transform="translate(435,140)"><circle r="9" class="f-accent"/><text y="-56" text-anchor="middle" class="t-accent">2015</text><text y="-36" text-anchor="middle" class="t-dim">RISC-V Foundation</text><text y="-20" text-anchor="middle" class="t-faint">Nonprofit standards body</text></g>
+          <g transform="translate(525,140)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2019</text><text y="54" text-anchor="middle" class="t-dim">Base + IMAFDQC ratified</text><text y="70" text-anchor="middle" class="t-faint">Privileged 1.11 ratified</text></g>
+          <g transform="translate(605,140)"><circle r="9" class="f-accent"/><text y="-56" text-anchor="middle" class="t-accent">2020</text><text y="-36" text-anchor="middle" class="t-dim">RISC-V International</text><text y="-20" text-anchor="middle" class="t-faint">Moves to Switzerland</text></g>
+          <g transform="translate(685,140)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2021</text><text y="54" text-anchor="middle" class="t-dim">V · H · K · bitmanip …</text><text y="70" text-anchor="middle" class="t-faint">15 specs ratified at once</text></g>
+          <g transform="translate(765,140)"><circle r="9" class="f-accent"/><text y="-56" text-anchor="middle" class="t-accent">2024</text><text y="-36" text-anchor="middle" class="t-dim">RVA23 profile</text><text y="-20" text-anchor="middle" class="t-faint">Mandates V and H</text></g>
+          <g transform="translate(850,140)"><circle r="11" class="f-gold pulse"/><text y="34" text-anchor="middle" class="t-gold">2026</text><text y="54" text-anchor="middle" class="t-dim">ISA Manual</text><text y="70" text-anchor="middle" class="t-faint">v20260120 · this book</text></g>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 1-2.</b> A RISC-V timeline. Since the base ISA was frozen in 2014, RISC-V has only added extensions, never changing the meaning of existing instructions. The specifications are published in bundles with date-based versions (for example, 20260120).</figcaption>
+    </figure>
+    <p>What really carried RISC-V out of the lab was a <b>standards body</b>. With the creation of the RISC-V Foundation in 2015, the ISA came to be governed by consensus among member organizations rather than by any single university or company. In 2020, to stay clear of any one country’s export regulations, it moved its headquarters to Switzerland and was renamed <b>RISC-V International</b>. Today thousands of members design new extensions in the Technical Steering Committee and in many Task Groups, and, after public review, adopt them through <span class="term">ratification</span><span class="english">(the formal approval vote)</span>.</p>
+
+    <div class="callout history"><strong>Ratified specs do not change</strong><p>Once an extension is ratified, its instruction encodings and semantics stay the same from then on. When the date-based version of the spec documents moves forward, the meaning of existing extensions does not change; new extension chapters are added and explanations are refined, nothing more. That is the foundation that lets the software ecosystem build on RISC-V with confidence.</p></div>
+
+    <h3>The Road to Ratification</h3>
+    <p>A new extension passes through several gates on its way from idea to ratification. A task group writes a draft, the Technical Steering Committee reviews it, a public review period (usually 30 days or more) lets anyone submit comments, and then a ratification vote is held. A distinctive feature of the process is that <b>simulator support (Spike and others), compiler support, and architectural tests</b> must be prepared along the way. Documents alone are not enough; an extension is ratified only with evidence that it actually works.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 150" role="img" aria-label="Development stages of an extension specification">
+        <defs><marker id="stage-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <g>
+          <rect x="10" y="40" width="140" height="64" rx="12" class="f-surface"/><text x="80" y="66" text-anchor="middle" class="t t-bold">Inception</text><text x="80" y="86" text-anchor="middle" class="t-faint">Task group formed</text>
+          <path d="M152 72 H172" class="s-line" marker-end="url(#stage-arrow)"/>
+          <rect x="176" y="40" width="140" height="64" rx="12" class="f-surface"/><text x="246" y="66" text-anchor="middle" class="t t-bold">Development</text><text x="246" y="86" text-anchor="middle" class="t-faint">Draft · simulator</text>
+          <path d="M318 72 H338" class="s-line" marker-end="url(#stage-arrow)"/>
+          <rect x="342" y="40" width="140" height="64" rx="12" class="f-accent-soft"/><text x="412" y="66" text-anchor="middle" class="t t-bold">Frozen</text><text x="412" y="86" text-anchor="middle" class="t-faint">No major changes</text>
+          <path d="M484 72 H504" class="s-line" marker-end="url(#stage-arrow)"/>
+          <rect x="508" y="40" width="140" height="64" rx="12" class="f-gold-soft"/><text x="578" y="66" text-anchor="middle" class="t t-bold">Public review</text><text x="578" y="86" text-anchor="middle" class="t-faint">Anyone can comment</text>
+          <path d="M650 72 H670" class="s-line" marker-end="url(#stage-arrow)"/>
+          <rect x="674" y="40" width="136" height="64" rx="12" class="f-ok-soft"/><text x="742" y="66" text-anchor="middle" class="t t-bold">Ratified</text><text x="742" y="86" text-anchor="middle" class="t-faint">Meaning now fixed</text>
+          <circle r="7" fill="var(--accent-2)"><animateMotion dur="5s" repeatCount="indefinite" path="M80 122 H742"/></circle>
+          <line x1="80" y1="122" x2="742" y2="122" stroke="var(--border)" stroke-width="2" stroke-dasharray="3 5"/>
+          <text x="410" y="22" text-anchor="middle" class="t-dim">Spec + simulator + compiler + architectural tests grow together</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 1-3.</b> How an extension gets ratified. Because no major changes are allowed after the “Frozen” stage, software tools often begin adding support at that point.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="open">
+    <h2>What Exactly Is Open in an “Open ISA”?</h2>
+    <p>People meeting RISC-V for the first time often call it an “open-source CPU,” but strictly speaking, what is open is the <b>specification (the rulebook)</b>. The spec documents are published under a Creative Commons license, and implementing RISC-V requires no royalties and no license agreement. Whether to publish a CPU design (RTL) that follows the spec is entirely up to whoever builds it.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>x86-64</th><th>Arm (A64)</th><th>RISC-V</th></tr></thead>
+      <tbody>
+        <tr><td><b>Who owns the ISA</b></td><td>Intel · AMD</td><td>Arm Holdings</td><td>RISC-V International (nonprofit, member consensus)</td></tr>
+        <tr><td><b>To build a new implementation</b></td><td>Practically impossible</td><td>Architecture license agreement plus royalties</td><td>Anyone, no agreement, free of charge</td></tr>
+        <tr><td><b>Spec documents</b></td><td>Public (right to implement is separate)</td><td>Public (right to implement is separate)</td><td>Public, CC-BY 4.0</td></tr>
+        <tr><td><b>Adding your own instructions</b></td><td>Not allowed</td><td>Limited</td><td>Freely, in reserved encoding space (X extensions)</td></tr>
+        <tr><td><b>Are implementations open?</b></td><td>Closed</td><td>Mostly closed</td><td>Both open (Rocket, BOOM, XiangShan, CVA6 …) and closed ones exist</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>Common misconception: open ISA ≠ free chips</strong><p>A free ISA does not make chips free. Design, verification, and manufacturing still cost a great deal. What RISC-V removed is the barrier to entry of “you need permission to use the ISA.” Thanks to that, universities, startups, and large companies can all start from the same line and build exactly as much CPU as they need.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="principles">
+    <h2>Design Principles: Small, Clean, and Extensible</h2>
+    <p>The preface of the spec lists a number of goals for RISC-V. Boiled down to the principles you will meet again and again throughout this book, there are six.</p>
+    <div class="principle-grid">
+      <div class="principle reveal"><span class="icon">🧱</span><b>Small base + optional extensions</b><p>The mandatory integer base has only about 40 instructions. Multiplication, floating point, vectors, and the rest are all split off into extensions. (Chapter 2)</p></div>
+      <div class="principle reveal"><span class="icon">📏</span><b>Fixed register field positions</b><p>The rs1, rs2, and rd fields sit at the same bits in every format, so the register file can be read before decoding finishes. (Chapter 4)</p></div>
+      <div class="principle reveal"><span class="icon">🚫</span><b>No condition-code flags</b><p>Compare and branch are combined into a single instruction. With no hidden state, out-of-order execution gets easier. (Chapter 5)</p></div>
+      <div class="principle reveal"><span class="icon">⏱️</span><b>No delay slots</b><p>There are no rules tied to a particular pipeline design, such as the branch delay slots of MIPS. (Chapter 8)</p></div>
+      <div class="principle reveal"><span class="icon">🧩</span><b>Generous room for extensions</b><p>Instruction-length encoding and reserved opcode space left room for standard and custom extensions from the very start. (Chapters 2 and 13)</p></div>
+      <div class="principle reveal"><span class="icon">🏛️</span><b>Separate privileged architecture</b><p>The user-level ISA and the privileged ISA live in separate documents, so the same user code runs with no OS at all or on top of virtualization. (Chapter 17)</p></div>
+    </div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Our goals in defining RISC-V include: A completely open ISA that is freely available to academia and industry. A real ISA suitable for direct native hardware implementation, not just simulation or binary translation. An ISA that avoids “over-architecting” for a particular microarchitecture style …”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I, Introduction</a> — The goal of not tailoring the ISA to any particular implementation style led to decisions such as “no delay slots.”</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="spec-map">
+    <h2>A Map of the Specifications</h2>
+    <p>The RISC-V “specification” is not a single book but a collection of documents. The official specification library (<a href="https://docs.riscv.org/reference/home/index.html" target="_blank" rel="noopener">docs.riscv.org</a>) holds nearly 30 ratified specifications. They fall into four broad groups.</p>
+    <ol>
+      <li><b>ISA Manual Volume I: the unprivileged spec</b> — every instruction a user program can see. The base ISAs, extensions such as M, A, F, D, C, B, and V, and the memory model.</li>
+      <li><b>ISA Manual Volume II: the privileged spec</b> — what operating systems and firmware see. Privilege modes, CSRs, traps, virtual memory, PMP, and the hypervisor.</li>
+      <li><b>Profiles</b> — combinations of extensions that the software ecosystem can count on. A single name such as RVA23 bundles dozens of extensions.</li>
+      <li><b>Non-ISA specifications</b> — interrupt controllers (AIA, PLIC), the IOMMU, debug and trace, SBI (the firmware call interface), the ABI (calling convention), boot services, and more.</li>
+    </ol>
+
+    <div class="sim" id="spec-explorer-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Specification Explorer</h3></div>
+      <div class="spec-explorer">
+        <div class="sim-pad" style="padding:12px">
+          <svg viewBox="0 0 520 440" id="spec-map-svg" role="img" aria-label="Map of the RISC-V specification documents. Click a box to see its description."></svg>
+        </div>
+        <div class="spec-detail" id="spec-detail"></div>
+      </div>
+      <div class="sim-note">Click the boxes in the map on the left. For each document you will see what it covers, its current ratified version with a link to the original, and which chapters of this book discuss it. The unprivileged spec at the bottom is the foundation for everything else.</div>
+    </div>
+
+    <div class="callout tip"><strong>Tips for reading the specs</strong><p>The main text of a spec is <b>normative</b>, while the gray “Commentary” boxes and notes are <b>non-normative</b> material explaining the design rationale. Implementers only have to follow the main text, but the “why it was built this way” is all in the commentary. This book makes a point of unpacking that commentary.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="terms">
+    <h2>Basic Spec Vocabulary: Harts, Execution Environments, and Traps</h2>
+    <p>Open the spec and unfamiliar words appear right from the start. Since they are used throughout this book, let us sort them out here.</p>
+    <h3>Cores and Harts</h3>
+    <p>A <span class="term">hart</span><span class="english">(hardware thread)</span> is a single stream of execution that fetches and executes instructions on its own. It has its own pc and registers. One <b>core</b> may host several harts through simultaneous multithreading (SMT). The spec says “hart” rather than “core” or “CPU” because what it defines is the world as a hart sees it; how that hart is physically built is outside its concern.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 260" role="img" aria-label="The relationship between chips, cores, and harts">
+        <rect x="10" y="10" width="800" height="240" rx="16" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <text x="28" y="34" class="t-dim">Chip (SoC)</text>
+        <g transform="translate(30,48)">
+          <rect width="360" height="186" rx="14" class="f-accent-soft"/>
+          <text x="16" y="26" class="t-accent">Core 0 (2-way SMT)</text>
+          <g transform="translate(16,40)"><rect width="155" height="130" rx="10" class="f-elev"/><text x="78" y="26" text-anchor="middle" class="t t-bold">Hart 0</text><text x="78" y="50" text-anchor="middle" class="t-mono">pc</text><text x="78" y="70" text-anchor="middle" class="t-mono">x0–x31</text><text x="78" y="90" text-anchor="middle" class="t-mono">some CSRs</text><circle cx="78" cy="112" r="6" class="f-gold pulse"/></g>
+          <g transform="translate(189,40)"><rect width="155" height="130" rx="10" class="f-elev"/><text x="78" y="26" text-anchor="middle" class="t t-bold">Hart 1</text><text x="78" y="50" text-anchor="middle" class="t-mono">pc</text><text x="78" y="70" text-anchor="middle" class="t-mono">x0–x31</text><text x="78" y="90" text-anchor="middle" class="t-mono">some CSRs</text><circle cx="78" cy="112" r="6" class="f-gold pulse" style="animation-delay:.6s"/></g>
+        </g>
+        <g transform="translate(410,48)">
+          <rect width="180" height="186" rx="14" class="f-accent-soft"/>
+          <text x="16" y="26" class="t-accent">Core 1</text>
+          <g transform="translate(14,40)"><rect width="152" height="130" rx="10" class="f-elev"/><text x="76" y="26" text-anchor="middle" class="t t-bold">Hart 2</text><text x="76" y="50" text-anchor="middle" class="t-mono">pc</text><text x="76" y="70" text-anchor="middle" class="t-mono">x0–x31</text><text x="76" y="90" text-anchor="middle" class="t-mono">some CSRs</text><circle cx="76" cy="112" r="6" class="f-gold pulse" style="animation-delay:1.1s"/></g>
+        </g>
+        <g transform="translate(610,48)">
+          <rect width="180" height="186" rx="14" class="f-surface"/>
+          <text x="90" y="30" text-anchor="middle" class="t t-bold">Shared resources</text>
+          <text x="90" y="62" text-anchor="middle" class="t-dim">Memory · caches</text>
+          <text x="90" y="86" text-anchor="middle" class="t-dim">Interrupt controller</text>
+          <text x="90" y="110" text-anchor="middle" class="t-dim">Timer (mtime)</text>
+          <text x="90" y="150" text-anchor="middle" class="t-faint">Harts tell each other</text>
+          <text x="90" y="168" text-anchor="middle" class="t-faint">apart by mhartid</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 1-4.</b> Chips, cores, and harts. Each hart has its own pc and registers, while memory and the interrupt controller are shared. The gold dots indicate that each hart is executing instructions independently.</figcaption>
+    </figure>
+
+    <h3>The Execution Environment Interface (EEI)</h3>
+    <p>A hart on its own cannot run a program from start to finish. It needs an outside world that decides where the pc starts, who answers when it executes <code>ecall</code>, and which parts of memory are usable. The spec calls this the <span class="term">execution environment interface</span><span class="english">(EEI)</span> and explains that the same RISC-V program can run on top of completely different environments.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Four example execution environments">
+        <g font-size="13">
+          <!-- Bare metal -->
+          <g transform="translate(10,10)">
+            <text x="95" y="16" text-anchor="middle" class="t t-bold">① Bare metal</text>
+            <rect x="10" y="30" width="170" height="54" rx="8" class="f-elev"/><text x="95" y="62" text-anchor="middle" class="t">Firmware / program</text>
+            <rect x="10" y="230" width="170" height="44" rx="8" class="f-accent"/><text x="95" y="257" text-anchor="middle" class="t-on-accent">Hart (hardware)</text>
+            <path d="M95 86 V226" class="s-gold flow-dash" stroke-width="3"/>
+            <text x="102" y="160" class="t-faint">ISA directly</text>
+          </g>
+          <!-- Operating system -->
+          <g transform="translate(220,10)">
+            <text x="95" y="16" text-anchor="middle" class="t t-bold">② On an OS</text>
+            <rect x="10" y="30" width="80" height="54" rx="8" class="f-elev"/><text x="50" y="62" text-anchor="middle" class="t">App A</text>
+            <rect x="100" y="30" width="80" height="54" rx="8" class="f-elev"/><text x="140" y="62" text-anchor="middle" class="t">App B</text>
+            <rect x="10" y="100" width="170" height="40" rx="8" class="f-violet-soft"/><text x="95" y="125" text-anchor="middle" class="t">ABI · Linux kernel</text>
+            <rect x="10" y="156" width="170" height="40" rx="8" class="f-surface"/><text x="95" y="181" text-anchor="middle" class="t">SBI · firmware (M)</text>
+            <rect x="10" y="230" width="170" height="44" rx="8" class="f-accent"/><text x="95" y="257" text-anchor="middle" class="t-on-accent">Hart</text>
+          </g>
+          <!-- Hypervisor -->
+          <g transform="translate(430,10)">
+            <text x="95" y="16" text-anchor="middle" class="t t-bold">③ On a hypervisor</text>
+            <rect x="10" y="30" width="80" height="34" rx="8" class="f-elev"/><text x="50" y="52" text-anchor="middle" class="t">App</text>
+            <rect x="100" y="30" width="80" height="34" rx="8" class="f-elev"/><text x="140" y="52" text-anchor="middle" class="t">App</text>
+            <rect x="10" y="70" width="80" height="34" rx="8" class="f-violet-soft"/><text x="50" y="92" text-anchor="middle" class="t">Guest OS</text>
+            <rect x="100" y="70" width="80" height="34" rx="8" class="f-violet-soft"/><text x="140" y="92" text-anchor="middle" class="t">Guest OS</text>
+            <rect x="10" y="112" width="170" height="40" rx="8" class="f-gold-soft"/><text x="95" y="137" text-anchor="middle" class="t">Hypervisor (HS)</text>
+            <rect x="10" y="160" width="170" height="40" rx="8" class="f-surface"/><text x="95" y="185" text-anchor="middle" class="t">Firmware (M)</text>
+            <rect x="10" y="230" width="170" height="44" rx="8" class="f-accent"/><text x="95" y="257" text-anchor="middle" class="t-on-accent">Hart</text>
+          </g>
+          <!-- Emulator -->
+          <g transform="translate(640,10)">
+            <text x="105" y="16" text-anchor="middle" class="t t-bold">④ On an emulator</text>
+            <rect x="20" y="30" width="170" height="54" rx="8" class="f-elev"/><text x="105" y="62" text-anchor="middle" class="t">RISC-V program</text>
+            <rect x="20" y="100" width="170" height="96" rx="8" class="f-teal-soft"/><text x="105" y="134" text-anchor="middle" class="t">Spike · QEMU</text><text x="105" y="156" text-anchor="middle" class="t-faint">Mimic a hart</text><text x="105" y="174" text-anchor="middle" class="t-faint">in software</text>
+            <rect x="20" y="230" width="170" height="44" rx="8" class="f-surface-2"/><text x="105" y="257" text-anchor="middle" class="t">x86 · Arm computer</text>
+          </g>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 1-5.</b> Examples of execution environments in which the same RISC-V user program can run. These mirror the examples given in the spec’s introduction. From the program’s point of view, there is no need to tell whether what lies beneath is real hardware, a hypervisor, or an emulator. The simulator at the end of this chapter is also a case ④: a tiny execution environment inside your browser.</figcaption>
+    </figure>
+
+    <h3>Exceptions, Interrupts, and Traps</h3>
+    <p>These three words are easy to mix up, but the spec distinguishes them precisely. We will cover them in detail in Chapter 18; for now, let us pin down the definitions.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Term</th><th>Definition in the spec</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td><b>Exception</b><br><span class="english">synchronous</span></td><td>An unusual condition caused <b>by the instruction</b> currently executing</td><td>Illegal instruction, page fault, <code>ecall</code></td></tr>
+        <tr><td><b>Interrupt</b><br><span class="english">asynchronous</span></td><td>An event arriving asynchronously <b>from outside</b>, unrelated to the current instruction</td><td>Timer, keyboard, a signal from another hart</td></tr>
+        <tr><td><b>Trap</b><br><span class="english">the transfer itself</span></td><td>The act itself of <b>transferring control to a trap handler</b> because of an exception or interrupt</td><td>pc changes to mtvec and mcause is recorded</td></tr>
+      </tbody>
+    </table></div>
+    <p>The spec also classifies traps into four kinds by their externally visible effect: <b>Contained</b> (handled within the same environment, e.g., the OS handling a page fault from user mode), <b>Requested</b> (deliberately requested by the program, e.g., a system call), <b>Invisible</b> (handled transparently, without the program ever knowing, e.g., emulating an unsupported instruction), and <b>Fatal</b> (the execution environment terminates the program).</p>
+
+    <h3>Spec-Specific Terms</h3>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>XLEN</code></td><td>The width of the integer registers in bits: 32 for RV32, 64 for RV64.</td></tr>
+        <tr><td><code>IALIGN</code></td><td>The alignment of instruction addresses: 32 bits by default, 16 bits if the C extension is present.</td></tr>
+        <tr><td><code>ILEN</code></td><td>The length of the longest instruction an implementation supports.</td></tr>
+        <tr><td><b>reserved</b></td><td>Encodings kept free for future standard extensions. Do not use them.</td></tr>
+        <tr><td><b>HINT</b></td><td>Encodings that do not change architectural state (e.g., with rd=x0), designated for use as performance hints.</td></tr>
+        <tr><td><b>WARL / WLRL / WPRI</b></td><td>Rules for what may be written to a CSR field (Chapter 17). For example, WARL means “you may write any value, but reads return only legal values.”</td></tr>
+        <tr><td><b>implementation-defined</b></td><td>Behavior that may differ between implementations but must be documented.</td></tr>
+        <tr><td><b>UNSPECIFIED</b></td><td>Behavior the spec does not define. Software must not depend on it.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="first-program">
+    <h2>Running Your First RISC-V Program</h2>
+    <p>Seeing is believing. Below is an RV32I program that adds the numbers from 1 to 10. It is fine if you do not know the instructions yet. Press the <b>Step</b> button and simply watch the pc move down one line at a time and jump back up at <code>ble</code>, and watch the register values change (highlighted in gold). In Chapter 5 you will write your own programs with this same emulator.</p>
+    <div class="codebox" data-title="sum.s — sum of 1 through 10" id="sum-source"></div>
+
+    <div class="sim" id="first-program-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>A Tiny RV32I Emulator</h3></div>
+      <div class="emulator">
+        <div class="program-listing" id="listing"></div>
+        <div class="register-panel"><div class="cell-grid" id="register-grid"></div></div>
+      </div>
+      <div class="step-description" id="step-description">Press <b>Step</b> to begin. The pc starts at address 0.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Run</span>
+          <div class="button-row">
+            <button class="button primary" id="step-button">Step</button>
+            <button class="button" id="run-button">Auto run</button>
+            <button class="button" id="reset-button">Reset</button>
+          </div>
+        </div>
+        <label class="control"><span>Auto-run speed <output id="speed-output"></output></span><input type="range" id="speed" min="1" max="20" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">pc</span><span class="value" id="readout-pc">0x00000000</span></div>
+        <div class="stat"><span class="key">Instructions executed</span><span class="value" id="readout-count">0</span></div>
+        <div class="stat"><span class="key">a0 (sum)</span><span class="value" id="readout-a0">0</span></div>
+        <div class="stat"><span class="key">Output</span><span class="value" id="readout-output">—</span></div>
+      </div>
+      <div class="sim-note">Count how many instructions execute while the loop runs ten times. A program of just seven instruction lines actually executes more than 30 instructions. Also notice that <code>li</code> and <code>ble</code> are not real instructions but <b>pseudoinstructions</b>, so in the listing on the left they have been turned into <code>addi</code> and <code>bge</code>.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="book-map">
+    <h2>How This Book Is Organized</h2>
+    <p>This book follows the order of the spec documents, but rearranges it slightly so that first-time readers do not get stuck.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 230" role="img" aria-label="The five parts of this book">
+        <defs><marker id="map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <g transform="translate(10,30)"><rect width="140" height="150" rx="12" class="f-surface"/><text x="70" y="30" text-anchor="middle" class="t-accent">Part I</text><text x="70" y="56" text-anchor="middle" class="t t-bold">Getting Started</text><text x="70" y="86" text-anchor="middle" class="t-dim">Ch. 1–2</text><text x="70" y="108" text-anchor="middle" class="t-faint">Big picture · naming</text></g>
+        <path d="M152 105 H170" class="s-accent" marker-end="url(#map-arrow)"/>
+        <g transform="translate(174,30)"><rect width="140" height="150" rx="12" class="f-accent-soft"/><text x="70" y="30" text-anchor="middle" class="t-accent">Part II</text><text x="70" y="56" text-anchor="middle" class="t t-bold">Base Integer ISA</text><text x="70" y="86" text-anchor="middle" class="t-dim">Ch. 3–8</text><text x="70" y="108" text-anchor="middle" class="t-faint">Registers · encoding</text><text x="70" y="126" text-anchor="middle" class="t-faint">ABI · pipeline</text></g>
+        <path d="M316 105 H334" class="s-accent" marker-end="url(#map-arrow)"/>
+        <g transform="translate(338,30)"><rect width="140" height="150" rx="12" class="f-teal-soft"/><text x="70" y="30" text-anchor="middle" class="t-accent">Part III</text><text x="70" y="56" text-anchor="middle" class="t t-bold">Std. Extensions</text><text x="70" y="86" text-anchor="middle" class="t-dim">Ch. 9–16</text><text x="70" y="108" text-anchor="middle" class="t-faint">M A F D C B V</text><text x="70" y="126" text-anchor="middle" class="t-faint">Memory model</text></g>
+        <path d="M480 105 H498" class="s-accent" marker-end="url(#map-arrow)"/>
+        <g transform="translate(502,30)"><rect width="140" height="150" rx="12" class="f-violet-soft"/><text x="70" y="30" text-anchor="middle" class="t-accent">Part IV</text><text x="70" y="56" text-anchor="middle" class="t t-bold">Privileged Arch.</text><text x="70" y="86" text-anchor="middle" class="t-dim">Ch. 17–21</text><text x="70" y="108" text-anchor="middle" class="t-faint">CSRs · traps · MMU</text><text x="70" y="126" text-anchor="middle" class="t-faint">PMP · hypervisor</text></g>
+        <path d="M644 105 H662" class="s-accent" marker-end="url(#map-arrow)"/>
+        <g transform="translate(666,30)"><rect width="144" height="150" rx="12" class="f-gold-soft"/><text x="72" y="30" text-anchor="middle" class="t-accent">Part V</text><text x="72" y="56" text-anchor="middle" class="t t-bold">The Ecosystem</text><text x="72" y="86" text-anchor="middle" class="t-dim">Ch. 22–24</text><text x="72" y="108" text-anchor="middle" class="t-faint">Platform · profiles</text><text x="72" y="126" text-anchor="middle" class="t-faint">Reference card</text></g>
+        <text x="410" y="214" text-anchor="middle" class="t-dim">Vol. I (unprivileged) ─────────────────▶ Vol. II (privileged) ──────▶ Non-ISA specs</text>
+      </svg></div>
+      <figcaption><b>Figure 1-6.</b> The five parts of this book and how they map to the specification documents.</figcaption>
+    </figure>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>An <b>ISA</b> is a contract between hardware and software that defines what machine-code numbers mean. The implementation beneath it (the microarchitecture) is free.</li>
+      <li>RISC-V is the fifth Berkeley RISC, started at UC Berkeley in 2010, and is now governed by the nonprofit <b>RISC-V International</b>.</li>
+      <li>What is open is the <b>specification</b>. Anyone can implement and extend it with no agreement and no royalties. Whether an implementation is open is a separate matter.</li>
+      <li>The core design principles are a small base plus optional extensions, fixed register fields, no flags and no delay slots, and generous room for extensions.</li>
+      <li>The specifications divide into the <b>unprivileged spec (Volume I)</b>, the <b>privileged spec (Volume II)</b>, <b>profiles</b>, and <b>non-ISA specs</b> (SBI, AIA, debug, and others).</li>
+      <li>A <b>hart</b> is an independent stream of instruction execution, the <b>EEI</b> is the outside environment a hart relies on, and a <b>trap</b> is the transfer of control to a handler caused by an exception or interrupt.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>What is the most accurate meaning of saying RISC-V is “open”?</p><div class="options">
+        <button class="option">The schematics of every RISC-V chip are public</button>
+        <button class="option" data-correct>Anyone may implement and extend the ISA specification without paying royalties</button>
+        <button class="option">RISC-V chips are distributed free of charge</button>
+        <button class="option">RISC-V is governed by the Linux Foundation</button>
+      </div><div class="quiz-explanation">What is open is the specification. An implementation (RTL) may be either open or closed.</div></div>
+      <div class="quiz-question"><p>Which of the following does the ISA define?</p><div class="options">
+        <button class="option">The size of the cache</button>
+        <button class="option">The number of pipeline stages</button>
+        <button class="option" data-correct>The bit layout and meaning of instructions</button>
+        <button class="option">The design of the branch predictor</button>
+      </div><div class="quiz-explanation">All the others belong to the microarchitecture, that is, they are up to the implementer.</div></div>
+      <div class="quiz-question"><p>What does “hart” mean in the specification?</p><div class="options">
+        <button class="option">An entire chip</button>
+        <button class="option" data-correct>A stream that executes instructions independently, with its own pc and registers</button>
+        <button class="option">An operating-system process</button>
+        <button class="option">An interrupt controller</button>
+      </div><div class="quiz-explanation">It is short for hardware thread. A single SMT core may contain several harts.</div></div>
+      <div class="quiz-question"><p>A user program uses <code>ecall</code> to request a service from the operating system. Which of the spec’s four trap categories does the resulting trap belong to?</p><div class="options">
+        <button class="option">Contained</button>
+        <button class="option" data-correct>Requested</button>
+        <button class="option">Invisible</button>
+        <button class="option">Fatal</button>
+      </div><div class="quiz-explanation">The program asked for the trap on purpose, so it is a Requested trap.</div></div>
+      <div class="quiz-question"><p>What is the main reason RISC-V has no branch delay slots?</p><div class="options">
+        <button class="option">Because it has no branch instructions</button>
+        <button class="option" data-correct>To avoid tying the ISA to a particular pipeline design</button>
+        <button class="option">Because instructions are 16 bits long</button>
+        <button class="option">Because of patents</button>
+      </div><div class="quiz-explanation">Delay slots are a case of an implementation detail from the era of five-stage pipelines leaking into the ISA. In deep pipelines or out-of-order cores they become a burden instead.</div></div>
+      <div class="quiz-question"><p>What is the role of a “profile” such as RVA23?</p><div class="options">
+        <button class="option">It defines new instructions</button>
+        <button class="option" data-correct>It bundles, under a single name, a set of extensions that software can count on</button>
+        <button class="option">It assigns performance grades to chips</button>
+        <button class="option">It defines privilege modes</button>
+      </div><div class="quiz-explanation">Profiles do not create new instructions. They specify which of the already-ratified extensions must be present (Chapter 23).</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I: Unprivileged Architecture — Introduction</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-intro.html" target="_blank" rel="noopener">Volume II: Privileged Architecture — Introduction</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/home/index.html" target="_blank" rel="noopener">RISC-V Ratified Specifications library</a></li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture”, PhD dissertation, UC Berkeley (2016) — the most detailed account of the reasoning behind the design decisions</li>
+      <li>David Patterson, Andrew Waterman, <i>The RISC-V Reader: An Open Architecture Atlas</i> (2017)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Specification explorer: clicking a box shows its description on the right.
+   Coordinates are in the viewBox (520 × 440) space.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const SPECIFICATION_ROOT = book.SPECIFICATION_ROOT;
+  const SPECIFICATIONS = [
+    { key: "unprivileged", label: ["ISA Manual Volume I", "Unprivileged spec · the foundation"], x: 10, y: 360, width: 500, height: 70, style: "f-accent-soft", title: "ISA Manual Vol. I · Unprivileged", version: "v20260120", url: SPECIFICATION_ROOT + "isa/v20260120/unpriv/unpriv-index.html",
+      description: "Every instruction visible at user level. Defines the base ISAs, the standard extensions, and the memory model. It is the foundation for every other specification.",
+      contents: ["RV32I · RV64I · RV32E/RV64E (base)", "M · A · F · D · Q · C · B · V extensions", "Z extensions such as Zicsr · Zifencei · Zicond · CMO · CFI", "RVWMO memory model · extension naming rules"], chapters: "Chapters 2–16" },
+    { key: "privileged", label: ["ISA Manual Volume II", "Privileged spec"], x: 10, y: 270, width: 330, height: 80, style: "f-violet-soft", title: "ISA Manual Vol. II · Privileged", version: "v20260120 (Machine·Supervisor 1.13)", url: SPECIFICATION_ROOT + "isa/v20260120/priv/priv-index.html",
+      description: "Defines the privilege modes, CSRs, traps, virtual memory, and physical memory protection used by operating systems, firmware, and hypervisors.",
+      contents: ["M · S · U modes and CSRs", "Traps, delegation, and interrupts", "Sv32 · Sv39 · Sv48 · Sv57 virtual memory", "PMP · Smepmp · H hypervisor extension"], chapters: "Chapters 17–21" },
+    { key: "abi", label: ["psABI", "Calling convention"], x: 350, y: 270, width: 160, height: 80, style: "f-surface", title: "psABI (calling convention)", version: "v1.0", url: SPECIFICATION_ROOT + "abi/index.html",
+      description: "The rules compilers and linkers must follow: register usage across function calls, data type sizes, ELF relocation formats, and more.", contents: ["Integer and floating-point calling conventions", "Data models such as ilp32 · lp64 · lp64d", "ELF relocations and DWARF"], chapters: "Chapter 7" },
+    { key: "profiles", label: ["Profiles", "RVI20 · RVA20 · RVA22 · RVA23 · RVB23"], x: 10, y: 200, width: 500, height: 60, style: "f-gold-soft", title: "Profiles (RVA · RVB · RVI)", version: "RVA23 v1.0 · RVB23 v1.0", url: SPECIFICATION_ROOT + "rva23/index.html",
+      description: "Combinations of extensions that software distributions can count on: RVA for application processors, RVB for high-performance embedded systems, and RVI as the minimal set.", contents: ["RVI20 · RVA20 · RVA22", "RVA23U64 · RVA23S64", "RVB23"], chapters: "Chapter 23" },
+    { key: "sbi", label: ["SBI", "Firmware interface"], x: 10, y: 110, width: 160, height: 80, style: "f-surface", title: "SBI (Supervisor Binary Interface)", version: "v3.0", url: SPECIFICATION_ROOT + "sbi/index.html",
+      description: "The rules by which an S-mode operating system requests services, via ecall, from M-mode firmware (such as OpenSBI): timers, IPIs, starting and stopping harts, and so on.", contents: ["Base · Timer · IPI · RFENCE extensions", "HSM (Hart State Management)", "System Reset · PMU · DBCN"], chapters: "Chapter 22" },
+    { key: "interrupts", label: ["AIA · PLIC", "Interrupts"], x: 180, y: 110, width: 160, height: 80, style: "f-surface", title: "AIA · PLIC (interrupts)", version: "AIA v1.0 · PLIC v1.0.0", url: SPECIFICATION_ROOT + "aia/index.html",
+      description: "Devices that deliver external interrupts to harts: the traditional PLIC, and the AIA (APLIC · IMSIC), which supports message-signaled interrupts (MSIs).", contents: ["PLIC: priority · threshold · claim/complete", "AIA: IMSIC · APLIC · virtualization support", "Smaia · Ssaia CSR extensions"], chapters: "Chapters 18 and 22" },
+    { key: "iommu", label: ["IOMMU", "DMA translation"], x: 350, y: 110, width: 160, height: 80, style: "f-surface", title: "IOMMU", version: "v20260222", url: SPECIFICATION_ROOT + "iommu/index.html",
+      description: "Translates and protects the addresses used by DMA devices. Notably, it reuses the CPU’s page-table format as is.", contents: ["Device context · process context", "Two-stage address translation", "Command and fault queues"], chapters: "Chapter 22" },
+    { key: "debug", label: ["Debug", "Debug Module"], x: 10, y: 20, width: 160, height: 80, style: "f-surface", title: "Debug specification", version: "v1.0", url: SPECIFICATION_ROOT + "debug/index.html",
+      description: "External debugging that halts a hart over JTAG or similar and reads and writes its registers and memory. Also defines hardware breakpoints (triggers).", contents: ["Debug Module · DMI", "Debug mode · dcsr · dpc", "Sdtrig triggers"], chapters: "Chapter 22" },
+    { key: "trace", label: ["Trace", "E-Trace · N-Trace"], x: 180, y: 20, width: 160, height: 80, style: "f-surface", title: "Trace specifications", version: "E-Trace v2.0 · N-Trace v1.0", url: SPECIFICATION_ROOT + "e-trace/index.html",
+      description: "Specifications for recording the execution flow in compressed form and exporting it off-chip. The execution path is reconstructed from branch information alone.", contents: ["Efficient Trace (E-Trace)", "N-Trace (Nexus-based)", "Trace control · connectors"], chapters: "Chapter 22" },
+    { key: "platform", label: ["Platform · Boot", "Server · BRS · UEFI"], x: 350, y: 20, width: 160, height: 80, style: "f-surface", title: "Platform · Boot", version: "Server Platform v1.0 · BRS v1.0", url: SPECIFICATION_ROOT + "server-platform/index.html",
+      description: "Hardware and firmware requirements for servers and general-purpose systems, and boot services based on UEFI and ACPI.", contents: ["Server Platform · Server SoC", "BRS (Boot and Runtime Services)", "UEFI protocols · ACPI tables"], chapters: "Chapter 22" },
+  ];
+  const svg = document.getElementById("spec-map-svg");
+  const detail = document.getElementById("spec-detail");
+  const namespace = "http://www.w3.org/2000/svg";
+
+  SPECIFICATIONS.forEach((specification) => {
+    const link = document.createElementNS(namespace, "a");
+    link.setAttribute("tabindex", "0");
+    link.setAttribute("role", "button");
+    link.dataset.key = specification.key;
+    const rectangle = document.createElementNS(namespace, "rect");
+    Object.entries({ x: specification.x, y: specification.y, width: specification.width, height: specification.height, rx: 10 }).forEach(([name, value]) => rectangle.setAttribute(name, value));
+    rectangle.setAttribute("class", specification.style + " spec-box");
+    link.appendChild(rectangle);
+    const words = specification.label;
+    words.forEach((word, index) => {
+      const text = document.createElementNS(namespace, "text");
+      text.setAttribute("x", specification.x + specification.width / 2);
+      text.setAttribute("y", specification.y + specification.height / 2 - (words.length - 1) * 9 + index * 18 + 4);
+      text.setAttribute("text-anchor", "middle");
+      text.setAttribute("class", index === 0 ? "t t-bold" : "t-dim");
+      text.textContent = word;
+      link.appendChild(text);
+    });
+    const select = () => showDetail(specification.key);
+    link.addEventListener("click", select);
+    link.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); } });
+    svg.appendChild(link);
+  });
+
+  function showDetail(key) {
+    const specification = SPECIFICATIONS.find((item) => item.key === key);
+    svg.querySelectorAll("a").forEach((link) => link.classList.toggle("selected", link.dataset.key === key));
+    detail.innerHTML = "<h4>" + specification.title + '</h4><div class="version">' + specification.version + "</div><p>" + specification.description + "</p><ul>" +
+      specification.contents.map((content) => "<li>" + content + "</li>").join("") + '</ul><p style="margin-bottom:12px">In this book: <b>' + specification.chapters + "</b></p>" +
+      '<a class="spec-link" href="' + specification.url + '" target="_blank" rel="noopener">Open the original</a>';
+  }
+  showDetail("unprivileged");
+})();
+
+/* ---------------------------------------------------------------------------
+   First-program emulator: uses assemble / Machine from riscv.js as is.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const SOURCE = [
+    "# a0 = 1 + 2 + ... + 10",
+    "        li   a0, 0          # sum",
+    "        li   t0, 1          # i = 1",
+    "        li   t1, 10         # last value",
+    "loop:   add  a0, a0, t0     # sum += i",
+    "        addi t0, t0, 1      # i += 1",
+    "        ble  t0, t1, loop   # repeat while i <= 10",
+    "        li   a7, 1          # system call 1: print integer",
+    "        ecall",
+    "        li   a7, 10         # system call 10: exit",
+    "        ecall",
+  ].join("\n");
+  const SHOWN_REGISTERS = [10, 5, 6, 17, 1, 2];
+  const MILLISECONDS_PER_SECOND = 1000;
+
+  document.getElementById("sum-source").innerHTML = Riscv.highlightAssembly(SOURCE);
+  const machine = new Riscv.Machine();
+  const program = machine.load(SOURCE);
+  const listing = document.getElementById("listing");
+  const registerGrid = document.getElementById("register-grid");
+  const description = document.getElementById("step-description");
+  let runTimer = null;
+  let stepsPerSecond = 4;
+  let lastRecord = null;
+
+  listing.innerHTML = program.words.map((entry) =>
+    '<div class="row" data-address="' + entry.address + '"><span class="address">' + entry.address.toString(16).padStart(4, "0") + '</span><span class="machine-code">' + entry.word.toString(16).padStart(8, "0") + "</span><span>" + entry.text + "</span></div>").join("");
+
+  function render() {
+    listing.querySelectorAll(".row").forEach((row) => row.classList.toggle("current", Number(row.dataset.address) === machine.pc && !machine.isHalted));
+    registerGrid.innerHTML = SHOWN_REGISTERS.map((number) => {
+      const isChanged = lastRecord && lastRecord.registerWrite && lastRecord.registerWrite.number === number;
+      const value = machine.registers[number];
+      return '<div class="cell' + (isChanged ? " changed" : "") + '"><div class="cell-name"><span>x' + number + "</span><span>" + Riscv.ABI_NAMES[number] + '</span></div><div class="cell-value">' + value + '</div><div class="cell-name">' + book.toHex(value >>> 0) + "</div></div>";
+    }).join("");
+    document.getElementById("readout-pc").textContent = book.toHex(machine.pc);
+    document.getElementById("readout-count").textContent = machine.instructionCount;
+    document.getElementById("readout-a0").textContent = machine.registers[10];
+    document.getElementById("readout-output").textContent = machine.output || "—";
+  }
+
+  function describe(record) {
+    if (!record || record.isHalted && !record.text) return;
+    if (record.error) { description.innerHTML = "⚠️ " + record.error; return; }
+    let text = "Executed <code>" + record.text + "</code> at <b>" + book.toHex(record.pc) + "</b>. ";
+    if (record.registerWrite && record.registerWrite.number !== 0) {
+      text += Riscv.ABI_NAMES[record.registerWrite.number] + ": " + record.registerWrite.before + " → <b>" + record.registerWrite.after + "</b>. ";
+    }
+    if (record.isBranch) text += record.isBranchTaken ? "Branch <b>taken</b> → pc jumps back to " + book.toHex(record.nextPc) + "." : "Branch not taken → continue to the next line.";
+    if (record.decoded && record.decoded.name === "ecall") text += machine.isHalted ? "The exit system call ended the program." : "A system call printed the value of a0.";
+    description.innerHTML = text;
+  }
+
+  function step() {
+    if (machine.isHalted) { stopRunning(); return; }
+    lastRecord = machine.step();
+    describe(lastRecord);
+    render();
+    if (machine.isHalted) stopRunning();
+  }
+  function stopRunning() {
+    if (runTimer) clearInterval(runTimer);
+    runTimer = null;
+    document.getElementById("run-button").textContent = "Auto run";
+  }
+  function startRunning() {
+    stopRunning();
+    runTimer = setInterval(step, MILLISECONDS_PER_SECOND / stepsPerSecond);
+    document.getElementById("run-button").textContent = "Pause";
+  }
+  document.getElementById("step-button").addEventListener("click", () => { stopRunning(); step(); });
+  document.getElementById("run-button").addEventListener("click", () => { if (runTimer) stopRunning(); else startRunning(); });
+  document.getElementById("reset-button").addEventListener("click", () => {
+    stopRunning();
+    machine.load(program);
+    lastRecord = null;
+    description.innerHTML = "Press <b>Step</b> to begin. The pc starts at address 0.";
+    render();
+  });
+  book.range("speed", (value) => { stepsPerSecond = value; if (runTimer) startRunning(); }, (value) => value + " instr/s");
+  render();
+})();
+</script>
+</body>
+</html>

@@ -9,7 +9,13 @@
 - `assets/css/style.css` — 공통 스타일과 색 토큰. 장마다 필요한 작은 스타일은 그 장의 `<style>` 에 둔다.
 - `assets/js/book.js` — 장 목록(`RiscvBook.CHAPTERS`), 상단 바·목차·이전/다음 장·퀴즈·진도 저장, 캔버스/조작부 도우미.
 - `assets/js/riscv.js` — RV32IM 인코더·디코더·어셈블러·에뮬레이터 (`window.Riscv`).
-- 공통 파일(`style.css`, `book.js`, `riscv.js`)은 **수정하지 않는다.** 필요한 것이 있으면 장 안에서 해결한다.
+- 공통 파일(`style.css`, `book.js`, `riscv.js`)은 **수정하지 않는다.** (화면에 보이는 문구를 바꿀 때는 한국어·영어 문구를 함께 고친다.) 필요한 것이 있으면 장 안에서 해결한다.
+
+### 영문판 (`en/`)
+
+- `en/chapters/<slug>.html` 은 `chapters/<slug>.html` 의 영어 번역이다. 한국어 장을 고치면 영문판도 함께 고친다.
+- 영문판은 `<html lang="en">` 이고 공통 파일을 `../../assets/` 로 불러온다. `book.js`·`riscv.js` 는 `lang` 을 보고 화면 문구를 영어로 바꾼다.
+- `id`·`class`·`data-*` 값은 두 언어판에서 똑같이 유지한다.
 
 ## 2. 장 HTML 뼈대
 

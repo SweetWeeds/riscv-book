@@ -1,0 +1,1826 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14 The B Extension and Scalar Cryptography · RISC-V Book</title>
+<meta name="description" content="A tour of the bit-manipulation instructions in the B extension (Zba·Zbb·Zbs) and Zbc, strlen with orc.b, carry-less multiplication, and the Zk scalar cryptography extensions covering AES·SHA-2·SM4·SM3, the entropy source, and constant-time guarantees, with figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* ---------- Bit playground ---------- */
+  .playground-operand { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0 0 14px; }
+  .playground-operand .operand-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 14px; color: var(--text-dim); }
+  .playground-operand .operand-head b { color: var(--text); font-family: var(--mono); }
+  .playground-operand .operand-head input { font-family: var(--mono); font-size: 14px; width: 9.5em; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+  .playground-operand.is-unused { opacity: 0.4; }
+  .byte-groups { display: flex; flex-wrap: wrap; gap: 6px 12px; justify-content: center; }
+  .byte-group { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .byte-group .byte-range { font-family: var(--mono); font-size: 10.5px; color: var(--text-faint); }
+  .byte-group .bit-row { gap: 2px; flex-wrap: nowrap; }
+  .byte-group .bit { width: 19px; height: 26px; font-size: 12.5px; border-radius: 5px; }
+  @media (max-width: 520px) {
+    .byte-groups { gap: 6px 8px; }
+    .byte-group .bit { width: 16px; height: 24px; font-size: 11px; border-radius: 4px; }
+  }
+  .bit.result-bit { cursor: default; }
+  .bit.result-bit.differs { box-shadow: inset 0 0 0 2px var(--accent-2); }
+  .bit.flip { animation: bit-flip 0.42s ease both; }
+  @keyframes bit-flip { 0% { transform: rotateX(90deg); opacity: 0.2; } 100% { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .bit.flip { animation: none; } }
+  .operation-formula { font-family: var(--mono); font-size: 14px; padding: 8px 12px; margin: 4px 0 14px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); text-align: center; overflow-wrap: anywhere; }
+  .control select { max-width: 100%; }
+
+  /* ---------- Zba comparison ---------- */
+  .zba-layout { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 700px) { .zba-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .zba-layout h4 { margin: 0 0 4px; font-size: 14px; color: var(--text-dim); }
+  .zba-layout .codebox { margin: 0; font-size: 13px; min-height: 120px; }
+  .zba-memory { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin: 6px 0 6px; }
+  @media (max-width: 520px) { .zba-memory { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .zba-memory-title { font-size: 12.5px; color: var(--text-faint); margin: 16px 0 0; }
+  .zba-memory .cell { text-align: center; padding: 5px 2px; }
+  .zba-memory .cell .cell-name { justify-content: center; font-size: 10px; }
+  .zba-memory .cell .cell-value { font-size: 12px; }
+  .zba-bars { display: grid; gap: 8px; margin-top: 12px; }
+  .zba-bar { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; color: var(--text-dim); }
+  .zba-bar .track { height: 22px; border-radius: 6px; background: var(--surface); overflow: hidden; }
+  .zba-bar .fill { height: 100%; border-radius: 6px; transition: width 0.5s ease; display: flex; align-items: center; padding-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--on-accent); white-space: nowrap; }
+  .zba-bar .fill.base { background: var(--text-faint); }
+  .zba-bar .fill.fast { background: var(--accent); }
+
+  /* ---------- Carry-less multiplication ---------- */
+  .multiply-panels { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .multiply-panels { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .multiply-panel h4 { margin: 0 0 6px; font-size: 14.5px; }
+  .multiply-grid { display: grid; grid-template-columns: 58px repeat(16, minmax(0, 1fr)); font-family: var(--mono); font-size: 12px; row-gap: 2px; }
+  .multiply-grid span { text-align: center; padding: 2px 0; border-radius: 3px; }
+  .multiply-grid .row-label { text-align: right; padding-right: 6px; color: var(--text-faint); font-size: 10.5px; white-space: nowrap; overflow: hidden; }
+  .multiply-grid .one { color: var(--text); font-weight: 700; }
+  .multiply-grid .zero { color: var(--text-faint); }
+  .multiply-grid .blank { color: transparent; }
+  .multiply-grid .faded { opacity: 0.3; }
+  .multiply-grid .rule { grid-column: 1 / -1; height: 1px; background: var(--border); margin: 3px 0; padding: 0; }
+  .multiply-grid .result { background: var(--surface); }
+  .multiply-grid .result.carry-differs { background: var(--accent-2-soft); color: var(--accent-2); }
+  .multiply-grid .latest { background: var(--accent-soft); }
+  .operand-bits { display: flex; flex-wrap: wrap; gap: 14px 24px; justify-content: center; margin-bottom: 14px; }
+  .operand-bits .label { font-size: 13px; color: var(--text-dim); text-align: center; margin-bottom: 4px; }
+  .operand-bits .bit { width: 24px; height: 30px; }
+</style>
+</head>
+<body data-chapter="bit-manipulation">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 14</div>
+    <h1>The B Extension and Scalar Cryptography</h1>
+    <p class="lead">The base integer ISA can compute anything. But common chores like “rotate a value by one bit,” “count the 1 bits,” or “reverse the byte order” take four or five instructions each, and counting leading zeros even needs a loop. <strong>The B extension shrinks these small bit-twiddling jobs to a single instruction.</strong> On top of that, the <strong>scalar cryptography extensions (Zk*)</strong> move the core steps of AES·SHA-2·SM4·SM3 into hardware, and the spec even includes a promise that execution time does not depend on secret data. In this chapter you will learn these instructions one by one by flipping bits yourself.</p>
+    <ul class="objectives">
+      <li>Know that B = Zba + Zbb + Zbs, and how Zbc and Zbk*, which are not part of B, relate to it.</li>
+      <li>Compare, by instruction count, how Zba instructions such as <code>sh2add</code>·<code>add.uw</code> shorten array address calculation.</li>
+      <li>Compute, bit by bit, Zbb's clz·ctz·cpop·rol·ror·rev8·orc.b·min·max and Zbs's single-bit instructions.</li>
+      <li>Follow how <code>orc.b</code> finds the end of a string (the NUL byte) several bytes at a time.</li>
+      <li>Explain how carry-less multiplication (clmul) differs from ordinary multiplication and why it is used for CRC and GCM.</li>
+      <li>Know what the Zkn·Zks·Zk bundles, the AES·SHA-2 helper instructions, the <code>seed</code> CSR (Zkr), and the constant-time guarantee (Zkt) mean.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/b-st-ext.html" target="_blank" rel="noopener">Unprivileged · Bit Manipulation (B)</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/bitmanip-examples.html" target="_blank" rel="noopener">Bitmanip Code Examples</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html" target="_blank" rel="noopener">Scalar Cryptography (Zk*)</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-bitmanip">
+    <h2>Why Separate Bit-Manipulation Instructions?</h2>
+    <p>RV32I has AND·OR·XOR and three shifts. In principle that is enough to build any bit operation. The problem is <b>cost</b>. Rotating a 32-bit value right takes four instructions, “compute the opposite shift amount → shift left → shift right → OR,” and counting how many zeros sit at the top requires a loop or dozens of instructions. These patterns repeat endlessly in compilers, standard libraries, compression·crypto·hash code, and operating-system bitmap allocators.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>What you want to do</th><th>With the base integer ISA</th><th>With the bit-manipulation extensions</th></tr></thead>
+      <tbody>
+        <tr><td>a AND (NOT b)</td><td><code>not</code> + <code>and</code> (2)</td><td><code>andn</code> (1, Zbb)</td></tr>
+        <tr><td>32-bit rotate right</td><td><code>neg</code> + <code>sll</code> + <code>srl</code> + <code>or</code> (4)</td><td><code>ror</code> (1, Zbb)</td></tr>
+        <tr><td>Zero-extend a 16-bit value</td><td><code>slli</code> + <code>srli</code> (2)</td><td><code>zext.h</code> (1, Zbb)</td></tr>
+        <tr><td>Count leading zeros</td><td>Loop or binary search (10+)</td><td><code>clz</code> (1, Zbb)</td></tr>
+        <tr><td>Count 1 bits</td><td>About 10 bit tricks + loading constants</td><td><code>cpop</code> (1, Zbb)</td></tr>
+        <tr><td>Array address base + i×4</td><td><code>slli</code> + <code>add</code> (2)</td><td><code>sh2add</code> (1, Zba)</td></tr>
+        <tr><td>Set bit k</td><td><code>li</code> + <code>sll</code> + <code>or</code> (3)</td><td><code>bset</code> (1, Zbs)</td></tr>
+        <tr><td>GF(2) polynomial multiply</td><td>Shift·XOR loop per bit (around 100)</td><td><code>clmul</code> + <code>clmulh</code> (Zbc)</td></tr>
+      </tbody>
+    </table></div>
+    <p>So RISC-V splits its bit-manipulation instructions into several small extensions by purpose. The early drafts tried to build one giant “B,” but after years of discussion what was ratified in 2021 was four extensions trimmed to the essentials (Zba·Zbb·Zbc·Zbs). The cryptography extensions (Zbkb·Zbkc·Zbkx·Zk*) were ratified at about the same time, and some instructions belong to both sides. Each instruction has exactly one encoding no matter which extension it comes from, so implementing both extensions does not duplicate any hardware.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 400" role="img" aria-label="Map of the bit-manipulation and scalar cryptography extensions">
+        <rect x="20" y="20" width="490" height="190" rx="16" class="f-accent-soft"/>
+        <text x="40" y="48" class="t-accent">B extension v1.0.0 = Zba + Zbb + Zbs</text>
+        <g>
+          <rect x="40" y="66" width="140" height="124" rx="12" class="f-elev"/>
+          <text x="110" y="92" text-anchor="middle" class="t t-bold" style="font-size:16px">Zba</text>
+          <text x="110" y="114" text-anchor="middle" class="t-dim">Address calc.</text>
+          <text x="110" y="140" text-anchor="middle" class="t-mono" style="font-size:12px">sh1add · sh2add</text>
+          <text x="110" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">sh3add · add.uw</text>
+          <text x="110" y="176" text-anchor="middle" class="t-faint">slli.uw (RV64)</text>
+        </g>
+        <g>
+          <rect x="196" y="66" width="150" height="124" rx="12" class="f-elev"/>
+          <text x="271" y="92" text-anchor="middle" class="t t-bold" style="font-size:16px">Zbb</text>
+          <text x="271" y="114" text-anchor="middle" class="t-dim">Basic bit-manip.</text>
+          <text x="271" y="140" text-anchor="middle" class="t-mono" style="font-size:12px">clz · ctz · cpop</text>
+          <text x="271" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">rol · ror · rev8</text>
+          <text x="271" y="176" text-anchor="middle" class="t-mono" style="font-size:12px">orc.b · min · max</text>
+        </g>
+        <g>
+          <rect x="362" y="66" width="130" height="124" rx="12" class="f-elev"/>
+          <text x="427" y="92" text-anchor="middle" class="t t-bold" style="font-size:16px">Zbs</text>
+          <text x="427" y="114" text-anchor="middle" class="t-dim">Single-bit</text>
+          <text x="427" y="140" text-anchor="middle" class="t-mono" style="font-size:12px">bset · bclr</text>
+          <text x="427" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">binv · bext</text>
+          <text x="427" y="176" text-anchor="middle" class="t-faint">+ immediate forms</text>
+        </g>
+        <g>
+          <rect x="540" y="66" width="150" height="124" rx="12" class="f-teal-soft"/>
+          <text x="615" y="92" text-anchor="middle" class="t t-bold" style="font-size:16px">Zbc</text>
+          <text x="615" y="114" text-anchor="middle" class="t-dim">Carry-less mult.</text>
+          <text x="615" y="140" text-anchor="middle" class="t-mono" style="font-size:12px">clmul · clmulh</text>
+          <text x="615" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">clmulr</text>
+          <text x="615" y="176" text-anchor="middle" class="t-faint">Not part of B</text>
+        </g>
+        <g>
+          <rect x="710" y="66" width="138" height="124" rx="12" class="f-surface"/>
+          <text x="779" y="92" text-anchor="middle" class="t t-bold">Naming</text>
+          <text x="779" y="120" text-anchor="middle" class="t-dim">Zb* · bit-manip</text>
+          <text x="779" y="144" text-anchor="middle" class="t-dim">Zk* · crypto</text>
+          <text x="779" y="168" text-anchor="middle" class="t-dim">Zbk* · crypto bits</text>
+        </g>
+        <!-- Shared instructions -->
+        <path d="M271 190 V218 H93 V290" class="s-gold s-dashed"/>
+        <path d="M615 190 V228 H209 V290" class="s-accent s-dashed"/>
+        <text x="430" y="245" text-anchor="middle" class="t-faint">Dashed: shares the same instructions</text>
+        <rect x="20" y="250" width="828" height="136" rx="16" class="f-gold-soft"/>
+        <text x="830" y="274" text-anchor="end" class="t-gold">Scalar crypto Zk* v1.0.1</text>
+        <g>
+          <rect x="40" y="290" width="106" height="80" rx="10" class="f-elev"/>
+          <text x="93" y="314" text-anchor="middle" class="t t-bold">Zbkb</text>
+          <text x="93" y="336" text-anchor="middle" class="t-mono" style="font-size:12px">pack · zip</text>
+          <text x="93" y="356" text-anchor="middle" class="t-mono" style="font-size:12px">brev8 · ror</text>
+          <rect x="156" y="290" width="106" height="80" rx="10" class="f-elev"/>
+          <text x="209" y="314" text-anchor="middle" class="t t-bold">Zbkc</text>
+          <text x="209" y="336" text-anchor="middle" class="t-mono" style="font-size:12px">clmul</text>
+          <text x="209" y="356" text-anchor="middle" class="t-mono" style="font-size:12px">clmulh</text>
+          <rect x="272" y="290" width="106" height="80" rx="10" class="f-elev"/>
+          <text x="325" y="314" text-anchor="middle" class="t t-bold">Zbkx</text>
+          <text x="325" y="336" text-anchor="middle" class="t-mono" style="font-size:12px">xperm4</text>
+          <text x="325" y="356" text-anchor="middle" class="t-mono" style="font-size:12px">xperm8</text>
+          <rect x="388" y="290" width="120" height="80" rx="10" class="f-elev"/>
+          <text x="448" y="314" text-anchor="middle" class="t t-bold">Zkne · Zknd</text>
+          <text x="448" y="336" text-anchor="middle" class="t-dim">AES encrypt</text>
+          <text x="448" y="356" text-anchor="middle" class="t-dim">AES decrypt</text>
+          <rect x="518" y="290" width="96" height="80" rx="10" class="f-elev"/>
+          <text x="566" y="314" text-anchor="middle" class="t t-bold">Zknh</text>
+          <text x="566" y="336" text-anchor="middle" class="t-dim">SHA-256</text>
+          <text x="566" y="356" text-anchor="middle" class="t-dim">SHA-512</text>
+          <rect x="624" y="290" width="110" height="80" rx="10" class="f-elev"/>
+          <text x="679" y="314" text-anchor="middle" class="t t-bold">Zksed · Zksh</text>
+          <text x="679" y="336" text-anchor="middle" class="t-dim">SM4 cipher</text>
+          <text x="679" y="356" text-anchor="middle" class="t-dim">SM3 hash</text>
+          <rect x="744" y="290" width="96" height="80" rx="10" class="f-elev"/>
+          <text x="792" y="314" text-anchor="middle" class="t t-bold">Zkr · Zkt</text>
+          <text x="792" y="336" text-anchor="middle" class="t-dim">seed CSR</text>
+          <text x="792" y="356" text-anchor="middle" class="t-dim">const. time</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 14-1.</b> Map of the bit-manipulation and scalar cryptography extensions. B is the bundle name for the three extensions Zba·Zbb·Zbs, and Zbc is chosen separately. The crypto extension Zbkb is a subset of Zbb (rotates, andn/orn/xnor, rev8) plus pack·brev8·zip and a few others, and Zbkc is Zbc minus <code>clmulr</code>.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“The B standard extension comprises instructions provided by the Zba, Zbb, and Zbs extensions.” … “The instructions have mnemonics and encodings that are independent of the extensions in which they appear. Thus, when implementing extensions with overlapping instructions, there is no redundancy in logic or encoding.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/b-st-ext.html" target="_blank" rel="noopener">Volume I, Bit Manipulation Extensions</a> — an extension name is just a “bundle label”; each individual instruction has a unique encoding.</p></div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Version</th><th>Contents</th><th>Instructions (RV32 / RV64)</th></tr></thead>
+      <tbody>
+        <tr><td><b>Zba</b></td><td>1.0.0</td><td>Shift-and-add address calculation, .uw forms</td><td>3 / 8</td></tr>
+        <tr><td><b>Zbb</b></td><td>1.0.0</td><td>Negated logic, bit counting, min·max, sign/zero extension, rotates, orc.b, rev8</td><td>18 / 24</td></tr>
+        <tr><td><b>Zbs</b></td><td>1.0.0</td><td>Single-bit set·clear·invert·extract</td><td>8 / 8</td></tr>
+        <tr><td><b>Zbc</b></td><td>1.0.0</td><td>Carry-less multiplication (low·high·reversed halves)</td><td>3 / 3</td></tr>
+        <tr><td><b>B</b></td><td>1.0.0</td><td>Alias for Zba + Zbb + Zbs</td><td>—</td></tr>
+        <tr><td><b>Zbkb · Zbkc · Zbkx</b></td><td>1.0.0</td><td>Crypto bit manipulation·carry-less multiply·crossbar permutation</td><td>—</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="callout deep"><strong>Reading the suffixes: w, .uw, .b/.h</strong><p>On RV64, the dotless <code>w</code> suffix (<code>clzw</code>, <code>rolw</code> …) follows the same rule as the base ISA's <code>addw</code>: it looks only at the low 32 bits of its inputs and <b>sign-extends</b> the 32-bit result to 64 bits. <code>.uw</code> (unsigned word) <b>zero-extends</b> the low 32 bits of one operand and computes the rest at full XLEN. <code>.b</code>·<code>.h</code>·<code>.w</code> mean the instruction looks only at the low 8·16·32 bits and produces an XLEN-wide result. All simulators in this chapter compute on RV32.</p></div>
+    <div class="callout history"><strong>Where they sit in the profiles</strong><p>The RVA23U64 profile makes B and Zkt mandatory (<a href="profiles.html">Chapter 23</a>). Scalar Zbc, on the other hand, remains only an “expansion option,” and scalar cryptography (Zkn and friends) was dropped from RVA23U64's option list. The intent is that application processors standardize on the faster vector cryptography (Zvk*, <a href="vector.html">Chapter 15</a>). Scalar cryptography is used mainly in microcontrollers and security chips without a vector unit.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zba">
+    <h2>Zba: Array Addresses in One Step</h2>
+    <p>In machine code, C's <code>a[i]</code> is “base address + i × element size.” Element sizes are usually 2·4·8 bytes, so a left shift is used instead of a multiply. In the base ISA this takes two instructions: <code>slli</code> to shift i and <code>add</code> to add it to the base address. Zba's <code>sh1add</code>·<code>sh2add</code>·<code>sh3add</code> fuse the two into one.</p>
+    <div class="codebox asm" data-title="How sh2add works (the spec's Operation, verbatim)">sh2add rd, rs1, rs2     # X(rd) = X(rs2) + (X(rs1) &lt;&lt; 2)
+# Usage: rs1 = index, rs2 = array base address
+sh2add t0, a1, a0       # t0 = &amp;a[i]   (a0 = a, a1 = i, int array)
+lw     t1, 0(t0)        # t1 = a[i]</div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Data flow of sh2add shifting the index left by two and adding it to the base address">
+        <defs>
+          <path id="zba-path-index" d="M200 75 H250"/>
+          <path id="zba-path-shift" d="M360 75 C390 75 400 112 418 122"/>
+          <path id="zba-path-base" d="M200 195 C300 195 380 168 418 158"/>
+          <path id="zba-path-sum" d="M480 140 H520"/>
+          <path id="zba-path-memory" d="M660 140 C682 140 680 125 700 125"/>
+        </defs>
+        <text x="30" y="42" class="t-dim">a1 · index i</text>
+        <rect x="30" y="50" width="170" height="50" rx="10" class="f-elev"/>
+        <text x="115" y="80" text-anchor="middle" class="t-mono">0x00000003</text>
+        <text x="30" y="162" class="t-dim">a0 · array base address</text>
+        <rect x="30" y="170" width="170" height="50" rx="10" class="f-elev"/>
+        <text x="115" y="200" text-anchor="middle" class="t-mono">0x00001000</text>
+        <rect x="250" y="50" width="110" height="50" rx="10" class="f-violet-soft"/>
+        <text x="305" y="72" text-anchor="middle" class="t t-bold">≪ 2 (×4)</text>
+        <text x="305" y="90" text-anchor="middle" class="t-faint">just rewiring</text>
+        <rect x="418" y="108" width="62" height="64" rx="32" class="f-accent-soft"/>
+        <text x="449" y="149" text-anchor="middle" class="t-accent" style="font-size:26px">+</text>
+        <text x="520" y="107" class="t-dim">t0 · element address</text>
+        <rect x="520" y="115" width="140" height="50" rx="10" class="f-gold-soft"/>
+        <text x="590" y="145" text-anchor="middle" class="t-mono">0x0000100c</text>
+        <use href="#zba-path-index" class="s-accent flow-dash"/>
+        <use href="#zba-path-shift" class="s-accent flow-dash"/>
+        <use href="#zba-path-base" class="s-accent flow-dash"/>
+        <use href="#zba-path-sum" class="s-gold flow-dash"/>
+        <use href="#zba-path-memory" class="s-gold flow-dash"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.2s" begin="-0.3s" repeatCount="indefinite"><mpath href="#zba-path-index"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.4s" begin="-0.7s" repeatCount="indefinite"><mpath href="#zba-path-shift"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-0.9s" repeatCount="indefinite"><mpath href="#zba-path-base"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1s" begin="-0.4s" repeatCount="indefinite"><mpath href="#zba-path-sum"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1s" begin="-0.2s" repeatCount="indefinite"><mpath href="#zba-path-memory"/></animateMotion></circle>
+        <!-- Memory -->
+        <text x="770" y="14" text-anchor="middle" class="t-faint">Memory (int a[8])</text>
+        <g class="t-mono" style="font-size:12px">
+          <rect x="700" y="20" width="140" height="30" class="f-surface"/><text x="710" y="40" class="t-mono" style="font-size:12px">0x1000</text><text x="830" y="40" text-anchor="end" class="t-faint">a[0]</text>
+          <rect x="700" y="50" width="140" height="30" class="f-surface"/><text x="710" y="70" class="t-mono" style="font-size:12px">0x1004</text><text x="830" y="70" text-anchor="end" class="t-faint">a[1]</text>
+          <rect x="700" y="80" width="140" height="30" class="f-surface"/><text x="710" y="100" class="t-mono" style="font-size:12px">0x1008</text><text x="830" y="100" text-anchor="end" class="t-faint">a[2]</text>
+          <rect x="700" y="110" width="140" height="30" class="f-gold-soft blink-highlight"/><text x="710" y="130" class="t-mono" style="font-size:12px">0x100c</text><text x="830" y="130" text-anchor="end" class="t-gold" style="font-size:12px">a[3]</text>
+          <rect x="700" y="140" width="140" height="30" class="f-surface"/><text x="710" y="160" class="t-mono" style="font-size:12px">0x1010</text><text x="830" y="160" text-anchor="end" class="t-faint">a[4]</text>
+          <rect x="700" y="170" width="140" height="30" class="f-surface"/><text x="710" y="190" class="t-mono" style="font-size:12px">0x1014</text><text x="830" y="190" text-anchor="end" class="t-faint">a[5]</text>
+          <rect x="700" y="200" width="140" height="30" class="f-surface"/><text x="710" y="220" class="t-mono" style="font-size:12px">0x1018</text><text x="830" y="220" text-anchor="end" class="t-faint">a[6]</text>
+          <rect x="700" y="230" width="140" height="30" class="f-surface"/><text x="710" y="250" class="t-mono" style="font-size:12px">0x101c</text><text x="830" y="250" text-anchor="end" class="t-faint">a[7]</text>
+        </g>
+        <text x="30" y="258" class="t-dim">Base ISA:  slli t0, a1, 2  →  add t0, a0, t0  →  lw   (3 instructions)</text>
+        <text x="30" y="284" class="t-accent">Zba:  sh2add t0, a1, a0  →  lw   (2 instructions)</text>
+      </svg></div>
+      <figcaption><b>Figure 14-2.</b> Data flow of <code>sh2add</code>. A 2-bit left shift merely moves the adder's input wires over by two positions, so it adds almost no logic. That is also why the spec limits the shift amount to 1·2·3: “so as not to lengthen the adder's critical path.”</figcaption>
+    </figure>
+
+    <p>The encodings of the three instructions are tidy as well. All are R-type, with opcode OP (<code>0110011</code>) and funct7 <code>0010000</code>; only funct3 differs. Read the upper two bits of funct3 and you get the shift amount directly.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 248" role="img" aria-label="Encodings of sh1add, sh2add, sh3add, and sh1add.uw">
+        <g class="t-faint" style="font-size:11px">
+          <text x="124" y="24">31</text><text x="270" y="24" text-anchor="end">25</text>
+          <text x="278" y="24">24</text><text x="380" y="24" text-anchor="end">20</text>
+          <text x="388" y="24">19</text><text x="490" y="24" text-anchor="end">15</text>
+          <text x="498" y="24">14</text><text x="556" y="24" text-anchor="end">12</text>
+          <text x="564" y="24">11</text><text x="666" y="24" text-anchor="end">7</text>
+          <text x="674" y="24">6</text><text x="820" y="24" text-anchor="end">0</text>
+        </g>
+        <g>
+          <rect x="120" y="32" width="154" height="30" class="f-surface"/><text x="197" y="52" text-anchor="middle" class="t-dim">funct7</text>
+          <rect x="274" y="32" width="110" height="30" class="f-surface"/><text x="329" y="52" text-anchor="middle" class="t-dim">rs2 (base)</text>
+          <rect x="384" y="32" width="110" height="30" class="f-surface"/><text x="439" y="52" text-anchor="middle" class="t-dim">rs1 (index)</text>
+          <rect x="494" y="32" width="66" height="30" class="f-surface"/><text x="527" y="52" text-anchor="middle" class="t-dim">funct3</text>
+          <rect x="560" y="32" width="110" height="30" class="f-surface"/><text x="615" y="52" text-anchor="middle" class="t-dim">rd</text>
+          <rect x="670" y="32" width="154" height="30" class="f-surface"/><text x="747" y="52" text-anchor="middle" class="t-dim">opcode</text>
+        </g>
+        <g>
+          <text x="20" y="91" class="t-mono t-bold">sh1add</text>
+          <rect x="120" y="70" width="154" height="32" class="f-elev"/><text x="197" y="91" text-anchor="middle" class="t-mono">0010000</text>
+          <rect x="274" y="70" width="110" height="32" class="f-elev"/><text x="329" y="91" text-anchor="middle" class="t-faint">rs2</text>
+          <rect x="384" y="70" width="110" height="32" class="f-elev"/><text x="439" y="91" text-anchor="middle" class="t-faint">rs1</text>
+          <rect x="494" y="70" width="66" height="32" class="f-gold-soft"/><text x="527" y="91" text-anchor="middle" class="t-mono t-bold">010</text>
+          <rect x="560" y="70" width="110" height="32" class="f-elev"/><text x="615" y="91" text-anchor="middle" class="t-faint">rd</text>
+          <rect x="670" y="70" width="154" height="32" class="f-elev"/><text x="747" y="91" text-anchor="middle" class="t-mono">0110011</text>
+        </g>
+        <g>
+          <text x="20" y="129" class="t-mono t-bold">sh2add</text>
+          <rect x="120" y="108" width="154" height="32" class="f-elev"/><text x="197" y="129" text-anchor="middle" class="t-mono">0010000</text>
+          <rect x="274" y="108" width="110" height="32" class="f-elev"/><text x="329" y="129" text-anchor="middle" class="t-faint">rs2</text>
+          <rect x="384" y="108" width="110" height="32" class="f-elev"/><text x="439" y="129" text-anchor="middle" class="t-faint">rs1</text>
+          <rect x="494" y="108" width="66" height="32" class="f-gold-soft"/><text x="527" y="129" text-anchor="middle" class="t-mono t-bold">100</text>
+          <rect x="560" y="108" width="110" height="32" class="f-elev"/><text x="615" y="129" text-anchor="middle" class="t-faint">rd</text>
+          <rect x="670" y="108" width="154" height="32" class="f-elev"/><text x="747" y="129" text-anchor="middle" class="t-mono">0110011</text>
+        </g>
+        <g>
+          <text x="20" y="167" class="t-mono t-bold">sh3add</text>
+          <rect x="120" y="146" width="154" height="32" class="f-elev"/><text x="197" y="167" text-anchor="middle" class="t-mono">0010000</text>
+          <rect x="274" y="146" width="110" height="32" class="f-elev"/><text x="329" y="167" text-anchor="middle" class="t-faint">rs2</text>
+          <rect x="384" y="146" width="110" height="32" class="f-elev"/><text x="439" y="167" text-anchor="middle" class="t-faint">rs1</text>
+          <rect x="494" y="146" width="66" height="32" class="f-gold-soft"/><text x="527" y="167" text-anchor="middle" class="t-mono t-bold">110</text>
+          <rect x="560" y="146" width="110" height="32" class="f-elev"/><text x="615" y="167" text-anchor="middle" class="t-faint">rd</text>
+          <rect x="670" y="146" width="154" height="32" class="f-elev"/><text x="747" y="167" text-anchor="middle" class="t-mono">0110011</text>
+        </g>
+        <g>
+          <text x="20" y="205" class="t-mono t-bold">sh1add.uw</text>
+          <rect x="120" y="184" width="154" height="32" class="f-elev"/><text x="197" y="205" text-anchor="middle" class="t-mono">0010000</text>
+          <rect x="274" y="184" width="110" height="32" class="f-elev"/><text x="329" y="205" text-anchor="middle" class="t-faint">rs2</text>
+          <rect x="384" y="184" width="110" height="32" class="f-elev"/><text x="439" y="205" text-anchor="middle" class="t-faint">rs1</text>
+          <rect x="494" y="184" width="66" height="32" class="f-gold-soft"/><text x="527" y="205" text-anchor="middle" class="t-mono t-bold">010</text>
+          <rect x="560" y="184" width="110" height="32" class="f-elev"/><text x="615" y="205" text-anchor="middle" class="t-faint">rd</text>
+          <rect x="670" y="184" width="154" height="32" class="f-teal-soft"/><text x="747" y="205" text-anchor="middle" class="t-mono t-bold">0111011</text>
+        </g>
+        <text x="20" y="238" class="t-dim">Upper two bits of funct3 (01 · 10 · 11) = shift amount 1 · 2 · 3.  The .uw forms keep funct and switch opcode to OP-32 (0111011).</text>
+      </svg></div>
+      <figcaption><b>Figure 14-3.</b> Encodings of the Zba shift-and-add instructions (adapted from the spec's encoding figures). <code>sh2add.uw</code>·<code>sh3add.uw</code> use the OP-32 opcode in the same way. OP-32 exists only on RV64, so the .uw forms are RV64-only.</figcaption>
+    </figure>
+
+    <h3>The .uw Forms: unsigned int Indices on RV64</h3>
+    <p>RV64 has one more trap. The psABI says that when a 32-bit integer is held in a 64-bit register, it is kept <b>sign-extended even if its type is unsigned</b>. So <code>unsigned int i = 0x80000000</code> sits in the register as <code>0xffffffff80000000</code>. To compute an address from this value, you must first clear the upper 32 bits, which costs two more instructions in the base ISA, <code>slli 32</code> + <code>srli</code>. <code>add.uw</code>·<code>sh1add.uw</code>–<code>sh3add.uw</code>·<code>slli.uw</code> compute “after zero-extending the low 32 bits of rs1,” so they absorb this cleanup into the same instruction. <code>zext.w rd, rs</code> is a pseudoinstruction for <code>add.uw rd, rs, zero</code>.</p>
+
+    <div class="sim" id="zba-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Zba Array Indexing: Comparing Instruction Counts</h3></div>
+      <div class="sim-pad">
+        <div class="zba-layout">
+          <div><h4>Base ISA</h4><div class="codebox" id="zba-base-code"></div></div>
+          <div><h4>With Zba</h4><div class="codebox" id="zba-fast-code"></div></div>
+        </div>
+        <div class="zba-memory-title">Element addresses of array a (a0 = 0x10000)</div>
+        <div class="zba-memory" id="zba-memory"></div>
+        <div class="zba-bars">
+          <div class="zba-bar"><span>Base ISA</span><div class="track"><div class="fill base" id="zba-bar-base"></div></div></div>
+          <div class="zba-bar"><span>Zba</span><div class="track"><div class="fill fast" id="zba-bar-fast"></div></div></div>
+        </div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>XLEN</span><div class="segmented" id="zba-xlen"><button data-value="32">RV32</button><button data-value="64" class="on">RV64</button></div></div>
+        <div class="control"><span>Element size</span><div class="segmented" id="zba-size"><button data-value="2">2 B</button><button data-value="4" class="on">4 B</button><button data-value="8">8 B</button><button data-value="16">16 B</button></div></div>
+        <div class="control"><span>Index type</span><div class="segmented" id="zba-index-type"><button data-value="long" class="on">long (XLEN)</button><button data-value="unsigned">unsigned int</button></div></div>
+        <label class="control"><span>Index i <output id="zba-index-output"></output></span><input type="range" id="zba-index" min="0" max="7" value="3"></label>
+        <label class="control"><span>Accesses <output id="zba-count-output"></output></span><input type="range" id="zba-count" min="1" max="10" value="5"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Address calc (base)</span><span class="value" id="zba-readout-base">2</span></div>
+        <div class="stat"><span class="key">Address calc (Zba)</span><span class="value" id="zba-readout-fast">1</span></div>
+        <div class="stat"><span class="key">Instructions saved</span><span class="value" id="zba-readout-saved">—</span></div>
+        <div class="stat"><span class="key">&amp;a[i]</span><span class="value" id="zba-readout-address">—</span></div>
+      </div>
+      <div class="sim-note">On RV64, choosing an <b>unsigned int</b> index adds one more instruction on the base-ISA side because of the zero extension, while the Zba side stays at one. Change the element size to <b>16 B</b> and the shift amount 4 falls outside the sh*add range, so the gain disappears (though with an unsigned index, <code>slli.uw</code> still saves one instruction).</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zbb">
+    <h2>Zbb: Basic Bit Manipulation</h2>
+    <p>Zbb is the heart of the B extension. It falls into seven groups, and most of them collapse an “idiom that took 2–4, sometimes dozens of, base-ISA instructions” into a single instruction.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Meaning (RV32)</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>andn · orn · xnor</td><td>rs1 &amp; ~rs2 · rs1 | ~rs2 · ~(rs1 ^ rs2)</td><td>Clearing bits with a mask, logic steps in hashes and ciphers</td></tr>
+        <tr><td>clz · ctz</td><td>Number of consecutive zeros from the top·bottom (XLEN if the input is 0)</td><td>log₂, normalization, finding the first free slot in a bitmap</td></tr>
+        <tr><td>cpop</td><td>Number of 1 bits (population count)</td><td>Set size, Hamming distance, chess bitboards</td></tr>
+        <tr><td>min · minu · max · maxu</td><td>Smaller·larger value by signed/unsigned comparison</td><td>Branch-free range limiting (clamp)</td></tr>
+        <tr><td>sext.b · sext.h · zext.h</td><td>Sign-extend the low 8·16 bits, zero-extend 16 bits</td><td>char·short conversions</td></tr>
+        <tr><td>rol · ror · rori</td><td>Rotate left·right (no immediate form of rol)</td><td>Hashes, ciphers, random number generators</td></tr>
+        <tr><td>orc.b</td><td>Per byte: 0xff if any bit is 1, otherwise 0x00</td><td>Finding the NUL byte in a string</td></tr>
+        <tr><td>rev8</td><td>Reverse the byte order of the whole register</td><td>Endianness conversion, network byte order</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Why is there no immediate form of rol?</strong><p>Rotating left by k is the same as rotating right by XLEN−k. When the rotate amount is a constant, the assembler can simply emit <code>rori rd, rs, XLEN−k</code> instead, so <code>roli</code> was left out to save encoding space.</p></div>
+
+    <h3>Negated Logic: Reusing the Inverter</h3>
+    <p><code>andn</code>·<code>orn</code>·<code>xnor</code> are almost free in hardware. Subtraction (<code>sub</code>) already has a circuit that inverts rs2 before adding, so you only need to place that inverter in front of the AND·OR·XOR inputs too. The encoding also uses the same funct7 as <code>sub</code> (<code>0100000</code>), and the funct3 values match <code>and</code> (111)·<code>or</code> (110)·<code>xor</code> (100) respectively.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 230" role="img" aria-label="Shared rs2 inverter structure for andn, orn, and xnor">
+        <defs><marker id="negate-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <rect x="30" y="40" width="110" height="40" rx="8" class="f-elev"/><text x="85" y="65" text-anchor="middle" class="t-mono">rs1</text>
+        <rect x="30" y="140" width="110" height="40" rx="8" class="f-elev"/><text x="85" y="165" text-anchor="middle" class="t-mono">rs2</text>
+        <rect x="190" y="110" width="90" height="40" rx="8" class="f-violet-soft"/><text x="235" y="135" text-anchor="middle" class="t-mono">~rs2</text>
+        <text x="235" y="100" text-anchor="middle" class="t-faint">shared w/ sub</text>
+        <rect x="320" y="110" width="60" height="90" rx="10" class="f-surface"/><text x="350" y="150" text-anchor="middle" class="t t-bold">MUX</text><text x="350" y="170" text-anchor="middle" class="t-faint" style="font-size:11px">invert?</text>
+        <path d="M140 160 H170 V130 H190" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M170 160 V188 H318" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M280 130 H318" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M140 60 H395 V172" class="s-line"/>
+        <path d="M380 155 H410" class="s-accent"/>
+        <path d="M410 58 V188" class="s-accent"/>
+        <path d="M395 42 V60" class="s-line"/>
+        <path d="M395 42 H428" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M395 107 H428" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M395 172 H428" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M410 58 H428" class="s-accent flow-dash"/>
+        <path d="M410 123 H428" class="s-accent flow-dash"/>
+        <path d="M410 188 H428" class="s-accent flow-dash"/>
+        <rect x="430" y="30" width="110" height="40" rx="8" class="f-accent-soft"/><text x="485" y="55" text-anchor="middle" class="t t-bold">AND</text>
+        <rect x="430" y="95" width="110" height="40" rx="8" class="f-accent-soft"/><text x="485" y="120" text-anchor="middle" class="t t-bold">OR</text>
+        <rect x="430" y="160" width="110" height="40" rx="8" class="f-accent-soft"/><text x="485" y="185" text-anchor="middle" class="t t-bold">XOR</text>
+        <path d="M540 50 H588" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M540 115 H588" class="s-line" marker-end="url(#negate-arrow)"/>
+        <path d="M540 180 H588" class="s-line" marker-end="url(#negate-arrow)"/>
+        <rect x="590" y="30" width="60" height="170" rx="10" class="f-surface"/><text x="620" y="120" text-anchor="middle" class="t t-bold">select</text>
+        <path d="M650 115 H698" class="s-gold flow-dash"/>
+        <rect x="700" y="95" width="130" height="40" rx="8" class="f-gold-soft"/><text x="765" y="120" text-anchor="middle" class="t-mono">rd</text>
+        <text x="700" y="160" class="t-faint">and · or · xor</text>
+        <text x="700" y="178" class="t-faint">andn · orn · xnor</text>
+      </svg></div>
+      <figcaption><b>Figure 14-4.</b> An implementation hint for the negated-logic instructions (the spec's Implementation Hint). If the inverter already present on the rs2 path can also be selected in front of AND·OR·XOR, six instructions share the same circuit. The blue dashed lines carry the second operand, possibly inverted.</figcaption>
+    </figure>
+
+    <h3>Rotation: Shifted-Out Bits Come Back</h3>
+    <p>A shift discards the bits pushed out and fills the vacated positions with 0 (or the sign bit). A rotate feeds the pushed-out bits back in at the opposite end. Since no information is lost, it is a core operation of “add·rotate·XOR (ARX)” algorithms such as SHA-256, ChaCha20, and SM3. The spec states that this is exactly why it was added, replacing what took four base-ISA instructions: <code>neg</code> + <code>sll</code> + <code>srl</code> + <code>or</code>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 296" role="img" aria-label="Animation showing the difference between srl and ror">
+        <g class="t-faint" style="font-size:11px">
+          <text x="229" y="30" text-anchor="middle">7</text><text x="297" y="30" text-anchor="middle">6</text><text x="365" y="30" text-anchor="middle">5</text><text x="433" y="30" text-anchor="middle">4</text><text x="501" y="30" text-anchor="middle">3</text><text x="569" y="30" text-anchor="middle">2</text><text x="637" y="30" text-anchor="middle">1</text><text x="705" y="30" text-anchor="middle">0</text>
+          <text x="229" y="162" text-anchor="middle">7</text><text x="297" y="162" text-anchor="middle">6</text><text x="365" y="162" text-anchor="middle">5</text><text x="433" y="162" text-anchor="middle">4</text><text x="501" y="162" text-anchor="middle">3</text><text x="569" y="162" text-anchor="middle">2</text><text x="637" y="162" text-anchor="middle">1</text><text x="705" y="162" text-anchor="middle">0</text>
+        </g>
+        <!-- Shift row -->
+        <text x="20" y="62" class="t-mono t-bold">srl x, 1</text>
+        <text x="20" y="80" class="t-dim">shift</text>
+        <g fill="none" stroke="var(--border)" stroke-dasharray="4 4">
+          <rect x="200" y="40" width="58" height="46" rx="8"/><rect x="268" y="40" width="58" height="46" rx="8"/><rect x="336" y="40" width="58" height="46" rx="8"/><rect x="404" y="40" width="58" height="46" rx="8"/><rect x="472" y="40" width="58" height="46" rx="8"/><rect x="540" y="40" width="58" height="46" rx="8"/><rect x="608" y="40" width="58" height="46" rx="8"/><rect x="676" y="40" width="58" height="46" rx="8"/>
+        </g>
+        <g>
+          <rect x="200" y="40" width="58" height="46" rx="8" class="f-surface"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.3;0.7;1" dur="3.2s" repeatCount="indefinite"/></rect>
+          <text x="229" y="70" text-anchor="middle" class="t-bad" style="font-size:18px">0<animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.3;0.7;1" dur="3.2s" repeatCount="indefinite"/></text>
+        </g>
+        <g><rect x="200" y="40" width="58" height="46" rx="8" class="f-accent"/><text x="229" y="70" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="268" y="40" width="58" height="46" rx="8" class="f-elev"/><text x="297" y="70" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="336" y="40" width="58" height="46" rx="8" class="f-accent"/><text x="365" y="70" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="404" y="40" width="58" height="46" rx="8" class="f-accent"/><text x="433" y="70" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="472" y="40" width="58" height="46" rx="8" class="f-elev"/><text x="501" y="70" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="540" y="40" width="58" height="46" rx="8" class="f-elev"/><text x="569" y="70" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="608" y="40" width="58" height="46" rx="8" class="f-accent"/><text x="637" y="70" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="676" y="40" width="58" height="46" rx="8" class="f-gold"/><text x="705" y="70" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 L50 34"/><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.3;0.7;1" dur="3.2s" repeatCount="indefinite"/></g>
+        <text x="752" y="68" class="t-mono">0xB3→0x59</text>
+        <text x="200" y="120" class="t-dim">Bit 0, shifted out, is discarded; a 0 fills the vacated bit 7</text>
+        <!-- Rotate row -->
+        <text x="20" y="194" class="t-mono t-bold">ror x, 1</text>
+        <text x="20" y="212" class="t-dim">rotate</text>
+        <g fill="none" stroke="var(--border)" stroke-dasharray="4 4">
+          <rect x="200" y="172" width="58" height="46" rx="8"/><rect x="268" y="172" width="58" height="46" rx="8"/><rect x="336" y="172" width="58" height="46" rx="8"/><rect x="404" y="172" width="58" height="46" rx="8"/><rect x="472" y="172" width="58" height="46" rx="8"/><rect x="540" y="172" width="58" height="46" rx="8"/><rect x="608" y="172" width="58" height="46" rx="8"/><rect x="676" y="172" width="58" height="46" rx="8"/>
+        </g>
+        <g><rect x="200" y="172" width="58" height="46" rx="8" class="f-accent"/><text x="229" y="202" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="268" y="172" width="58" height="46" rx="8" class="f-elev"/><text x="297" y="202" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="336" y="172" width="58" height="46" rx="8" class="f-accent"/><text x="365" y="202" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="404" y="172" width="58" height="46" rx="8" class="f-accent"/><text x="433" y="202" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="472" y="172" width="58" height="46" rx="8" class="f-elev"/><text x="501" y="202" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="540" y="172" width="58" height="46" rx="8" class="f-elev"/><text x="569" y="202" text-anchor="middle" class="t" style="font-size:18px">0</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="608" y="172" width="58" height="46" rx="8" class="f-accent"/><text x="637" y="202" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 H68"/></g>
+        <g><rect x="676" y="172" width="58" height="46" rx="8" class="f-gold"/><text x="705" y="202" text-anchor="middle" class="t-on-accent" style="font-size:18px">1</text><animateMotion dur="3.2s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3;0.7;1" keyPoints="0;0;1;1" path="M0 0 C0 66 -476 66 -476 0"/></g>
+        <text x="752" y="200" class="t-mono">0xB3→0xD9</text>
+        <text x="200" y="288" class="t-dim">Bit 0, shifted out, wraps around into bit 7. No information is lost.</text>
+      </svg></div>
+      <figcaption><b>Figure 14-5.</b> Shifting (top) versus rotating (bottom) the 8-bit value <code>0xB3</code> right by one position. The gold box is bit 0. The real <code>ror</code> does the same thing across the full XLEN width, and uses only the low log₂(XLEN) bits of rs2 as the rotate amount.</figcaption>
+    </figure>
+
+    <h3>rev8 and orc.b: Thinking in Bytes</h3>
+    <p><code>rev8</code> reverses the byte order of the entire register. It is used directly when little-endian RISC-V handles big-endian data (network packet headers, input blocks of cryptographic standards). The spec's Software Hint notes that if you want to reverse only a halfword (16 bits) or a word (32 bits on RV64), you follow <code>rev8</code> with an <code>srai</code> (or <code>srli</code>) to shift it down. The encoding differs between RV32 and RV64 (immediate field <code>0x698</code> versus <code>0x6b8</code>).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Animation of rev8 reversing the order of four bytes">
+        <text x="430" y="20" text-anchor="middle" class="t-mono">rs = 0x12345678</text>
+        <g class="t-faint" style="font-size:12px"><text x="145" y="42" text-anchor="middle">byte 3 (31:24)</text><text x="335" y="42" text-anchor="middle">byte 2 (23:16)</text><text x="525" y="42" text-anchor="middle">byte 1 (15:8)</text><text x="715" y="42" text-anchor="middle">byte 0 (7:0)</text></g>
+        <g opacity="0.45">
+          <rect x="70" y="50" width="150" height="50" rx="10" class="f-accent-soft"/><text x="145" y="81" text-anchor="middle" class="t-mono">0x12</text>
+          <rect x="260" y="50" width="150" height="50" rx="10" class="f-teal-soft"/><text x="335" y="81" text-anchor="middle" class="t-mono">0x34</text>
+          <rect x="450" y="50" width="150" height="50" rx="10" class="f-violet-soft"/><text x="525" y="81" text-anchor="middle" class="t-mono">0x56</text>
+          <rect x="640" y="50" width="150" height="50" rx="10" class="f-gold-soft"/><text x="715" y="81" text-anchor="middle" class="t-mono">0x78</text>
+        </g>
+        <g fill="none" stroke="var(--border)" stroke-dasharray="5 5">
+          <rect x="70" y="180" width="150" height="50" rx="10"/><rect x="260" y="180" width="150" height="50" rx="10"/><rect x="450" y="180" width="150" height="50" rx="10"/><rect x="640" y="180" width="150" height="50" rx="10"/>
+        </g>
+        <g><rect x="70" y="50" width="150" height="50" rx="10" class="f-accent-soft"/><text x="145" y="81" text-anchor="middle" class="t-mono t-bold">0x12</text><animateMotion dur="3.6s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.25;0.7;1" keyPoints="0;0;1;1" path="M0 0 C0 65 570 65 570 130"/></g>
+        <g><rect x="260" y="50" width="150" height="50" rx="10" class="f-teal-soft"/><text x="335" y="81" text-anchor="middle" class="t-mono t-bold">0x34</text><animateMotion dur="3.6s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.25;0.7;1" keyPoints="0;0;1;1" path="M0 0 C0 65 190 65 190 130"/></g>
+        <g><rect x="450" y="50" width="150" height="50" rx="10" class="f-violet-soft"/><text x="525" y="81" text-anchor="middle" class="t-mono t-bold">0x56</text><animateMotion dur="3.6s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.25;0.7;1" keyPoints="0;0;1;1" path="M0 0 C0 65 -190 65 -190 130"/></g>
+        <g><rect x="640" y="50" width="150" height="50" rx="10" class="f-gold-soft"/><text x="715" y="81" text-anchor="middle" class="t-mono t-bold">0x78</text><animateMotion dur="3.6s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.25;0.7;1" keyPoints="0;0;1;1" path="M0 0 C0 65 -570 65 -570 130"/></g>
+        <g class="t-faint" style="font-size:12px"><text x="145" y="252" text-anchor="middle">byte 3</text><text x="335" y="252" text-anchor="middle">byte 2</text><text x="525" y="252" text-anchor="middle">byte 1</text><text x="715" y="252" text-anchor="middle">byte 0</text></g>
+        <text x="430" y="284" text-anchor="middle" class="t-mono t-bold">rd = rev8(rs) = 0x78563412</text>
+      </svg></div>
+      <figcaption><b>Figure 14-6.</b> How <code>rev8</code> (RV32) works. Byte k moves to the position of byte 3−k. It works on bytes, not bits, so the bit order inside each byte is unchanged. <code>brev8</code>, which also reverses the bits within each byte, lives in Zbkb.</figcaption>
+    </figure>
+    <p><code>orc.b</code> (OR-Combine, byte granule) ORs together the 8 bits within each byte and spreads the result across the whole byte. A zero byte becomes 0x00 and a nonzero byte becomes 0xff. It may not look like much, but it is a perfect fit for finding the end (NUL) of a C string. We will look at it closely in the <a href="#strlen">strlen section</a> later.</p>
+
+    <h3>clz · ctz · cpop and min · max</h3>
+    <p>The counting instructions have a well-defined result when the input is 0. <code>clz(0)</code> and <code>ctz(0)</code> are XLEN, and <code>clz</code> is 0 when the most significant bit is 1. So <code>31 − clz(x)</code> is ⌊log₂ x⌋ for nonzero x, and <code>ctz(x)</code> immediately gives you the lowest-numbered 1 in a bitmap (for example, a free page number). <code>min</code>·<code>max</code> eliminate data-dependent branches that are hard to predict. For example, clamping <code>x</code> to the range [lo, hi] takes just two instructions: <code>max t0, a0, a1</code> + <code>min a0, t0, a2</code>.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zbs">
+    <h2>Zbs: Pinpointing a Single Bit</h2>
+    <p>Flags in device registers, operating-system bitmaps, and data structures that represent sets as bits frequently deal with “just bit i.” In the base ISA you first build a mask with <code>li t0, 1</code> → <code>sll t0, t0, a1</code> and then OR·AND·XOR it in. Zbs folds the mask construction and the operation into a single instruction.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="What bset, bclr, binv, and bext do to bit 5">
+        <rect x="330" y="34" width="40" height="258" rx="6" class="f-gold-soft"/>
+        <g class="t-faint" style="font-size:11px"><text x="270" y="26" text-anchor="middle">7</text><text x="310" y="26" text-anchor="middle">6</text><text x="350" y="26" text-anchor="middle" class="t-gold" style="font-size:12px">5</text><text x="390" y="26" text-anchor="middle">4</text><text x="430" y="26" text-anchor="middle">3</text><text x="470" y="26" text-anchor="middle">2</text><text x="510" y="26" text-anchor="middle">1</text><text x="550" y="26" text-anchor="middle">0</text></g>
+        <text x="24" y="61" class="t t-bold">rs1</text><text x="80" y="61" class="t-faint">= 0xB6</text>
+        <text x="24" y="101" class="t t-bold">mask</text><text x="80" y="101" class="t-faint">= 1 ≪ (rs2 &amp; 31)</text>
+        <g class="t-mono" style="font-size:15px">
+          <text x="270" y="61" text-anchor="middle" class="t-accent">1</text><text x="310" y="61" text-anchor="middle" class="t-faint">0</text><text x="350" y="61" text-anchor="middle" class="t-accent">1</text><text x="390" y="61" text-anchor="middle" class="t-accent">1</text><text x="430" y="61" text-anchor="middle" class="t-faint">0</text><text x="470" y="61" text-anchor="middle" class="t-accent">1</text><text x="510" y="61" text-anchor="middle" class="t-accent">1</text><text x="550" y="61" text-anchor="middle" class="t-faint">0</text>
+          <text x="270" y="101" text-anchor="middle" class="t-faint">0</text><text x="310" y="101" text-anchor="middle" class="t-faint">0</text><text x="350" y="101" text-anchor="middle" class="t-gold">1</text><text x="390" y="101" text-anchor="middle" class="t-faint">0</text><text x="430" y="101" text-anchor="middle" class="t-faint">0</text><text x="470" y="101" text-anchor="middle" class="t-faint">0</text><text x="510" y="101" text-anchor="middle" class="t-faint">0</text><text x="550" y="101" text-anchor="middle" class="t-faint">0</text>
+        </g>
+        <line x1="24" y1="122" x2="836" y2="122" stroke="var(--border)"/>
+        <text x="24" y="151" class="t-mono t-bold">bset</text>
+        <text x="24" y="191" class="t-mono t-bold">bclr</text>
+        <text x="24" y="231" class="t-mono t-bold">binv</text>
+        <text x="24" y="271" class="t-mono t-bold">bext</text>
+        <g class="t-mono" style="font-size:15px">
+          <text x="270" y="151" text-anchor="middle" class="t-accent">1</text><text x="310" y="151" text-anchor="middle" class="t-faint">0</text><text x="350" y="151" text-anchor="middle" class="t-accent">1</text><text x="390" y="151" text-anchor="middle" class="t-accent">1</text><text x="430" y="151" text-anchor="middle" class="t-faint">0</text><text x="470" y="151" text-anchor="middle" class="t-accent">1</text><text x="510" y="151" text-anchor="middle" class="t-accent">1</text><text x="550" y="151" text-anchor="middle" class="t-faint">0</text>
+          <text x="270" y="191" text-anchor="middle" class="t-accent">1</text><text x="310" y="191" text-anchor="middle" class="t-faint">0</text><text x="350" y="191" text-anchor="middle" class="t-bad">0</text><text x="390" y="191" text-anchor="middle" class="t-accent">1</text><text x="430" y="191" text-anchor="middle" class="t-faint">0</text><text x="470" y="191" text-anchor="middle" class="t-accent">1</text><text x="510" y="191" text-anchor="middle" class="t-accent">1</text><text x="550" y="191" text-anchor="middle" class="t-faint">0</text>
+          <text x="270" y="231" text-anchor="middle" class="t-accent">1</text><text x="310" y="231" text-anchor="middle" class="t-faint">0</text><text x="350" y="231" text-anchor="middle" class="t-bad">0</text><text x="390" y="231" text-anchor="middle" class="t-accent">1</text><text x="430" y="231" text-anchor="middle" class="t-faint">0</text><text x="470" y="231" text-anchor="middle" class="t-accent">1</text><text x="510" y="231" text-anchor="middle" class="t-accent">1</text><text x="550" y="231" text-anchor="middle" class="t-faint">0</text>
+          <text x="270" y="271" text-anchor="middle" class="t-faint">0</text><text x="310" y="271" text-anchor="middle" class="t-faint">0</text><text x="350" y="271" text-anchor="middle" class="t-faint">0</text><text x="390" y="271" text-anchor="middle" class="t-faint">0</text><text x="430" y="271" text-anchor="middle" class="t-faint">0</text><text x="470" y="271" text-anchor="middle" class="t-faint">0</text><text x="510" y="271" text-anchor="middle" class="t-faint">0</text><text x="550" y="271" text-anchor="middle" class="t-gold">1</text>
+        </g>
+        <g class="t-dim">
+          <text x="600" y="101">rs2 = 5 (or immediate 5)</text>
+          <text x="600" y="151">rs1 | mask = 0xB6 (already 1)</text>
+          <text x="600" y="191">rs1 &amp; ~mask = 0x96</text>
+          <text x="600" y="231">rs1 ^ mask = 0x96</text>
+          <text x="600" y="271">(rs1 ≫ 5) &amp; 1 = 1</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 14-7.</b> The four Zbs instructions applied to bit 5 of the same value <code>0xB6</code> (only the low 8 bits are shown). The bit position uses only the low log₂(XLEN) bits of rs2, so on RV32 rs2 = 37 also means bit 5. Only <code>bext</code> moves its result down to bit 0, producing 0 or 1.</figcaption>
+    </figure>
+    <p>All four instructions have immediate forms (<code>bseti</code>·<code>bclri</code>·<code>binvi</code>·<code>bexti</code>). Like the shift-immediate instructions, they hold the bit number in the shamt field, and on RV32 encodings with shamt[5] = 1 are reserved. <code>bseti</code>/<code>bclri</code> are especially handy because they can handle bit 11 and above, which the 12-bit immediate of <code>andi</code>/<code>ori</code> cannot reach, in one instruction.</p>
+    <div class="codebox asm" data-title="Setting bit 20 of a device register">li    t0, 1          # Base ISA: 3 instructions (the mask immediate is outside the 12-bit range)
+slli  t0, t0, 20
+or    a0, a0, t0
+
+bseti a0, a0, 20     # Zbs: 1 instruction</div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="playground">
+    <h2>Bit Playground: Try It Yourself</h2>
+    <p>Let's compute the instructions we have seen so far. Click the bits of rs1 (A) and rs2 (B) below to toggle them or type in hex values, pick an instruction, and rd is computed. Result bits that differ from A are outlined in gold. The machine code shown alongside is the RV32 encoding of <code>op a0, a1, a2</code> (<code>op a0, a1</code> for unary instructions).</p>
+    <div class="sim" id="playground-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Bit Playground (RV32)</h3></div>
+      <div class="sim-pad">
+        <div class="playground-operand" id="playground-operand-a">
+          <div class="operand-head"><b>rs1 = A</b><input type="text" id="playground-hex-a" aria-label="Hex value of A" spellcheck="false"><span id="playground-decimal-a"></span></div>
+          <div class="byte-groups" id="playground-bits-a"></div>
+        </div>
+        <div class="playground-operand" id="playground-operand-b">
+          <div class="operand-head"><b>rs2 = B</b><input type="text" id="playground-hex-b" aria-label="Hex value of B" spellcheck="false"><span id="playground-decimal-b"></span></div>
+          <div class="byte-groups" id="playground-bits-b"></div>
+        </div>
+        <div class="operation-formula" id="playground-formula">—</div>
+        <div class="playground-operand">
+          <div class="operand-head"><b>rd</b><span class="mono" id="playground-hex-result"></span></div>
+          <div class="byte-groups" id="playground-bits-result"></div>
+        </div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Instruction</span>
+          <select id="playground-operation">
+            <optgroup label="Zbb · Negated logic"><option value="andn">andn</option><option value="orn">orn</option><option value="xnor">xnor</option></optgroup>
+            <optgroup label="Zbb · Counting"><option value="clz">clz</option><option value="ctz">ctz</option><option value="cpop">cpop</option></optgroup>
+            <optgroup label="Zbb · Rotates and bytes"><option value="rol">rol</option><option value="ror" selected>ror</option><option value="rev8">rev8</option><option value="orc.b">orc.b</option></optgroup>
+            <optgroup label="Zbb · Extension"><option value="sext.b">sext.b</option><option value="sext.h">sext.h</option><option value="zext.h">zext.h</option></optgroup>
+            <optgroup label="Zbb · Min·max"><option value="min">min</option><option value="max">max</option><option value="minu">minu</option><option value="maxu">maxu</option></optgroup>
+            <optgroup label="Zbs · Single bit"><option value="bset">bset</option><option value="bclr">bclr</option><option value="binv">binv</option><option value="bext">bext</option></optgroup>
+            <optgroup label="Zba · Address calculation"><option value="sh1add">sh1add</option><option value="sh2add">sh2add</option><option value="sh3add">sh3add</option></optgroup>
+            <optgroup label="Zbc · Carry-less multiply"><option value="clmul">clmul</option><option value="clmulh">clmulh</option><option value="clmulr">clmulr</option></optgroup>
+          </select>
+        </label>
+        <div class="control"><span>Change values</span><div class="button-row">
+          <button class="button" id="playground-random">Random A</button>
+          <button class="button" id="playground-swap">A ↔ B</button>
+          <button class="button" id="playground-result-to-a">rd → A</button>
+          <button class="button" id="playground-clear">All zeros</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">rd (hex)</span><span class="value" id="playground-readout-hex">—</span></div>
+        <div class="stat"><span class="key">rd (signed)</span><span class="value" id="playground-readout-signed">—</span></div>
+        <div class="stat"><span class="key">Extension</span><span class="value" id="playground-readout-extension">—</span></div>
+        <div class="stat"><span class="key">Machine code</span><span class="value" id="playground-readout-machine">—</span></div>
+      </div>
+      <div class="sim-note">With A = <code>0x12345678</code> and B = 8, compare <code>ror</code> and <code>rol</code>. Press <code>rd → A</code> to apply <code>rev8</code> twice and you get the original value back. Set B to 37 and run <code>bset</code>: bit 5 turns on (because only the low 5 bits are used). Think about why <code>clmul</code> with A = B = <code>0xffffffff</code> gives <code>0x55555555</code>.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="strlen">
+    <h2>Fast strlen with orc.b</h2>
+    <p>The simplest way to find the length of a C string is to read one byte at a time and check whether it is 0. That costs three instructions per character: <code>lbu</code> · <code>addi</code> · <code>bnez</code>. It would be much faster if you could load 4 bytes (8 on RV64) into a register at once and ask in one step, “is there a zero byte in here?” <code>orc.b</code> answers exactly that question. For a chunk with no zero byte, the <code>orc.b</code> result is all ones (= −1), so a single <code>beq</code> settles it.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 336" role="img" aria-label="Finding the position of the first NUL byte with orc.b, not, and ctz">
+        <defs><marker id="strlen-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="24" y="50" class="t t-bold">Memory</text>
+        <text x="24" y="68" class="t-faint">0x1000 → 0x1003</text>
+        <g>
+          <rect x="300" y="36" width="100" height="40" rx="8" class="f-elev"/><text x="350" y="61" text-anchor="middle" class="t-mono">'a' 61</text>
+          <rect x="410" y="36" width="100" height="40" rx="8" class="f-elev"/><text x="460" y="61" text-anchor="middle" class="t-mono">'b' 62</text>
+          <rect x="520" y="36" width="100" height="40" rx="8" class="f-elev"/><text x="570" y="61" text-anchor="middle" class="t-mono">'c' 63</text>
+          <rect x="630" y="36" width="100" height="40" rx="8" class="f-bad-soft"/><text x="680" y="61" text-anchor="middle" class="t-mono">NUL 00</text>
+        </g>
+        <!-- Lines that cross over because of little-endian ordering -->
+        <path d="M350 78 L680 114" class="s-accent flow-dash"/>
+        <path d="M460 78 L570 114" class="s-accent flow-dash"/>
+        <path d="M570 78 L460 114" class="s-accent flow-dash"/>
+        <path d="M680 78 L350 114" class="s-bad flow-dash"/>
+        <text x="760" y="100" class="t-faint">Little-endian:</text>
+        <text x="760" y="116" class="t-faint">first byte at</text>
+        <text x="760" y="132" class="t-faint">the right end</text>
+        <text x="24" y="140" class="t-mono t-bold">lw a2, 0(a1)</text>
+        <text x="24" y="158" class="t-faint">a2 = 0x00636261</text>
+        <g>
+          <rect x="300" y="118" width="100" height="40" rx="8" class="f-bad-soft"/><text x="350" y="143" text-anchor="middle" class="t-mono">00</text>
+          <rect x="410" y="118" width="100" height="40" rx="8" class="f-elev"/><text x="460" y="143" text-anchor="middle" class="t-mono">63</text>
+          <rect x="520" y="118" width="100" height="40" rx="8" class="f-elev"/><text x="570" y="143" text-anchor="middle" class="t-mono">62</text>
+          <rect x="630" y="118" width="100" height="40" rx="8" class="f-elev"/><text x="680" y="143" text-anchor="middle" class="t-mono">61</text>
+        </g>
+        <path d="M515 160 V174" class="s-accent" marker-end="url(#strlen-arrow)"/>
+        <text x="24" y="202" class="t-mono t-bold">orc.b a2, a2</text>
+        <text x="24" y="220" class="t-faint">a2 = 0x00ffffff ≠ −1 → exit loop</text>
+        <g>
+          <rect x="300" y="180" width="100" height="40" rx="8" class="f-surface"/><text x="350" y="205" text-anchor="middle" class="t-mono">00</text>
+          <rect x="410" y="180" width="100" height="40" rx="8" class="f-accent"/><text x="460" y="205" text-anchor="middle" class="t-on-accent">ff</text>
+          <rect x="520" y="180" width="100" height="40" rx="8" class="f-accent"/><text x="570" y="205" text-anchor="middle" class="t-on-accent">ff</text>
+          <rect x="630" y="180" width="100" height="40" rx="8" class="f-accent"/><text x="680" y="205" text-anchor="middle" class="t-on-accent">ff</text>
+        </g>
+        <path d="M515 222 V236" class="s-accent" marker-end="url(#strlen-arrow)"/>
+        <text x="24" y="264" class="t-mono t-bold">not a2, a2</text>
+        <text x="24" y="282" class="t-faint">a2 = 0xff000000</text>
+        <g>
+          <rect x="300" y="242" width="100" height="40" rx="8" class="f-gold blink-highlight"/><text x="350" y="267" text-anchor="middle" class="t-on-accent">ff</text>
+          <rect x="410" y="242" width="100" height="40" rx="8" class="f-surface"/><text x="460" y="267" text-anchor="middle" class="t-mono">00</text>
+          <rect x="520" y="242" width="100" height="40" rx="8" class="f-surface"/><text x="570" y="267" text-anchor="middle" class="t-mono">00</text>
+          <rect x="630" y="242" width="100" height="40" rx="8" class="f-surface"/><text x="680" y="267" text-anchor="middle" class="t-mono">00</text>
+        </g>
+        <path d="M730 300 H300" class="s-gold flow-dash" marker-end="url(#strlen-arrow)"/>
+        <text x="24" y="326" class="t-gold">ctz a2, a2 → 24 (24 zeros from the right),   srli a0, a2, 3 → 3 = strlen("abc")</text>
+      </svg></div>
+      <figcaption><b>Figure 14-8.</b> How <code>orc.b</code> finds the NUL byte (RV32, little-endian). <code>orc.b</code> turns non-NUL bytes into 0xff and the NUL byte into 0x00. Inverting with <code>not</code> leaves 1s only at the NUL position, and <code>ctz</code> counts zeros from the right (the low address) to give the bit position of the first NUL. Dividing by 8 (<code>srli 3</code>) gives the byte position.</figcaption>
+    </figure>
+    <p>The strlen example in the spec's appendix builds on this idea and adds handling for a start address that is not aligned (shifting the first chunk to discard the leading bytes). The core loop is only four instructions.</p>
+    <div class="codebox asm" data-title="Core loop of the spec appendix's strlen (REG_L is lw on RV32, ld on RV64)">.Lloop:
+        REG_L  a2, SZREG(a1)     # Load the next chunk (4 or 8 bytes)
+        addi   a1, a1, SZREG
+        orc.b  a2, a2            # Non-NUL byte → 0xff, NUL → 0x00
+        beq    a2, a4, .Lloop    # a4 = -1: all 0xff means no NUL → keep going
+.Lepilogue:
+        not    a2, a2            # Only the NUL position becomes 0xff
+        ctz    a2, a2            # Little-endian: low address = low bits
+        ...
+        srli   a2, a2, 3         # Bit position → byte position</div>
+    <div class="sim" id="strlen-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Finding the End of a String with orc.b</h3></div>
+      <div class="sim-view"><canvas id="strlen-canvas"></canvas></div>
+      <div class="step-description" id="strlen-description">Press <b>Step</b> or <b>Auto play</b> to begin.</div>
+      <div class="sim-controls">
+        <label class="control"><span>String (ASCII, up to 19 chars)</span><input type="text" id="strlen-text" value="Hello, RISC-V" maxlength="19" spellcheck="false"></label>
+        <div class="control"><span>XLEN</span><div class="segmented" id="strlen-xlen"><button data-value="4" class="on">RV32 (4 bytes)</button><button data-value="8">RV64 (8 bytes)</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row">
+          <button class="button primary" id="strlen-step">Step</button>
+          <button class="button" id="strlen-play">Auto play</button>
+          <button class="button" id="strlen-reset">Reset</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Chunks read</span><span class="value" id="strlen-readout-chunks">0</span></div>
+        <div class="stat"><span class="key">Byte loop (3 × bytes)</span><span class="value" id="strlen-readout-byte-loop">—</span></div>
+        <div class="stat"><span class="key">orc.b loop (4 × chunks)</span><span class="value" id="strlen-readout-chunk-loop">—</span></div>
+        <div class="stat"><span class="key">strlen result</span><span class="value" id="strlen-readout-length">?</span></div>
+      </div>
+      <div class="sim-note">This assumes the string starts aligned and counts only the instructions in the loop body. Make the string length a multiple of 4 (for example, 8 characters) to see the case where the NUL lands at the very start of a new chunk. Also notice that the bytes after the NUL (gray x) do not affect the result, whatever they are.</div>
+    </div>
+    <div class="callout tip"><strong>In strcmp, rev8 is the perfect partner</strong><p>The strcmp example in the spec's appendix compares two strings a word at a time, and when it finds words that differ it uses <code>rev8</code> to flip both into big-endian order, then compares them with a single <code>sltu</code>. Reversing the byte order makes lexicographic comparison, where “earlier characters matter more,” identical to integer comparison.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zbc">
+    <h2>Zbc: Carry-Less Multiplication</h2>
+    <p>Ordinary multiplication <b>adds</b> the partial products. When 1 + 1 occurs in the same position, a carry propagates to the next position up. <span class="term">Carry-less multiplication</span><span class="english">(clmul)</span> <b>XORs</b> the partial products instead: 1 ⊕ 1 = 0, and there is no carry. This is exactly polynomial multiplication with coefficients of only 0 and 1, that is, over GF(2). Just read bit k as the coefficient of xᵏ.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Comparing 1011 times 0110 with ordinary and carry-less multiplication">
+        <text x="210" y="22" text-anchor="middle" class="t t-bold">Ordinary multiply  11 × 6</text>
+        <text x="630" y="22" text-anchor="middle" class="t t-bold">Carry-less multiply  clmul(11, 6)</text>
+        <rect x="264" y="34" width="36" height="210" rx="6" class="f-gold-soft"/>
+        <rect x="684" y="34" width="36" height="210" rx="6" class="f-gold-soft"/>
+        <g class="t-mono" style="font-size:15px">
+          <!-- Left panel: center of column k = 354 - 36k -->
+          <text x="60" y="56" class="t-dim">A</text>
+          <text x="246" y="56" text-anchor="middle">1</text><text x="282" y="56" text-anchor="middle">0</text><text x="318" y="56" text-anchor="middle">1</text><text x="354" y="56" text-anchor="middle">1</text>
+          <text x="60" y="84" class="t-dim">× B</text>
+          <text x="246" y="84" text-anchor="middle">0</text><text x="282" y="84" text-anchor="middle">1</text><text x="318" y="84" text-anchor="middle">1</text><text x="354" y="84" text-anchor="middle">0</text>
+          <line x1="130" y1="94" x2="372" y2="94" stroke="var(--border)"/>
+          <text x="60" y="116" class="t-faint" style="font-size:12px">B₀=0</text>
+          <text x="246" y="116" text-anchor="middle" class="t-faint">0</text><text x="282" y="116" text-anchor="middle" class="t-faint">0</text><text x="318" y="116" text-anchor="middle" class="t-faint">0</text><text x="354" y="116" text-anchor="middle" class="t-faint">0</text>
+          <text x="60" y="144" class="t-faint" style="font-size:12px">B₁=1: A≪1</text>
+          <text x="210" y="144" text-anchor="middle">1</text><text x="246" y="144" text-anchor="middle">0</text><text x="282" y="144" text-anchor="middle">1</text><text x="318" y="144" text-anchor="middle">1</text><text x="354" y="144" text-anchor="middle" class="t-faint">0</text>
+          <text x="60" y="172" class="t-faint" style="font-size:12px">B₂=1: A≪2</text>
+          <text x="174" y="172" text-anchor="middle">1</text><text x="210" y="172" text-anchor="middle">0</text><text x="246" y="172" text-anchor="middle">1</text><text x="282" y="172" text-anchor="middle">1</text><text x="318" y="172" text-anchor="middle" class="t-faint">0</text><text x="354" y="172" text-anchor="middle" class="t-faint">0</text>
+          <text x="60" y="200" class="t-faint" style="font-size:12px">B₃=0</text>
+          <text x="246" y="200" text-anchor="middle" class="t-faint">0</text><text x="282" y="200" text-anchor="middle" class="t-faint">0</text><text x="318" y="200" text-anchor="middle" class="t-faint">0</text><text x="354" y="200" text-anchor="middle" class="t-faint">0</text>
+          <line x1="130" y1="212" x2="372" y2="212" stroke="var(--border)"/>
+          <text x="60" y="236" class="t-dim">Sum (+)</text>
+          <text x="138" y="236" text-anchor="middle" class="t-accent">1</text><text x="174" y="236" text-anchor="middle" class="t-accent">0</text><text x="210" y="236" text-anchor="middle" class="t-accent">0</text><text x="246" y="236" text-anchor="middle" class="t-accent">0</text><text x="282" y="236" text-anchor="middle" class="t-accent">0</text><text x="318" y="236" text-anchor="middle" class="t-accent">1</text><text x="354" y="236" text-anchor="middle" class="t-accent">0</text>
+          <!-- Right panel: center of column k = 774 - 36k -->
+          <text x="480" y="56" class="t-dim">A</text>
+          <text x="666" y="56" text-anchor="middle">1</text><text x="702" y="56" text-anchor="middle">0</text><text x="738" y="56" text-anchor="middle">1</text><text x="774" y="56" text-anchor="middle">1</text>
+          <text x="480" y="84" class="t-dim">× B</text>
+          <text x="666" y="84" text-anchor="middle">0</text><text x="702" y="84" text-anchor="middle">1</text><text x="738" y="84" text-anchor="middle">1</text><text x="774" y="84" text-anchor="middle">0</text>
+          <line x1="550" y1="94" x2="792" y2="94" stroke="var(--border)"/>
+          <text x="480" y="116" class="t-faint" style="font-size:12px">B₀=0</text>
+          <text x="666" y="116" text-anchor="middle" class="t-faint">0</text><text x="702" y="116" text-anchor="middle" class="t-faint">0</text><text x="738" y="116" text-anchor="middle" class="t-faint">0</text><text x="774" y="116" text-anchor="middle" class="t-faint">0</text>
+          <text x="480" y="144" class="t-faint" style="font-size:12px">B₁=1: A≪1</text>
+          <text x="630" y="144" text-anchor="middle">1</text><text x="666" y="144" text-anchor="middle">0</text><text x="702" y="144" text-anchor="middle">1</text><text x="738" y="144" text-anchor="middle">1</text><text x="774" y="144" text-anchor="middle" class="t-faint">0</text>
+          <text x="480" y="172" class="t-faint" style="font-size:12px">B₂=1: A≪2</text>
+          <text x="594" y="172" text-anchor="middle">1</text><text x="630" y="172" text-anchor="middle">0</text><text x="666" y="172" text-anchor="middle">1</text><text x="702" y="172" text-anchor="middle">1</text><text x="738" y="172" text-anchor="middle" class="t-faint">0</text><text x="774" y="172" text-anchor="middle" class="t-faint">0</text>
+          <text x="480" y="200" class="t-faint" style="font-size:12px">B₃=0</text>
+          <text x="666" y="200" text-anchor="middle" class="t-faint">0</text><text x="702" y="200" text-anchor="middle" class="t-faint">0</text><text x="738" y="200" text-anchor="middle" class="t-faint">0</text><text x="774" y="200" text-anchor="middle" class="t-faint">0</text>
+          <line x1="550" y1="212" x2="792" y2="212" stroke="var(--border)"/>
+          <text x="480" y="236" class="t-dim">XOR (⊕)</text>
+          <text x="594" y="236" text-anchor="middle" class="t-teal">1</text><text x="630" y="236" text-anchor="middle" class="t-teal">1</text><text x="666" y="236" text-anchor="middle" class="t-teal">1</text><text x="702" y="236" text-anchor="middle" class="t-teal">0</text><text x="738" y="236" text-anchor="middle" class="t-teal">1</text><text x="774" y="236" text-anchor="middle" class="t-teal">0</text>
+        </g>
+        <text x="210" y="262" text-anchor="middle" class="t-dim">= 1000010₂ = 66  (1+1 at bit 2 makes a carry)</text>
+        <text x="630" y="262" text-anchor="middle" class="t-dim">= 111010₂ = 58  (1⊕1 at bit 2 = 0, no carry)</text>
+        <text x="430" y="290" text-anchor="middle" class="t-accent">As polynomials: (x³ + x + 1)(x² + x) = x⁵ + x⁴ + x³ + x   — the two x² terms cancel</text>
+      </svg></div>
+      <figcaption><b>Figure 14-9.</b> Adding the same partial products gives ordinary multiplication; XORing them gives carry-less multiplication. In the gold column (bit 2), two 1s meet. In ordinary multiplication the carry ripples upward and changes the whole result, but in carry-less multiplication only that position becomes 0 and that is the end of it.</figcaption>
+    </figure>
+    <p>The carry-less product of two XLEN-bit numbers is up to 2·XLEN − 1 bits wide. Zbc slices it three ways.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Result (from the 2·XLEN-bit product P)</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>clmul</td><td>P[XLEN−1 : 0] — low half</td><td>GHASH in GCM, CRC</td></tr>
+        <tr><td>clmulh</td><td>P[2·XLEN−1 : XLEN] — high half</td><td>Paired with clmul for the full product</td></tr>
+        <tr><td>clmulr</td><td>P[2·XLEN−2 : XLEN−1] — “reversed” half</td><td>Bit-reflected CRCs (not in Zbkc)</td></tr>
+      </tbody>
+    </table></div>
+    <p>The r in <code>clmulr</code> stands for reversed. According to the spec's note, this instruction is equivalent to “bit-reversing both inputs, performing <code>clmul</code>, and bit-reversing the result.” It can be used directly, with no bit reversal, to compute CRCs for protocols that transmit bits LSB first, such as Ethernet's CRC-32.</p>
+    <div class="sim" id="clmul-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Ordinary vs. Carry-Less Multiplication (8-bit)</h3></div>
+      <div class="sim-pad">
+        <div class="operand-bits">
+          <div><div class="label">A (<span class="mono" id="clmul-value-a"></span>)</div><div class="bit-row" id="clmul-bits-a"></div></div>
+          <div><div class="label">B (<span class="mono" id="clmul-value-b"></span>)</div><div class="bit-row" id="clmul-bits-b"></div></div>
+        </div>
+        <div class="multiply-panels">
+          <div class="multiply-panel"><h4>Ordinary: add the partial products (mul)</h4><div class="multiply-grid" id="clmul-grid-normal"></div></div>
+          <div class="multiply-panel"><h4>Carry-less: XOR the partial products (clmul)</h4><div class="multiply-grid" id="clmul-grid-carryless"></div></div>
+        </div>
+      </div>
+      <div class="step-description" id="clmul-description">Click bits to set A·B, then press <b>Next partial product</b>.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Progress</span><div class="button-row">
+          <button class="button primary" id="clmul-step">Next partial product</button>
+          <button class="button" id="clmul-all">Show all</button>
+          <button class="button" id="clmul-reset">Reset</button>
+        </div></div>
+        <div class="control"><span>Examples</span><div class="button-row">
+          <button class="button" id="clmul-example-figure">11 × 6</button>
+          <button class="button" id="clmul-example-square">0xff × 0xff</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">A × B</span><span class="value" id="clmul-readout-product">—</span></div>
+        <div class="stat"><span class="key">clmul(A, B)</span><span class="value" id="clmul-readout-carryless">—</span></div>
+        <div class="stat"><span class="key">Bits that differ</span><span class="value" id="clmul-readout-difference">—</span></div>
+      </div>
+      <div class="sim-note">Look at the <b>0xff × 0xff</b> example. The ordinary product is 0xfe01, but the carry-less product is 0x5555. The carry-less product of a value with itself (its square) always looks like the original bits with zeros inserted between them. That is because every cross term appears twice and is cancelled by XOR.</div>
+    </div>
+    <div class="callout deep"><strong>Why CRC and AES-GCM need it</strong><p>A CRC treats the message as a polynomial over GF(2) and takes the remainder after dividing by the generator polynomial. With Barrett reduction, this division turns into a few carry-less multiplications, so you no longer need a shift·XOR loop per bit or large table lookups. GHASH, which produces the authentication tag in AES-GCM, is multiplication in GF(2¹²⁸), and the 128-bit multiplication is computed by splitting it into 64-bit (or 32-bit) <code>clmul</code>/<code>clmulh</code> pieces. Because no table lookups are used, the risk of leaking the key through cache timing also disappears. That is why the crypto extension Zbkc contains only <code>clmul</code>·<code>clmulh</code>, the ones GHASH needs.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="crypto">
+    <h2>Scalar Cryptography Zk*: AES · SHA-2 · SM4 · SM3</h2>
+    <p>The scalar cryptography extensions (v1.0.1) are a collection of instructions for running standard cryptographic algorithms quickly and safely using only the integer registers. They operate on 32-bit·64-bit integer registers so that even small cores without a vector unit can use them. The spec splits the extensions finely by use case. Because some uses, such as TLS 1.3's GCM mode, never need decryption, AES encryption (Zkne) and decryption (Zknd) are separate; and because different countries require different algorithms, the NIST family and the Chinese ShangMi (SM) family are separate too.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Composition of the Zk, Zkn, and Zks bundle extensions">
+        <rect x="208" y="20" width="104" height="44" rx="10" class="f-accent"/><text x="260" y="47" text-anchor="middle" class="t-on-accent" style="font-size:16px">Zk</text>
+        <rect x="650" y="20" width="104" height="44" rx="10" class="f-violet-soft"/><text x="702" y="47" text-anchor="middle" class="t t-bold" style="font-size:16px">Zks</text>
+        <path d="M260 64 L152 110" class="s-accent"/><path d="M260 64 L292 110" class="s-accent"/><path d="M260 64 L432 110" class="s-accent"/>
+        <rect x="100" y="110" width="104" height="44" rx="10" class="f-accent-soft"/><text x="152" y="130" text-anchor="middle" class="t t-bold">Zkn</text><text x="152" y="147" text-anchor="middle" class="t-faint">NIST set</text>
+        <rect x="240" y="110" width="104" height="44" rx="10" class="f-teal-soft"/><text x="292" y="130" text-anchor="middle" class="t t-bold">Zkr</text><text x="292" y="147" text-anchor="middle" class="t-faint">entropy src</text>
+        <rect x="380" y="110" width="104" height="44" rx="10" class="f-teal-soft"/><text x="432" y="130" text-anchor="middle" class="t t-bold">Zkt</text><text x="432" y="147" text-anchor="middle" class="t-faint">const. time</text>
+        <g class="s-gold">
+          <path d="M152 154 L62 210"/><path d="M152 154 L156 210"/><path d="M152 154 L250 210"/>
+          <path d="M152 154 L372 210"/><path d="M152 154 L466 210"/><path d="M152 154 L560 210"/>
+        </g>
+        <g class="s-line">
+          <path d="M702 64 L372 210" stroke-dasharray="5 4"/><path d="M702 64 L466 210" stroke-dasharray="5 4"/><path d="M702 64 L560 210" stroke-dasharray="5 4"/>
+          <path d="M702 64 L692 210"/><path d="M702 64 L786 210"/>
+        </g>
+        <g>
+          <rect x="20" y="210" width="84" height="52" rx="10" class="f-gold-soft"/><text x="62" y="232" text-anchor="middle" class="t t-bold">Zkne</text><text x="62" y="251" text-anchor="middle" class="t-faint">AES enc.</text>
+          <rect x="114" y="210" width="84" height="52" rx="10" class="f-gold-soft"/><text x="156" y="232" text-anchor="middle" class="t t-bold">Zknd</text><text x="156" y="251" text-anchor="middle" class="t-faint">AES dec.</text>
+          <rect x="208" y="210" width="84" height="52" rx="10" class="f-gold-soft"/><text x="250" y="232" text-anchor="middle" class="t t-bold">Zknh</text><text x="250" y="251" text-anchor="middle" class="t-faint">SHA-2</text>
+          <rect x="330" y="210" width="84" height="52" rx="10" class="f-elev"/><text x="372" y="232" text-anchor="middle" class="t t-bold">Zbkb</text><text x="372" y="251" text-anchor="middle" class="t-faint">bit-manip</text>
+          <rect x="424" y="210" width="84" height="52" rx="10" class="f-elev"/><text x="466" y="232" text-anchor="middle" class="t t-bold">Zbkc</text><text x="466" y="251" text-anchor="middle" class="t-faint">clmul</text>
+          <rect x="518" y="210" width="84" height="52" rx="10" class="f-elev"/><text x="560" y="232" text-anchor="middle" class="t t-bold">Zbkx</text><text x="560" y="251" text-anchor="middle" class="t-faint">xperm</text>
+          <rect x="650" y="210" width="84" height="52" rx="10" class="f-violet-soft"/><text x="692" y="232" text-anchor="middle" class="t t-bold">Zksed</text><text x="692" y="251" text-anchor="middle" class="t-faint">SM4</text>
+          <rect x="744" y="210" width="84" height="52" rx="10" class="f-violet-soft"/><text x="786" y="232" text-anchor="middle" class="t t-bold">Zksh</text><text x="786" y="251" text-anchor="middle" class="t-faint">SM3</text>
+        </g>
+        <text x="430" y="290" text-anchor="middle" class="t-dim">Zk = Zkn + Zkr + Zkt.  Zks is a separate bundle not in Zk; Zkn and Zks share the three Zbk* extensions.</text>
+      </svg></div>
+      <figcaption><b>Figure 14-10.</b> The bundle structure of the scalar cryptography extensions. A core that claims to support a bundle name (Zkn·Zks·Zk) must implement every extension hanging below it.</figcaption>
+    </figure>
+
+    <h3>AES: Different Strategies for RV32 and RV64</h3>
+    <p>One AES round consists of SubBytes (S-box substitution) → ShiftRows (row rotation) → MixColumns (column mixing) → AddRoundKey (key XOR). Two designs emerged, depending on how the 128-bit state is held in registers.</p>
+    <ul>
+      <li><b>RV32 (<code>aes32esi</code>·<code>aes32esmi</code>·<code>aes32dsi</code>·<code>aes32dsmi</code>)</b> — processes one byte at a time. A 2-bit immediate <code>bs</code> selects one byte of rs2 and passes it through the S-box (<code>…smi</code> also computes that byte's share of MixColumns), then rotates it by <code>bs × 8</code> and XORs it into rs1. It is the software “T-table” technique moved into hardware.</li>
+      <li><b>RV64 (<code>aes64es</code>·<code>aes64esm</code>·<code>aes64ds</code>·<code>aes64dsm</code>·<code>aes64im</code>·<code>aes64ks1i</code>·<code>aes64ks2</code>)</b> — holds the entire state (128 bits) in two 64-bit registers, and one instruction produces half (64 bits) of the next round's state. Using the same instruction twice, with the register order swapped, completes a round.</li>
+    </ul>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Data flow of aes32esi">
+        <defs><marker id="aes-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <text x="40" y="26" class="t-dim">rs2 (one column of the input state)</text>
+        <rect x="40" y="36" width="74" height="40" rx="8" class="f-elev"/><text x="77" y="61" text-anchor="middle" class="t-mono">b3</text>
+        <rect x="120" y="36" width="74" height="40" rx="8" class="f-gold-soft blink-highlight"/><text x="157" y="61" text-anchor="middle" class="t-mono t-bold">b2</text>
+        <rect x="200" y="36" width="74" height="40" rx="8" class="f-elev"/><text x="237" y="61" text-anchor="middle" class="t-mono">b1</text>
+        <rect x="280" y="36" width="74" height="40" rx="8" class="f-elev"/><text x="317" y="61" text-anchor="middle" class="t-mono">b0</text>
+        <text x="370" y="61" class="t-gold">← byte selected by bs = 2</text>
+        <path d="M157 78 V118" class="s-gold flow-dash" marker-end="url(#aes-arrow)"/>
+        <rect x="100" y="120" width="120" height="54" rx="10" class="f-gold-soft"/><text x="160" y="143" text-anchor="middle" class="t t-bold">S-box</text><text x="160" y="162" text-anchor="middle" class="t-faint">SubBytes</text>
+        <path d="M220 147 H296" class="s-gold flow-dash" marker-end="url(#aes-arrow)"/>
+        <rect x="298" y="120" width="150" height="54" rx="10" class="f-elev"/><text x="373" y="143" text-anchor="middle" class="t-mono">0x000000‖S</text><text x="373" y="162" text-anchor="middle" class="t-faint">widen to 32 bits</text>
+        <path d="M448 147 H488" class="s-gold flow-dash" marker-end="url(#aes-arrow)"/>
+        <rect x="490" y="120" width="150" height="54" rx="10" class="f-violet-soft"/><text x="565" y="143" text-anchor="middle" class="t t-bold">rol (bs × 8)</text><text x="565" y="162" text-anchor="middle" class="t-faint">= rotate by 16</text>
+        <path d="M640 147 H674" class="s-gold flow-dash" marker-end="url(#aes-arrow)"/>
+        <circle cx="700" cy="147" r="24" class="f-accent-soft"/><text x="700" y="155" text-anchor="middle" class="t-accent" style="font-size:22px">⊕</text>
+        <rect x="650" y="30" width="100" height="44" rx="8" class="f-elev"/><text x="700" y="50" text-anchor="middle" class="t-mono">rs1</text><text x="700" y="66" text-anchor="middle" class="t-faint" style="font-size:11px">acc. · round key</text>
+        <path d="M700 76 V120" class="s-accent flow-dash" marker-end="url(#aes-arrow)"/>
+        <path d="M700 172 V208" class="s-accent flow-dash" marker-end="url(#aes-arrow)"/>
+        <rect x="650" y="210" width="100" height="44" rx="8" class="f-accent"/><text x="700" y="237" text-anchor="middle" class="t-on-accent">rd</text>
+        <text x="40" y="222" class="t-dim">aes32esi: rotate the S-box output as-is and XOR (final round)</text>
+        <text x="40" y="246" class="t-dim">aes32esmi: also apply that byte's share of MixColumns after the S-box (middle rounds)</text>
+        <text x="40" y="270" class="t-dim">Pick bytes from different input columns and accumulate four times with bs = 0·1·2·3</text>
+        <text x="40" y="290" class="t-dim">to complete one column (32 bits) of the output state.</text>
+      </svg></div>
+      <figcaption><b>Figure 14-11.</b> Data flow of <code>aes32esi rd, rs1, rs2, bs</code> (the spec's Sail code drawn as a figure). The S-box is a hardware table lookup, but the spec insists that this instruction's execution time must not depend on the data. The goal is to eliminate the problem of software table lookups leaking the key through cache timing.</figcaption>
+    </figure>
+    <div class="codebox asm" data-title="One RV64 AES middle round (from the spec's Note To Software Developers)">aes64esm t2, t0, t1      # t0·t1 = current state, t2·t3 = next state
+aes64esm t3, t1, t0      # The second one swaps the register order
+# Then add the round key with xor</div>
+
+    <h3>SHA-2: Sigma Functions in One Instruction</h3>
+    <p>The message schedule and compression steps of SHA-256 repeatedly call four functions built from two or three rotates and XORs. Even with Zbb's <code>ror</code>, each function costs about 3 rotates + 2 XORs = 5 instructions; Zknh reduces it to one.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Computation (32-bit)</th><th>SHA-256 notation</th></tr></thead>
+      <tbody>
+        <tr><td>sha256sig0</td><td>ror(x,7) ⊕ ror(x,18) ⊕ (x ≫ 3)</td><td>σ₀ (message schedule)</td></tr>
+        <tr><td>sha256sig1</td><td>ror(x,17) ⊕ ror(x,19) ⊕ (x ≫ 10)</td><td>σ₁ (message schedule)</td></tr>
+        <tr><td>sha256sum0</td><td>ror(x,2) ⊕ ror(x,13) ⊕ ror(x,22)</td><td>Σ₀ (compression)</td></tr>
+        <tr><td>sha256sum1</td><td>ror(x,6) ⊕ ror(x,11) ⊕ ror(x,25)</td><td>Σ₁ (compression)</td></tr>
+      </tbody>
+    </table></div>
+    <p>For SHA-512, RV64 has four 64-bit instructions of the same shape (<code>sha512sig0</code> and so on), while RV32 has six that compute a 64-bit value split across two registers (<code>sha512sig0h/l</code>, <code>sha512sig1h/l</code>, <code>sha512sum0r</code>, <code>sha512sum1r</code>).</p>
+
+    <h3>SM4 · SM3 and the Zbk* Helper Instructions</h3>
+    <p>The Chinese standard block cipher SM4 uses the same round function for encryption and decryption, so it gets a single extension (Zksed: <code>sm4ed</code>, <code>sm4ks</code>). The structure matches the RV32 AES instructions: <code>bs</code> selects one byte, which goes through the S-box and a linear transform, is rotated, and is XORed into rs1. Zksh, for the SM3 hash, turns each of the permutation functions P0 (<code>x ⊕ rol(x,9) ⊕ rol(x,17)</code>) and P1 (<code>x ⊕ rol(x,15) ⊕ rol(x,23)</code>) into a single instruction.</p>
+    <p>The crypto bit-manipulation extensions are used like this. Zbkb's <code>pack</code>·<code>packh</code> gather byte strings into words, <code>brev8</code> fixes the bit order for GHASH, and the RV32-only <code>zip</code>·<code>unzip</code> are used to emulate SHA-3's 64-bit rotates with a pair of 32-bit registers. Zbkx's <code>xperm4</code>·<code>xperm8</code> perform a “table lookup inside a register,” picking 4-bit·8-bit elements from a small table held in a register. This lets you implement an S-box without memory table lookups, so execution time does not depend on secret values. As examples of 8-bit S-boxes that can be implemented this way, the spec lists AES, SM4, Japan's Camellia, and <b>Korea's ARIA</b>.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="entropy-timing">
+    <h2>Zkr Entropy Source and Zkt Constant Time</h2>
+    <p>Good algorithms alone do not make cryptography complete. You need unpredictable <b>random numbers</b>, and secrets must not leak through <b>timing</b> while you compute. The last two pieces of the scalar cryptography extensions take care of these two.</p>
+    <h3>The seed CSR: Hardware Entropy, 16 Bits at a Time</h3>
+    <p>Zkr defines the unprivileged CSR <code>seed</code> at address <b>0x015</b>. It hands out entropy gathered from a physical noise source, 16 bits at a time. Rather than using this value directly as a random number, the spec recommends conditioning it with SHA-2 or similar and then using it as the seed of a deterministic random bit generator such as an AES-based CTR_DRBG.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 160" role="img" aria-label="Bit layout of the seed CSR">
+        <g class="t-faint" style="font-size:11px">
+          <text x="52" y="28">31</text><text x="96" y="28" text-anchor="end">30</text>
+          <text x="100" y="28">29</text><text x="240" y="28" text-anchor="end">24</text>
+          <text x="244" y="28">23</text><text x="432" y="28" text-anchor="end">16</text>
+          <text x="436" y="28">15</text><text x="816" y="28" text-anchor="end">0</text>
+        </g>
+        <rect x="50" y="36" width="48" height="54" class="f-gold-soft"/><text x="74" y="60" text-anchor="middle" class="t t-bold" style="font-size:13px">OPST</text><text x="74" y="78" text-anchor="middle" class="t-faint" style="font-size:11px">status</text>
+        <rect x="98" y="36" width="144" height="54" class="f-surface"/><text x="170" y="60" text-anchor="middle" class="t-dim">reserved</text><text x="170" y="78" text-anchor="middle" class="t-faint">for the standard</text>
+        <rect x="242" y="36" width="192" height="54" class="f-surface"/><text x="338" y="60" text-anchor="middle" class="t-dim">custom</text><text x="338" y="78" text-anchor="middle" class="t-faint">free use (experiments)</text>
+        <rect x="434" y="36" width="384" height="54" class="f-ok-soft"/><text x="626" y="60" text-anchor="middle" class="t t-bold">entropy</text><text x="626" y="78" text-anchor="middle" class="t-faint">16 bits, valid only when OPST = ES16</text>
+        <text x="50" y="122" class="t-mono">csrrw a0, seed, x0   → a0 = 0x8000ABCD : OPST = 10 (ES16), entropy = 0xABCD</text>
+        <text x="50" y="148" class="t-dim">Read-only forms (e.g., csrrs/csrrc with rs1 = x0) raise an illegal-instruction exception. Writes are ignored.</text>
+      </svg></div>
+      <figcaption><b>Figure 14-12.</b> Bit layout of the <code>seed</code> CSR (0x015). It is a wipe-on-read CSR, which erases its entropy when read, so the standard way to read it is <code>csrrw rd, seed, x0</code>, which “reads and writes together.” When OPST is not ES16, the entropy field must be 0.</figcaption>
+    </figure>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 350" role="img" aria-label="OPST state transitions of the seed CSR">
+        <defs>
+          <marker id="entropy-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="entropy-arrow-alarm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="entropy-arrow-fatal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <path id="entropy-poll-loop" d="M300 165 C400 135 460 135 560 165 L560 188 C460 215 400 215 300 188 Z"/>
+        </defs>
+        <text x="450" y="14" text-anchor="middle" class="t-dim">reset</text>
+        <path d="M450 18 V38" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <!-- State boxes -->
+        <rect x="365" y="40" width="130" height="50" rx="10" class="f-teal-soft"/><text x="430" y="62" text-anchor="middle" class="t t-bold">BIST</text><text x="430" y="80" text-anchor="middle" class="t-faint">OPST = 00</text>
+        <rect x="170" y="150" width="130" height="50" rx="10" class="f-gold-soft"/><text x="235" y="172" text-anchor="middle" class="t t-bold">WAIT</text><text x="235" y="190" text-anchor="middle" class="t-faint">OPST = 01</text>
+        <rect x="560" y="150" width="130" height="50" rx="10" class="f-ok-soft pulse"/><text x="625" y="172" text-anchor="middle" class="t t-bold">ES16</text><text x="625" y="190" text-anchor="middle" class="t-faint">OPST = 10</text>
+        <rect x="365" y="262" width="130" height="50" rx="10" class="f-bad-soft"/><text x="430" y="284" text-anchor="middle" class="t t-bold">DEAD</text><text x="430" y="302" text-anchor="middle" class="t-faint">OPST = 11</text>
+        <!-- Normal transitions -->
+        <path d="M398 92 L272 148" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <path d="M462 92 L588 148" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <path d="M300 165 C400 135 460 135 556 164" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <path d="M560 188 C460 215 400 215 304 189" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <!-- Non-fatal alarms -->
+        <path d="M195 148 C195 90 290 62 362 60" class="s-accent s-dashed" marker-end="url(#entropy-arrow-alarm)"/>
+        <path d="M665 148 C665 90 570 62 498 60" class="s-accent s-dashed" marker-end="url(#entropy-arrow-alarm)"/>
+        <path d="M382 40 C368 14 412 12 404 38" class="s-accent s-dashed" marker-end="url(#entropy-arrow-alarm)"/>
+        <text x="690" y="100" class="t-accent" style="font-size:12.5px">Non-fatal alarm</text>
+        <text x="690" y="118" class="t-faint">(logged, keeps going)</text>
+        <!-- Fatal errors -->
+        <path d="M262 202 L398 260" class="s-bad s-dashed" marker-end="url(#entropy-arrow-fatal)"/>
+        <path d="M598 202 L462 260" class="s-bad s-dashed" marker-end="url(#entropy-arrow-fatal)"/>
+        <path d="M372 90 C110 110 100 300 362 292" class="s-bad s-dashed" marker-end="url(#entropy-arrow-fatal)"/>
+        <text x="40" y="250" class="t-bad" style="font-size:13px">Fatal error</text>
+        <!-- Self transitions -->
+        <path d="M222 202 C210 238 262 238 250 203" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <path d="M612 202 C600 238 652 238 640 203" class="s-line" marker-end="url(#entropy-arrow)"/>
+        <path d="M418 314 C406 344 456 344 444 315" class="s-bad" marker-end="url(#entropy-arrow-fatal)"/>
+        <text x="470" y="338" class="t-bad" style="font-size:12px">Once DEAD, always DEAD</text>
+        <text x="702" y="172" class="t-ok">16-bit entropy</text>
+        <text x="702" y="190" class="t-ok">valid!</text>
+        <text x="40" y="160" class="t-faint">Entropy not</text>
+        <text x="40" y="176" class="t-faint">gathered yet</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="4s" begin="-1s" repeatCount="indefinite"><mpath href="#entropy-poll-loop"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 14-13.</b> OPST state transitions of <code>seed</code> (adapted from the spec's “Entropy Source state transition diagram”). Normally it moves back and forth between WAIT (nothing yet) and ES16 (16 valid bits) (the gold dot). BIST is the self-test right after reset; returning to BIST during operation signals a non-fatal alarm. DEAD is an unrecoverable error.</figcaption>
+    </figure>
+    <div class="codebox asm" data-title="Getting 16 bits of entropy from seed (M-mode, or a mode granted access)">poll:   csrrw  t0, seed, x0      # Read while writing → the entropy read is wiped
+        srli   t1, t0, 30        # t1 = OPST
+        li     t2, 2             # ES16 = 0b10
+        beq    t1, t2, got
+        li     t2, 3             # DEAD = 0b11
+        beq    t1, t2, fatal     # Unrecoverable: report and stop
+        j      poll              # BIST·WAIT: try again shortly
+got:    zext.h t0, t0            # The low 16 bits are the entropy (zext.h is Zbb)</div>
+    <p>By default, <code>seed</code> is accessible only in M-mode. To let S- and U-mode use it, M-mode must enable the SSEED·USEED fields of the <code>mseccfg</code> CSR; otherwise an illegal-instruction exception occurs. For an operating system inside a virtual machine, the hypervisor can trap this access and supply values emulated by a software random number generator (the spec's “virtual entropy source,” with at least a 256-bit security level).</p>
+
+    <h3>Zkt: A Promise That Execution Time Does Not Depend on Data</h3>
+    <p>A timing attack recovers a secret key from nothing more than “how long the computation took.” If a multiplier finishes early when it sees a 0, or if a branch direction or memory address changes depending on a secret value, timing differences appear. Cryptographic library developers have long written code <b>assuming</b> that “this instruction is probably constant-time.” Zkt turns that assumption into a promise in the spec.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>On the Zkt list (data-independent timing, if implemented)</th><th>Not on the list</th></tr></thead>
+      <tbody>
+        <tr><td>RVI arithmetic·logic·shifts·<code>slt*</code>, <code>lui</code>·<code>auipc</code>·<code>addi</code>, etc.</td><td>Loads·stores, conditional branches</td></tr>
+        <tr><td>M's multiplies (<code>mul</code>·<code>mulh</code>·<code>mulhsu</code>·<code>mulhu</code>·<code>mulw</code>)</td><td>Division·remainder (<code>div</code>·<code>rem</code> …)</td></tr>
+        <tr><td>The corresponding compressed instructions in C; Zcb's <code>c.mul</code>·<code>c.not</code>·<code>c.zext.b</code></td><td>Floating-point F·D·Q</td></tr>
+        <tr><td>All of Zbkb·Zbkc·Zbkx, every Zk* crypto instruction</td><td>Zicsr·Zifencei, HINT encodings</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“The Zkt extension attests that the machine has data-independent execution time for a safe subset of instructions. … Zkt does not define a set of instructions available in the core; it just restricts the behaviour of certain instructions if those are implemented.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html" target="_blank" rel="noopener">Volume I, Scalar Cryptography — Zkt</a> — Zkt is not a set of new instructions but a promise about the “timing properties” of existing ones. That is why even a simple RV32I core with no multiplier can satisfy Zkt.</p></div>
+    <div class="callout warn"><strong>What Zkt does not prevent</strong><p>Zkt promises only the execution time of individual instructions. Code that branches on a secret value or reads memory at an address derived from a secret value is still dangerous (which is why loads·stores·branches are left off the list). The spec also states clearly that Spectre-style speculative execution attacks are outside the scope of Zkt. Out-of-order cores may still fuse or split instructions as an optimization, but that decision must not depend on operand values.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li><b>B = Zba + Zbb + Zbs</b> (v1.0.0). Zbc, carry-less multiplication, is not part of B. Each instruction's encoding is unique no matter which extension it comes from.</li>
+      <li><b>Zba</b>'s <code>sh1add/sh2add/sh3add</code> finish array address calculation in one instruction as <code>rd = rs2 + (rs1 ≪ n)</code>. RV64's <code>.uw</code> forms also absorb the zero extension of a 32-bit index.</li>
+      <li><b>Zbb</b> contains negated logic, clz·ctz·cpop, min·max, sign/zero extension, rotates, <code>orc.b</code>, and <code>rev8</code>. clz·ctz return XLEN when the input is 0.</li>
+      <li><b>Zbs</b>'s bset·bclr·binv·bext pick a single bit using the low log₂(XLEN) bits of rs2 (or an immediate).</li>
+      <li><code>orc.b</code> + <code>not</code> + <code>ctz</code> find the position of the first NUL among several bytes at once. The core loop of strlen is four instructions.</li>
+      <li><b>clmul/clmulh/clmulr</b> are GF(2) polynomial multiplication that XORs the partial products. They compute CRCs and AES-GCM's GHASH quickly, without tables.</li>
+      <li>Scalar cryptography (v1.0.1) is bundled as <b>Zk = Zkn + Zkr + Zkt</b>, Zkn = Zbkb+Zbkc+Zbkx+Zkne+Zknd+Zknh, and Zks = Zbkb+Zbkc+Zbkx+Zksed+Zksh.</li>
+      <li>The <code>seed</code> CSR (0x015) provides OPST (BIST·WAIT·ES16·DEAD) and 16 bits of entropy. Zkt is a promise that the listed instructions execute in time independent of the data.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which combination of extensions must be present when a core claims to support the “B” extension?</p><div class="options">
+        <button class="option">Zba + Zbb + Zbc + Zbs</button>
+        <button class="option" data-correct>Zba + Zbb + Zbs</button>
+        <button class="option">Zbb + Zbkb</button>
+        <button class="option">Zbb alone</button>
+      </div><div class="quiz-explanation">B is the bundle name for Zba·Zbb·Zbs. Zbc (carry-less multiplication) is a separate extension chosen on its own.</div></div>
+      <div class="quiz-question"><p>What is the value of a0 after executing <code>sh2add a0, a1, a2</code>?</p><div class="options">
+        <button class="option">a1 + (a2 ≪ 2)</button>
+        <button class="option" data-correct>a2 + (a1 ≪ 2)</button>
+        <button class="option">(a1 + a2) ≪ 2</button>
+        <button class="option">a1 ≪ (a2 + 2)</button>
+      </div><div class="quiz-explanation">The spec defines it as X(rd) = X(rs2) + (X(rs1) ≪ 2). Put the index in rs1 and the array base address in rs2.</div></div>
+      <div class="quiz-question"><p>On RV32, what is the result of applying <code>orc.b</code> to <code>0x00410042</code>?</p><div class="options">
+        <button class="option">0x00000000</button>
+        <button class="option">0xffffffff</button>
+        <button class="option" data-correct>0x00ff00ff</button>
+        <button class="option">0xff00ff00</button>
+      </div><div class="quiz-explanation">Byte by byte, 0x00 → 0x00, 0x41 → 0xff, 0x00 → 0x00, 0x42 → 0xff.</div></div>
+      <div class="quiz-question"><p>On RV64, when accessing an array with an <code>unsigned int</code> index, why does <code>sh2add.uw</code> have a particular advantage over the base ISA?</p><div class="options">
+        <button class="option">Because RV64 has no slli instruction</button>
+        <button class="option" data-correct>Because the 32-bit value sits sign-extended in the register, and the zero extension that clears the upper 32 bits is absorbed into the same instruction</button>
+        <button class="option">Because unsigned values can only be read from memory</button>
+        <button class="option">Because the .uw forms use the multiplier</button>
+      </div><div class="quiz-explanation">The psABI keeps 32-bit integers sign-extended even for unsigned types. The base ISA has to zero-extend with slli 32 + srli, but the .uw forms zero-extend the low 32 bits of rs1 themselves.</div></div>
+      <div class="quiz-question"><p>What is the result of multiplying 3 (0b11) by 3 (0b11) with <code>clmul</code>?</p><div class="options">
+        <button class="option">9</button>
+        <button class="option">6</button>
+        <button class="option" data-correct>5</button>
+        <button class="option">0</button>
+      </div><div class="quiz-explanation">XORing the partial products 0b11 and 0b110 gives 0b101 = 5. As polynomials, (x+1)² = x² + 1.</div></div>
+      <div class="quiz-question"><p><code>csrrw a0, seed, x0</code> returned <code>0x8000ABCD</code>. What is the correct interpretation?</p><div class="options">
+        <button class="option">OPST = DEAD, no entropy</button>
+        <button class="option">OPST = WAIT, must read again</button>
+        <button class="option" data-correct>OPST = ES16, and the 16 bits of entropy 0xABCD are valid</button>
+        <button class="option">The custom field holds 0xABCD</button>
+      </div><div class="quiz-explanation">Bits 31:30 = 10 means ES16, and bits 15:0 are the entropy. This is the very example the spec gives.</div></div>
+      <div class="quiz-question"><p>Which statement about the Zkt extension is correct?</p><div class="options">
+        <button class="option">It adds new constant-time cryptographic instructions</button>
+        <button class="option">It also makes the execution time of loads·stores and branches independent of data</button>
+        <button class="option" data-correct>It promises that, if the listed instructions are implemented, their execution time does not depend on the data they process</button>
+        <button class="option">It makes division constant-time</button>
+      </div><div class="quiz-explanation">Zkt adds no instructions; it only constrains the timing properties of existing ones. Loads·stores·branches·division are left off the list.</div></div>
+      <div class="quiz-question"><p>Which statement about RV64's <code>aes64esm t2, t0, t1</code> is correct?</p><div class="options">
+        <button class="option">It passes a single byte through the S-box</button>
+        <button class="option" data-correct>From the 128-bit state in t0·t1, it produces half (64 bits) of the next state after applying ShiftRows·SubBytes·MixColumns</button>
+        <button class="option">It computes the AES key schedule</button>
+        <button class="option">It is for the final round only and does not perform MixColumns</button>
+      </div><div class="quiz-explanation">The RV64 AES instructions hold the entire state in two registers. The other half is produced by <code>aes64esm t3, t1, t0</code>, with the register order swapped. The final-round version without MixColumns is <code>aes64es</code>.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/b-st-ext.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — Bit Manipulation Extensions (B, Zba, Zbb, Zbs, Zbc, Zbkb, Zbkc, Zbkx)</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/bitmanip-examples.html" target="_blank" rel="noopener">Volume I — Bit Manipulation Extensions Assembly Code Examples (strlen, strcmp)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html" target="_blank" rel="noopener">Volume I — Cryptography Extensions: Scalar &amp; Entropy Source Instructions, Version 1.0.1</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/vector-crypto.html" target="_blank" rel="noopener">Volume I — Vector Cryptography Extensions</a> (the vector-side counterparts; see Chapter 15)</li>
+      <li><a href="https://docs.riscv.org/reference/rva23/index.html" target="_blank" rel="noopener">RVA23 Profiles</a> — B·Zkt mandatory, Zbc an expansion option</li>
+      <li>Ben Marshall et al., “The design of scalar AES Instruction Set Extensions for RISC-V,” IACR TCHES 2021(1) — a design-space exploration of the RV32·RV64 AES instructions</li>
+      <li>NIST FIPS 197 (AES), FIPS 180-4 (SHA-2), SP 800-38D (GCM), SP 800-90B (entropy sources)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Code box highlighting: also color mnemonics that contain digits (sh2add, aes64esm …) as instructions.
+   (riscv.js's highlighter only recognizes mnemonics without digits, so this one is kept local to this chapter.)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const REGISTER_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+    "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "fp", "x0", "seed"];
+  const escapeHtml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const registerPattern = new RegExp("\\b(" + REGISTER_NAMES.join("|") + ")\\b", "g");
+
+  function highlightLine(line) {
+    const commentIndex = line.indexOf("#");
+    const code = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
+    const comment = commentIndex >= 0 ? line.slice(commentIndex) : "";
+    let html = escapeHtml(code)
+      .replace(/^(\s*)([A-Za-z_.][\w.]*:)/, '$1<span class="label">$2</span>')
+      .replace(/^((?:\s*<span class="label">[^<]*<\/span>)?\s*)([a-z][a-z0-9.]*)(?=\s|$)/, '$1<span class="keyword">$2</span>')
+      .replace(registerPattern, '<span class="register">$1</span>')
+      .replace(/(?<![\w>.])(-?(?:0x[0-9a-fA-F]+|\d+))\b/g, '<span class="number">$1</span>');
+    if (comment) html += '<span class="comment">' + escapeHtml(comment) + "</span>";
+    return html;
+  }
+  window.bitManipulationHighlight = (source) => source.split("\n").map(highlightLine).join("\n");
+  document.querySelectorAll(".codebox.asm").forEach((box) => {
+    box.innerHTML = window.bitManipulationHighlight(box.textContent);
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Zba array indexing comparison: build both instruction sequences from the settings and count the address-calculation instructions.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const ARRAY_BASE_ADDRESS = 0x10000;
+  const ARRAY_LENGTH = 8;
+  const ACCESSES_PER_STEP = 1000000;
+  const MAXIMUM_SHIFT_FOR_SHIFT_ADD = 3;
+  const UPPER_HALF_SHIFT = 32;
+  const settings = { xlen: 64, elementSize: 4, indexType: "long", index: 3, accessSteps: 5 };
+
+  function loadMnemonic(elementSize, xlen) {
+    if (elementSize === 2) return "lh";
+    if (elementSize === 4) return "lw";
+    return xlen === 64 ? "ld" : "lw";
+  }
+
+  /** Build the base-ISA and Zba instruction sequences. Only address-calculation instructions are counted; the load is appended to both. */
+  function buildSequences() {
+    const shift = Math.log2(settings.elementSize);
+    const isUnsignedWordIndex = settings.indexType === "unsigned" && settings.xlen === 64;
+    const load = loadMnemonic(settings.elementSize, settings.xlen) + "   t1, 0(t0)";
+    const base = [];
+    const fast = [];
+    if (isUnsignedWordIndex) {
+      base.push("slli  t0, a1, " + UPPER_HALF_SHIFT + "     # push out the upper 32 bits");
+      base.push("srli  t0, t0, " + (UPPER_HALF_SHIFT - shift) + "     # zero-extend + ×" + settings.elementSize + " in one go");
+      base.push("add   t0, a0, t0     # base address + offset");
+    } else {
+      base.push("slli  t0, a1, " + shift + "      # i × " + settings.elementSize);
+      base.push("add   t0, a0, t0     # base address + offset");
+    }
+    if (shift <= MAXIMUM_SHIFT_FOR_SHIFT_ADD) {
+      const suffix = isUnsignedWordIndex ? ".uw" : "";
+      fast.push("sh" + shift + "add" + suffix + " t0, a1, a0   # a0 + (i << " + shift + ")");
+    } else if (isUnsignedWordIndex) {
+      fast.push("slli.uw t0, a1, " + shift + "   # zero-extend, then << " + shift);
+      fast.push("add   t0, a0, t0");
+    } else {
+      fast.push("slli  t0, a1, " + shift + "      # shift 4 is outside the sh*add range");
+      fast.push("add   t0, a0, t0");
+    }
+    return { base, fast, load, baseCount: base.length, fastCount: fast.length };
+  }
+
+  function formatMillions(steps) {
+    return (steps * ACCESSES_PER_STEP / 1000000).toLocaleString("en-US") + " million";
+  }
+
+  function render() {
+    const sequences = buildSequences();
+    const highlight = window.bitManipulationHighlight;
+    const indexComment = settings.indexType === "unsigned" ? "# a1 = unsigned int i" : "# a1 = long i";
+    document.getElementById("zba-base-code").innerHTML = highlight(["# a0 = a, " + indexComment.slice(2)].concat(sequences.base, [sequences.load]).join("\n"));
+    document.getElementById("zba-fast-code").innerHTML = highlight(["# a0 = a, " + indexComment.slice(2)].concat(sequences.fast, [sequences.load]).join("\n"));
+
+    const memory = document.getElementById("zba-memory");
+    let cells = "";
+    for (let elementIndex = 0; elementIndex < ARRAY_LENGTH; elementIndex += 1) {
+      const address = ARRAY_BASE_ADDRESS + elementIndex * settings.elementSize;
+      const isSelected = elementIndex === settings.index;
+      cells += '<div class="cell' + (isSelected ? " changed" : "") + '"><div class="cell-name">a[' + elementIndex + ']</div><div class="cell-value">0x' + address.toString(16) + "</div></div>";
+    }
+    memory.innerHTML = cells;
+
+    const accessCount = settings.accessSteps * ACCESSES_PER_STEP;
+    const baseTotal = sequences.baseCount * accessCount;
+    const fastTotal = sequences.fastCount * accessCount;
+    const largestTotal = 3 * 10 * ACCESSES_PER_STEP;
+    const baseBar = document.getElementById("zba-bar-base");
+    const fastBar = document.getElementById("zba-bar-fast");
+    baseBar.style.width = Math.max(24, (baseTotal / largestTotal) * 100) + "%";
+    fastBar.style.width = Math.max(24, (fastTotal / largestTotal) * 100) + "%";
+    baseBar.textContent = (baseTotal / 1000000).toLocaleString("en-US") + "M";
+    fastBar.textContent = (fastTotal / 1000000).toLocaleString("en-US") + "M";
+
+    document.getElementById("zba-readout-base").textContent = sequences.baseCount + " instr.";
+    document.getElementById("zba-readout-fast").textContent = sequences.fastCount + " instr.";
+    const savedPerAccess = sequences.baseCount - sequences.fastCount;
+    document.getElementById("zba-readout-saved").textContent = savedPerAccess === 0 ? "0 (no gain)" : (savedPerAccess * accessCount / 1000000).toLocaleString("en-US") + "M";
+    // Show a short hex value instead of a long run of leading zeros
+    document.getElementById("zba-readout-address").textContent = "0x" + (ARRAY_BASE_ADDRESS + settings.index * settings.elementSize).toString(16);
+  }
+
+  const indexTypeControl = book.segmented("zba-index-type", (value) => { settings.indexType = value; render(); });
+  book.segmented("zba-xlen", (value) => {
+    settings.xlen = Number(value);
+    // On RV32, unsigned int is already XLEN wide, so the .uw comparison is meaningless
+    if (settings.xlen === 32 && indexTypeControl) indexTypeControl.set("long");
+    render();
+  });
+  book.segmented("zba-size", (value) => { settings.elementSize = Number(value); render(); });
+  book.range("zba-index", (value) => { settings.index = value; render(); }, (value) => String(value));
+  book.range("zba-count", (value) => { settings.accessSteps = value; render(); }, formatMillions);
+})();
+
+/* ---------------------------------------------------------------------------
+   Bit playground: compute the RV32 semantics of B-extension instructions on two 32-bit operands.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  /* BIT-OPERATIONS-START */
+  // Every value is handled as a 32-bit unsigned number (0 … 2^32-1). JavaScript bitwise operators return
+  // signed 32-bit results, so each result is turned back into an unsigned value with >>> 0.
+  const WORD_BITS = 32;
+  const SHIFT_MASK = WORD_BITS - 1;
+  const BYTE_BITS = 8;
+  const BYTE_MASK = 0xff;
+  const HALF_MASK = 0xffff;
+  const LOW_WORD_MASK = 0xffffffffn;
+  const OPCODE_OP = 0b0110011;
+  const OPCODE_OP_IMM = 0b0010011;
+
+  const toUnsigned = (value) => value >>> 0;
+  const toSigned = (value) => value | 0;
+
+  function rotateLeft(value, amount) {
+    const shift = amount & SHIFT_MASK;
+    if (shift === 0) return toUnsigned(value);
+    return toUnsigned((value << shift) | (value >>> (WORD_BITS - shift)));
+  }
+  function rotateRight(value, amount) {
+    const shift = amount & SHIFT_MASK;
+    return rotateLeft(value, (WORD_BITS - shift) & SHIFT_MASK);
+  }
+  function countLeadingZeros(value) {
+    return Math.clz32(value);
+  }
+  function countTrailingZeros(value) {
+    const unsignedValue = toUnsigned(value);
+    if (unsignedValue === 0) return WORD_BITS;
+    // value & -value keeps only the lowest 1 bit
+    return SHIFT_MASK - Math.clz32(unsignedValue & -unsignedValue);
+  }
+  function populationCount(value) {
+    let remaining = toUnsigned(value);
+    let count = 0;
+    while (remaining !== 0) {
+      count += remaining & 1;
+      remaining >>>= 1;
+    }
+    return count;
+  }
+  function reverseBytes(value) {
+    let result = 0;
+    for (let byteIndex = 0; byteIndex < 4; byteIndex += 1) {
+      const byte = (value >>> (byteIndex * BYTE_BITS)) & BYTE_MASK;
+      result |= byte << ((3 - byteIndex) * BYTE_BITS);
+    }
+    return toUnsigned(result);
+  }
+  function orCombineBytes(value) {
+    let result = 0;
+    for (let byteIndex = 0; byteIndex < 4; byteIndex += 1) {
+      const byte = (value >>> (byteIndex * BYTE_BITS)) & BYTE_MASK;
+      if (byte !== 0) result |= BYTE_MASK << (byteIndex * BYTE_BITS);
+    }
+    return toUnsigned(result);
+  }
+  /** Return the full 64-bit carry-less product as a BigInt (for each 1 bit of rs2, shift rs1 and XOR). */
+  function carrylessProduct(first, second) {
+    const firstBig = BigInt(toUnsigned(first));
+    let product = 0n;
+    for (let bitIndex = 0; bitIndex < WORD_BITS; bitIndex += 1) {
+      if ((second >>> bitIndex) & 1) product ^= firstBig << BigInt(bitIndex);
+    }
+    return product;
+  }
+  function shiftAndAdd(index, base, shift) {
+    return toUnsigned(base + toUnsigned(index << shift));
+  }
+  const singleBitMask = (index) => toUnsigned(1 << (index & SHIFT_MASK));
+
+  function registerType(funct7, funct3) {
+    return { kind: "register", funct7, funct3, opcode: OPCODE_OP };
+  }
+  function unaryImmediateType(immediate12, funct3) {
+    return { kind: "immediate", immediate12, funct3, opcode: OPCODE_OP_IMM };
+  }
+
+  /* isUnary: instructions that use only rs1 (A). Encodings are for RV32, taken from the spec's encoding figures. */
+  const OPERATIONS = {
+    andn:   { extension: "Zbb", isUnary: false, formula: "rd = rs1 & ~rs2", compute: (a, b) => toUnsigned(a & ~b), encoding: registerType(0b0100000, 0b111) },
+    orn:    { extension: "Zbb", isUnary: false, formula: "rd = rs1 | ~rs2", compute: (a, b) => toUnsigned(a | ~b), encoding: registerType(0b0100000, 0b110) },
+    xnor:   { extension: "Zbb", isUnary: false, formula: "rd = ~(rs1 ^ rs2)", compute: (a, b) => toUnsigned(~(a ^ b)), encoding: registerType(0b0100000, 0b100) },
+    clz:    { extension: "Zbb", isUnary: true, formula: "rd = number of 0s counted from the top bit", compute: (a) => countLeadingZeros(a), encoding: unaryImmediateType(0x600, 0b001) },
+    ctz:    { extension: "Zbb", isUnary: true, formula: "rd = number of 0s counted from the bottom bit", compute: (a) => countTrailingZeros(a), encoding: unaryImmediateType(0x601, 0b001) },
+    cpop:   { extension: "Zbb", isUnary: true, formula: "rd = number of 1 bits", compute: (a) => populationCount(a), encoding: unaryImmediateType(0x602, 0b001) },
+    min:    { extension: "Zbb", isUnary: false, formula: "rd = smaller value, signed comparison", compute: (a, b) => (toSigned(a) < toSigned(b) ? toUnsigned(a) : toUnsigned(b)), encoding: registerType(0b0000101, 0b100) },
+    minu:   { extension: "Zbb", isUnary: false, formula: "rd = smaller value, unsigned comparison", compute: (a, b) => (toUnsigned(a) < toUnsigned(b) ? toUnsigned(a) : toUnsigned(b)), encoding: registerType(0b0000101, 0b101) },
+    max:    { extension: "Zbb", isUnary: false, formula: "rd = larger value, signed comparison", compute: (a, b) => (toSigned(a) < toSigned(b) ? toUnsigned(b) : toUnsigned(a)), encoding: registerType(0b0000101, 0b110) },
+    maxu:   { extension: "Zbb", isUnary: false, formula: "rd = larger value, unsigned comparison", compute: (a, b) => (toUnsigned(a) < toUnsigned(b) ? toUnsigned(b) : toUnsigned(a)), encoding: registerType(0b0000101, 0b111) },
+    "sext.b": { extension: "Zbb", isUnary: true, formula: "rd = sign-extend rs1[7:0]", compute: (a) => toUnsigned((a << 24) >> 24), encoding: unaryImmediateType(0x604, 0b001) },
+    "sext.h": { extension: "Zbb", isUnary: true, formula: "rd = sign-extend rs1[15:0]", compute: (a) => toUnsigned((a << 16) >> 16), encoding: unaryImmediateType(0x605, 0b001) },
+    "zext.h": { extension: "Zbb", isUnary: true, formula: "rd = zero-extend rs1[15:0]", compute: (a) => toUnsigned(a & HALF_MASK), encoding: { kind: "register", funct7: 0b0000100, funct3: 0b100, opcode: OPCODE_OP, fixedRs2: 0 } },
+    rol:    { extension: "Zbb", isUnary: false, formula: "rd = rs1 rotated left by (rs2 & 31)", compute: (a, b) => rotateLeft(a, b), encoding: registerType(0b0110000, 0b001) },
+    ror:    { extension: "Zbb", isUnary: false, formula: "rd = rs1 rotated right by (rs2 & 31)", compute: (a, b) => rotateRight(a, b), encoding: registerType(0b0110000, 0b101) },
+    rev8:   { extension: "Zbb", isUnary: true, formula: "rd = rs1 with its byte order reversed", compute: (a) => reverseBytes(a), encoding: unaryImmediateType(0x698, 0b101) },
+    "orc.b": { extension: "Zbb", isUnary: true, formula: "per byte: 0x00 if zero, otherwise 0xff", compute: (a) => orCombineBytes(a), encoding: unaryImmediateType(0x287, 0b101) },
+    bset:   { extension: "Zbs", isUnary: false, formula: "rd = rs1 | (1 << (rs2 & 31))", compute: (a, b) => toUnsigned(a | singleBitMask(b)), encoding: registerType(0b0010100, 0b001) },
+    bclr:   { extension: "Zbs", isUnary: false, formula: "rd = rs1 & ~(1 << (rs2 & 31))", compute: (a, b) => toUnsigned(a & ~singleBitMask(b)), encoding: registerType(0b0100100, 0b001) },
+    binv:   { extension: "Zbs", isUnary: false, formula: "rd = rs1 ^ (1 << (rs2 & 31))", compute: (a, b) => toUnsigned(a ^ singleBitMask(b)), encoding: registerType(0b0110100, 0b001) },
+    bext:   { extension: "Zbs", isUnary: false, formula: "rd = (rs1 >> (rs2 & 31)) & 1", compute: (a, b) => (a >>> (b & SHIFT_MASK)) & 1, encoding: registerType(0b0100100, 0b101) },
+    sh1add: { extension: "Zba", isUnary: false, formula: "rd = rs2 + (rs1 << 1)", compute: (a, b) => shiftAndAdd(a, b, 1), encoding: registerType(0b0010000, 0b010) },
+    sh2add: { extension: "Zba", isUnary: false, formula: "rd = rs2 + (rs1 << 2)", compute: (a, b) => shiftAndAdd(a, b, 2), encoding: registerType(0b0010000, 0b100) },
+    sh3add: { extension: "Zba", isUnary: false, formula: "rd = rs2 + (rs1 << 3)", compute: (a, b) => shiftAndAdd(a, b, 3), encoding: registerType(0b0010000, 0b110) },
+    clmul:  { extension: "Zbc", isUnary: false, formula: "rd = low 32 bits of the 64-bit carry-less product", compute: (a, b) => Number(carrylessProduct(a, b) & LOW_WORD_MASK), encoding: registerType(0b0000101, 0b001) },
+    clmulh: { extension: "Zbc", isUnary: false, formula: "rd = high 32 bits of the 64-bit carry-less product", compute: (a, b) => Number((carrylessProduct(a, b) >> 32n) & LOW_WORD_MASK), encoding: registerType(0b0000101, 0b011) },
+    clmulr: { extension: "Zbc", isUnary: false, formula: "rd = bits 62…31 of the carry-less product", compute: (a, b) => Number((carrylessProduct(a, b) >> 31n) & LOW_WORD_MASK), encoding: registerType(0b0000101, 0b010) },
+  };
+
+  /** Build the 32-bit machine code for 'op a0, a1, a2' ('op a0, a1' for unary instructions). */
+  const EXAMPLE_DESTINATION = 10;
+  const EXAMPLE_FIRST_SOURCE = 11;
+  const EXAMPLE_SECOND_SOURCE = 12;
+  function encodeExample(operation) {
+    const encoding = operation.encoding;
+    let word;
+    if (encoding.kind === "immediate") {
+      word = (encoding.immediate12 << 20) | (EXAMPLE_FIRST_SOURCE << 15) | (encoding.funct3 << 12) | (EXAMPLE_DESTINATION << 7) | encoding.opcode;
+    } else {
+      const secondSource = encoding.fixedRs2 === undefined ? EXAMPLE_SECOND_SOURCE : encoding.fixedRs2;
+      word = (encoding.funct7 << 25) | (secondSource << 20) | (EXAMPLE_FIRST_SOURCE << 15) | (encoding.funct3 << 12) | (EXAMPLE_DESTINATION << 7) | encoding.opcode;
+    }
+    return toUnsigned(word);
+  }
+  /* BIT-OPERATIONS-END */
+
+  const BYTES_PER_WORD = 4;
+  const FLIP_DELAY_PER_BIT_SECONDS = 0.012;
+  const INITIAL_FIRST_OPERAND = 0x12345678;
+  const INITIAL_SECOND_OPERAND = 8;
+  const state = { first: INITIAL_FIRST_OPERAND, second: INITIAL_SECOND_OPERAND, operationName: "ror", previousResult: null };
+  const operationSelect = document.getElementById("playground-operation");
+
+  /** Build bit boxes in four byte groups (31–24 … 7–0). On narrow screens, lines wrap at group boundaries. */
+  function buildBitBoxes(container, isClickable, onToggle) {
+    const boxes = new Array(WORD_BITS);
+    for (let byteIndex = BYTES_PER_WORD - 1; byteIndex >= 0; byteIndex -= 1) {
+      const group = document.createElement("div");
+      group.className = "byte-group";
+      const rangeLabel = document.createElement("span");
+      rangeLabel.className = "byte-range";
+      rangeLabel.textContent = (byteIndex * BYTE_BITS + 7) + "–" + (byteIndex * BYTE_BITS);
+      const row = document.createElement("div");
+      row.className = "bit-row";
+      for (let bitInByte = BYTE_BITS - 1; bitInByte >= 0; bitInByte -= 1) {
+        const bitIndex = byteIndex * BYTE_BITS + bitInByte;
+        const box = document.createElement(isClickable ? "button" : "span");
+        box.className = "bit" + (isClickable ? "" : " result-bit");
+        box.title = "Bit " + bitIndex;
+        if (isClickable) {
+          box.type = "button";
+          box.setAttribute("aria-label", "Toggle bit " + bitIndex);
+          box.addEventListener("click", () => onToggle(bitIndex));
+        }
+        row.appendChild(box);
+        boxes[bitIndex] = box;
+      }
+      group.append(rangeLabel, row);
+      container.appendChild(group);
+    }
+    return boxes;
+  }
+
+  function paintBits(boxes, value) {
+    for (let bitIndex = 0; bitIndex < WORD_BITS; bitIndex += 1) {
+      const isOn = ((value >>> bitIndex) & 1) === 1;
+      boxes[bitIndex].classList.toggle("on", isOn);
+      boxes[bitIndex].textContent = isOn ? "1" : "0";
+    }
+  }
+
+  const firstBoxes = buildBitBoxes(document.getElementById("playground-bits-a"), true, (bitIndex) => {
+    state.first = toUnsigned(state.first ^ (1 << bitIndex));
+    render();
+  });
+  const secondBoxes = buildBitBoxes(document.getElementById("playground-bits-b"), true, (bitIndex) => {
+    state.second = toUnsigned(state.second ^ (1 << bitIndex));
+    render();
+  });
+  const resultBoxes = buildBitBoxes(document.getElementById("playground-bits-result"), false, null);
+  const firstHexInput = document.getElementById("playground-hex-a");
+  const secondHexInput = document.getElementById("playground-hex-b");
+
+  function parseHexadecimal(text) {
+    const cleaned = text.trim().replace(/^0x/i, "").replace(/_/g, "");
+    if (!/^[0-9a-f]{1,8}$/i.test(cleaned)) return null;
+    return toUnsigned(parseInt(cleaned, 16));
+  }
+
+  function render() {
+    const operation = OPERATIONS[state.operationName];
+    const result = operation.compute(state.first, state.second);
+    paintBits(firstBoxes, state.first);
+    paintBits(secondBoxes, state.second);
+    paintBits(resultBoxes, result);
+    // Make the result bits appear to flip in sequence, starting from the right (bit 0)
+    for (let bitIndex = 0; bitIndex < WORD_BITS; bitIndex += 1) {
+      const box = resultBoxes[bitIndex];
+      const isDifferentFromFirst = ((result ^ state.first) >>> bitIndex & 1) === 1;
+      box.classList.toggle("differs", isDifferentFromFirst);
+      const hasChanged = state.previousResult === null || (((result ^ state.previousResult) >>> bitIndex) & 1) === 1;
+      if (hasChanged) {
+        box.classList.remove("flip");
+        void box.offsetWidth;
+        box.style.animationDelay = (bitIndex * FLIP_DELAY_PER_BIT_SECONDS) + "s";
+        box.classList.add("flip");
+      }
+    }
+    state.previousResult = result;
+    if (document.activeElement !== firstHexInput) firstHexInput.value = book.toHex(state.first);
+    if (document.activeElement !== secondHexInput) secondHexInput.value = book.toHex(state.second);
+    document.getElementById("playground-decimal-a").textContent = "= " + toSigned(state.first) + " (signed)";
+    document.getElementById("playground-decimal-b").textContent = "= " + state.second + (operation.isUnary ? " · this instruction does not use B" : "");
+    document.getElementById("playground-operand-b").classList.toggle("is-unused", operation.isUnary);
+    document.getElementById("playground-hex-result").textContent = book.toHex(result);
+    const assembly = state.operationName + (operation.isUnary ? " a0, a1" : " a0, a1, a2");
+    document.getElementById("playground-formula").textContent = assembly + "  ·  " + operation.formula;
+    document.getElementById("playground-readout-hex").textContent = book.toHex(result);
+    document.getElementById("playground-readout-signed").textContent = String(toSigned(result));
+    document.getElementById("playground-readout-extension").textContent = operation.extension;
+    document.getElementById("playground-readout-machine").textContent = book.toHex(encodeExample(operation));
+  }
+
+  function bindHexInput(input, applyValue) {
+    input.addEventListener("input", () => {
+      const value = parseHexadecimal(input.value);
+      if (value === null) return;
+      applyValue(value);
+      render();
+    });
+    input.addEventListener("blur", render);
+  }
+  bindHexInput(firstHexInput, (value) => { state.first = value; });
+  bindHexInput(secondHexInput, (value) => { state.second = value; });
+  operationSelect.addEventListener("change", () => { state.operationName = operationSelect.value; render(); });
+  document.getElementById("playground-random").addEventListener("click", () => {
+    state.first = toUnsigned(Math.floor(Math.random() * 2 ** WORD_BITS));
+    render();
+  });
+  document.getElementById("playground-swap").addEventListener("click", () => {
+    const temporary = state.first;
+    state.first = state.second;
+    state.second = temporary;
+    render();
+  });
+  document.getElementById("playground-result-to-a").addEventListener("click", () => {
+    state.first = OPERATIONS[state.operationName].compute(state.first, state.second);
+    render();
+  });
+  document.getElementById("playground-clear").addEventListener("click", () => {
+    state.first = 0;
+    state.second = 0;
+    render();
+  });
+  state.operationName = operationSelect.value;
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   strlen animation: load chunks, test them with orc.b, and finally find the position with not·ctz.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const START_ADDRESS = 0x1000;
+  const FILLER_BYTE = 0x78;          // Arbitrary byte after the NUL ('x')
+  const REPLACEMENT_BYTE = 0x3f;     // Characters outside ASCII are replaced with '?'
+  const PRINTABLE_FIRST = 0x20;
+  const PRINTABLE_LAST = 0x7e;
+  const ALL_ONES_BYTE = 0xff;
+  const BYTE_LOOP_INSTRUCTIONS = 3;  // lbu · addi · bnez
+  const CHUNK_LOOP_INSTRUCTIONS = 4; // REG_L · addi · orc.b · beq
+  const ANIMATION_SECONDS = 0.55;
+  const AUTO_PLAY_INTERVAL_SECONDS = 1.3;
+
+  const canvas = document.getElementById("strlen-canvas");
+  const description = document.getElementById("strlen-description");
+  const textInput = document.getElementById("strlen-text");
+  const playButton = document.getElementById("strlen-play");
+  let bytesPerChunk = 4;
+  let memoryBytes = [];
+  let stringLength = 0;
+  let steps = [];
+  let stepIndex = -1;
+  let transition = 1;
+  let isAutoPlaying = false;
+  let autoPlayTimer = 0;
+
+  function encodeText(text) {
+    const codes = [];
+    for (const character of text) {
+      const code = character.charCodeAt(0);
+      const isPrintable = code >= PRINTABLE_FIRST && code <= PRINTABLE_LAST;
+      codes.push(isPrintable ? code : REPLACEMENT_BYTE);
+    }
+    return codes;
+  }
+
+  /** Build the list of steps. Each step holds the register rows at that moment and a description. */
+  function buildSteps() {
+    const codes = encodeText(textInput.value);
+    stringLength = codes.length;
+    const chunkCount = Math.floor(stringLength / bytesPerChunk) + 1;
+    memoryBytes = codes.concat([0]);
+    while (memoryBytes.length < chunkCount * bytesPerChunk) memoryBytes.push(FILLER_BYTE);
+    steps = [];
+    for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+      const chunk = memoryBytes.slice(chunkIndex * bytesPerChunk, (chunkIndex + 1) * bytesPerChunk);
+      const combined = chunk.map((byte) => (byte === 0 ? 0 : ALL_ONES_BYTE));
+      const hasNul = combined.some((byte) => byte === 0);
+      const address = book.toHex(START_ADDRESS + chunkIndex * bytesPerChunk, 16);
+      steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }],
+        text: "Load " + bytesPerChunk + " bytes at once from <b>" + address + "</b>. In the register, the first byte lands at the <b>right end (least significant byte)</b>." });
+      steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }, { label: "orc.b", bytes: combined, kind: "combine" }],
+        text: "<code>orc.b</code>: nonzero bytes become 0xff, and NUL (0x00) becomes 0x00." });
+      if (!hasNul) {
+        steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }, { label: "orc.b", bytes: combined, kind: "combine" }], verdict: "continue",
+          text: "The result is all 0xff (= −1) → <code>beq a2, a4, .Lloop</code> is taken. This chunk has no NUL, so move on to the next chunk." });
+      } else {
+        const inverted = combined.map((byte) => ALL_ONES_BYTE - byte);
+        const firstNulInChunk = chunk.indexOf(0);
+        const trailingZeros = firstNulInChunk * 8;
+        const length = chunkIndex * bytesPerChunk + firstNulInChunk;
+        steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }, { label: "orc.b", bytes: combined, kind: "combine" }], verdict: "exit",
+          text: "There is a 0x00 byte, so it is not −1 → the branch is not taken and we exit the loop." });
+        steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }, { label: "orc.b", bytes: combined, kind: "combine" }, { label: "not", bytes: inverted, kind: "invert" }], verdict: "exit",
+          text: "<code>not</code>: now only the NUL position is 0xff." });
+        steps.push({ chunkIndex, rows: [{ label: "load", bytes: chunk, kind: "load" }, { label: "orc.b", bytes: combined, kind: "combine" }, { label: "not", bytes: inverted, kind: "invert" }], verdict: "exit",
+          ctz: trailingZeros, length,
+          text: "<code>ctz</code> = " + trailingZeros + " → <code>srli 3</code> = byte " + firstNulInChunk + ". Length = " + chunkIndex + " × " + bytesPerChunk + " + " + firstNulInChunk + " = <b>" + length + "</b>" });
+      }
+    }
+  }
+
+  function currentStep() {
+    return stepIndex >= 0 ? steps[stepIndex] : null;
+  }
+
+  function byteText(byte) {
+    return byte.toString(16).padStart(2, "0");
+  }
+  function characterText(byte) {
+    if (byte === 0) return "NUL";
+    if (byte >= PRINTABLE_FIRST && byte <= PRINTABLE_LAST) return "'" + String.fromCharCode(byte) + "'";
+    return "";
+  }
+
+  const drawing = book.createCanvas(canvas, (context, width, height, colors) => {
+    const padding = 12;
+    const labelWidth = Math.min(96, Math.max(64, width * 0.17));
+    const chunkCount = memoryBytes.length / bytesPerChunk;
+    const cellWidth = Math.min(64, (width - padding * 2 - labelWidth) / bytesPerChunk);
+    const cellGap = Math.min(5, cellWidth * 0.1);
+    const gridLeft = padding + labelWidth;
+    const memoryRowHeight = 30;
+    const step = currentStep();
+    const progress = book.easeInOut(book.clamp(transition, 0, 1));
+    const fontSize = cellWidth < 40 ? 11 : 13;
+
+    book.drawText(context, "Memory (addresses increase →)", padding, 14, { size: 12, color: colors.dim });
+    for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+      const rowTop = 26 + chunkIndex * memoryRowHeight;
+      const isCurrent = step && step.chunkIndex === chunkIndex;
+      const isDone = step && chunkIndex < step.chunkIndex;
+      book.drawText(context, book.toHex(START_ADDRESS + chunkIndex * bytesPerChunk, 16), padding, rowTop + 12, { size: 11, mono: true, color: isCurrent ? colors.accent : colors.faint, bold: isCurrent });
+      for (let byteIndex = 0; byteIndex < bytesPerChunk; byteIndex += 1) {
+        const byte = memoryBytes[chunkIndex * bytesPerChunk + byteIndex];
+        const isAfterNul = chunkIndex * bytesPerChunk + byteIndex > stringLength;
+        const cellLeft = gridLeft + byteIndex * cellWidth;
+        book.roundedRectangle(context, cellLeft + cellGap / 2, rowTop, cellWidth - cellGap, memoryRowHeight - 6, 5);
+        if (byte === 0) context.fillStyle = colors.badSoft;
+        else if (isCurrent) context.fillStyle = colors.accentSoft;
+        else context.fillStyle = colors.surface;
+        context.fill();
+        context.globalAlpha = isDone ? 0.45 : 1;
+        const label = cellWidth >= 52 ? characterText(byte) + " " + byteText(byte) : (byte === 0 ? "00" : characterText(byte) || byteText(byte));
+        book.drawText(context, label, cellLeft + cellWidth / 2, rowTop + 12, { size: fontSize, mono: true, align: "center", color: isAfterNul ? colors.faint : colors.text });
+        context.globalAlpha = 1;
+      }
+      if (isCurrent) {
+        context.strokeStyle = colors.accent;
+        context.lineWidth = 2;
+        book.roundedRectangle(context, gridLeft - 2, rowTop - 3, cellWidth * bytesPerChunk + 4, memoryRowHeight, 7);
+        context.stroke();
+      }
+    }
+
+    const registerTop = 26 + chunkCount * memoryRowHeight + 22;
+    book.drawText(context, "Register a2 (most significant byte on the left)", padding, registerTop, { size: 12, color: colors.dim });
+    if (!step) {
+      book.drawText(context, "Press Step to load the first chunk", gridLeft, registerTop + 34, { size: 13, color: colors.faint });
+      return;
+    }
+    const registerRowHeight = 40;
+    step.rows.forEach((row, rowIndex) => {
+      const isNewest = rowIndex === step.rows.length - 1;
+      const rowAlpha = isNewest ? progress : 1;
+      const rowTop = registerTop + 14 + rowIndex * registerRowHeight + (isNewest ? (1 - progress) * 12 : 0);
+      context.globalAlpha = rowAlpha;
+      book.drawText(context, row.label, padding, rowTop + 15, { size: 13, mono: true, bold: true, color: colors.text });
+      for (let slot = 0; slot < bytesPerChunk; slot += 1) {
+        // The register is drawn with the most significant byte on the left: slot 0 = byte (n-1)
+        const byteIndex = bytesPerChunk - 1 - slot;
+        const byte = row.bytes[byteIndex];
+        const cellLeft = gridLeft + slot * cellWidth;
+        book.roundedRectangle(context, cellLeft + cellGap / 2, rowTop, cellWidth - cellGap, registerRowHeight - 10, 6);
+        let fill = colors.surface;
+        let textColor = colors.text;
+        if (row.kind === "load" && byte === 0) fill = colors.badSoft;
+        if (row.kind === "combine" && byte === ALL_ONES_BYTE) { fill = colors.accent; textColor = colors.onAccent; }
+        if (row.kind === "invert" && byte === ALL_ONES_BYTE) { fill = colors.gold; textColor = colors.onAccent; }
+        context.fillStyle = fill;
+        context.fill();
+        book.drawText(context, byteText(byte), cellLeft + cellWidth / 2, rowTop + 15, { size: fontSize, mono: true, align: "center", color: textColor, bold: row.kind !== "load" });
+      }
+      context.globalAlpha = 1;
+    });
+    const resultTop = registerTop + 14 + step.rows.length * registerRowHeight + 12;
+    if (step.verdict === "continue") {
+      book.drawText(context, "= −1 → next chunk ↻", gridLeft, resultTop, { size: 13, bold: true, color: colors.accent });
+    } else if (step.verdict === "exit" && step.ctz === undefined) {
+      book.drawText(context, "≠ −1 → exit loop", gridLeft, resultTop, { size: 13, bold: true, color: colors.gold });
+    }
+    if (step.ctz !== undefined) {
+      const arrowRight = gridLeft + cellWidth * bytesPerChunk;
+      const firstNulSlot = bytesPerChunk - 1 - step.ctz / 8;
+      const arrowLeft = gridLeft + firstNulSlot * cellWidth + cellWidth / 2;
+      context.globalAlpha = progress;
+      book.drawArrow(context, arrowRight, resultTop - 4, arrowLeft, resultTop - 4, { color: colors.gold, width: 2, headSize: 8 });
+      book.drawText(context, "ctz = " + step.ctz + " → strlen = " + step.length, gridLeft, resultTop + 16, { size: 13, bold: true, color: colors.gold });
+      context.globalAlpha = 1;
+    }
+  }, { aspectRatio: 0.5, minimumHeight: 430, maximumHeight: 470 });
+
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    let shouldRedraw = false;
+    if (transition < 1) {
+      transition = Math.min(1, transition + deltaSeconds / ANIMATION_SECONDS);
+      shouldRedraw = true;
+    }
+    if (isAutoPlaying) {
+      autoPlayTimer += deltaSeconds;
+      if (autoPlayTimer >= AUTO_PLAY_INTERVAL_SECONDS) {
+        autoPlayTimer = 0;
+        advance();
+      }
+    }
+    if (shouldRedraw) drawing.redraw();
+  });
+
+  function updateReadouts() {
+    const step = currentStep();
+    const chunksRead = step ? step.chunkIndex + 1 : 0;
+    document.getElementById("strlen-readout-chunks").textContent = String(chunksRead);
+    document.getElementById("strlen-readout-byte-loop").textContent = String((stringLength + 1) * BYTE_LOOP_INSTRUCTIONS);
+    const totalChunks = memoryBytes.length / bytesPerChunk;
+    document.getElementById("strlen-readout-chunk-loop").textContent = String(totalChunks * CHUNK_LOOP_INSTRUCTIONS);
+    const isFinished = step && step.length !== undefined;
+    document.getElementById("strlen-readout-length").textContent = isFinished ? String(step.length) : "?";
+  }
+
+  function advance() {
+    if (stepIndex >= steps.length - 1) {
+      stopAutoPlay();
+      return;
+    }
+    stepIndex += 1;
+    // If looping is paused by the "reduce motion" setting, show the final frame right away without a transition
+    transition = loop.isRunning() ? 0 : 1;
+    description.innerHTML = steps[stepIndex].text;
+    updateReadouts();
+    drawing.redraw();
+    if (stepIndex >= steps.length - 1) stopAutoPlay();
+  }
+  function stopAutoPlay() {
+    isAutoPlaying = false;
+    playButton.textContent = "Auto play";
+  }
+  function reset() {
+    stopAutoPlay();
+    buildSteps();
+    stepIndex = -1;
+    transition = 1;
+    description.innerHTML = "Press <b>Step</b> or <b>Auto play</b> to begin. The string is " + stringLength + " characters long.";
+    updateReadouts();
+    drawing.redraw();
+  }
+
+  document.getElementById("strlen-step").addEventListener("click", () => { stopAutoPlay(); advance(); });
+  playButton.addEventListener("click", () => {
+    if (isAutoPlaying) { stopAutoPlay(); return; }
+    if (stepIndex >= steps.length - 1) reset();
+    isAutoPlaying = true;
+    autoPlayTimer = AUTO_PLAY_INTERVAL_SECONDS;
+    playButton.textContent = "Pause";
+    loop.start();
+  });
+  document.getElementById("strlen-reset").addEventListener("click", reset);
+  textInput.addEventListener("input", reset);
+  book.segmented("strlen-xlen", (value) => { bytesPerChunk = Number(value); reset(); });
+})();
+
+/* ---------------------------------------------------------------------------
+   Ordinary vs. carry-less multiplication: add or XOR the partial products of two 8-bit numbers one at a time.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const OPERAND_BITS = 8;
+  const PRODUCT_BITS = 16;
+  const FIGURE_FIRST = 11;
+  const FIGURE_SECOND = 6;
+  const ALL_ONES = 0xff;
+  const state = { first: FIGURE_FIRST, second: FIGURE_SECOND, revealedRows: 0 };
+
+  function buildOperandBits(containerId, onToggle) {
+    const container = document.getElementById(containerId);
+    const boxes = [];
+    for (let bitIndex = OPERAND_BITS - 1; bitIndex >= 0; bitIndex -= 1) {
+      const box = document.createElement("button");
+      box.type = "button";
+      box.className = "bit";
+      box.setAttribute("aria-label", "Toggle bit " + bitIndex);
+      box.addEventListener("click", () => onToggle(bitIndex));
+      container.appendChild(box);
+      boxes[bitIndex] = box;
+    }
+    return boxes;
+  }
+  const firstBoxes = buildOperandBits("clmul-bits-a", (bitIndex) => { state.first ^= 1 << bitIndex; state.revealedRows = 0; render(); });
+  const secondBoxes = buildOperandBits("clmul-bits-b", (bitIndex) => { state.second ^= 1 << bitIndex; state.revealedRows = 0; render(); });
+
+  function bitCells(value, width, options) {
+    const settings = Object.assign({ leadingBlank: true, className: "", highlightMask: 0 }, options || {});
+    let html = "";
+    const highestSetBit = value === 0 ? 0 : 31 - Math.clz32(value);
+    for (let bitIndex = PRODUCT_BITS - 1; bitIndex >= 0; bitIndex -= 1) {
+      const bit = (value >>> bitIndex) & 1;
+      const isBeyondWidth = bitIndex >= width;
+      const isLeading = settings.leadingBlank && bitIndex > highestSetBit && bitIndex >= OPERAND_BITS;
+      let className = bit ? "one" : "zero";
+      if (isBeyondWidth || isLeading) className = "blank";
+      if (settings.className) className += " " + settings.className;
+      if ((settings.highlightMask >>> bitIndex) & 1) className += " carry-differs";
+      html += '<span class="' + className + '">' + bit + "</span>";
+    }
+    return html;
+  }
+
+  function buildGrid(isCarryless, sums) {
+    let html = '<span class="row-label">A</span>' + bitCells(state.first, OPERAND_BITS);
+    html += '<span class="row-label">× B</span>' + bitCells(state.second, OPERAND_BITS);
+    html += '<span class="rule"></span>';
+    // Partial-product rows not yet revealed are not drawn (each click adds one row)
+    for (let rowIndex = 0; rowIndex < state.revealedRows; rowIndex += 1) {
+      const isSet = ((state.second >>> rowIndex) & 1) === 1;
+      const partial = isSet ? state.first << rowIndex : 0;
+      const label = isSet ? "A≪" + rowIndex : "B" + rowIndex + "=0";
+      let className = "";
+      if (!isSet) className = "faded";
+      else if (rowIndex === state.revealedRows - 1) className = "latest";
+      html += '<span class="row-label">' + label + "</span>" + bitCells(partial, rowIndex + OPERAND_BITS, { leadingBlank: true, className });
+    }
+    html += '<span class="rule"></span>';
+    const runningValue = isCarryless ? sums.carryless : sums.normal;
+    const differenceMask = sums.normal ^ sums.carryless;
+    html += '<span class="row-label">' + (isCarryless ? "XOR" : "Sum") + "</span>" + bitCells(runningValue, PRODUCT_BITS, { leadingBlank: false, className: "result", highlightMask: differenceMask });
+    return html;
+  }
+
+  function render() {
+    for (let bitIndex = 0; bitIndex < OPERAND_BITS; bitIndex += 1) {
+      const isFirstOn = ((state.first >>> bitIndex) & 1) === 1;
+      const isSecondOn = ((state.second >>> bitIndex) & 1) === 1;
+      firstBoxes[bitIndex].classList.toggle("on", isFirstOn);
+      firstBoxes[bitIndex].textContent = isFirstOn ? "1" : "0";
+      secondBoxes[bitIndex].classList.toggle("on", isSecondOn);
+      secondBoxes[bitIndex].textContent = isSecondOn ? "1" : "0";
+    }
+    let normal = 0;
+    let carryless = 0;
+    for (let rowIndex = 0; rowIndex < state.revealedRows; rowIndex += 1) {
+      if ((state.second >>> rowIndex) & 1) {
+        normal += state.first << rowIndex;
+        carryless ^= state.first << rowIndex;
+      }
+    }
+    const sums = { normal, carryless };
+    document.getElementById("clmul-grid-normal").innerHTML = buildGrid(false, sums);
+    document.getElementById("clmul-grid-carryless").innerHTML = buildGrid(true, sums);
+    document.getElementById("clmul-value-a").textContent = state.first + " = " + book.toHex(state.first, OPERAND_BITS);
+    document.getElementById("clmul-value-b").textContent = state.second + " = " + book.toHex(state.second, OPERAND_BITS);
+
+    let fullCarryless = 0;
+    for (let rowIndex = 0; rowIndex < OPERAND_BITS; rowIndex += 1) {
+      if ((state.second >>> rowIndex) & 1) fullCarryless ^= state.first << rowIndex;
+    }
+    const fullProduct = state.first * state.second;
+    document.getElementById("clmul-readout-product").textContent = fullProduct + " (" + book.toHex(fullProduct, PRODUCT_BITS) + ")";
+    document.getElementById("clmul-readout-carryless").textContent = fullCarryless + " (" + book.toHex(fullCarryless, PRODUCT_BITS) + ")";
+    let differingBits = 0;
+    let difference = fullProduct ^ fullCarryless;
+    while (difference !== 0) { differingBits += difference & 1; difference >>>= 1; }
+    document.getElementById("clmul-readout-difference").textContent = String(differingBits);
+
+    const descriptionElement = document.getElementById("clmul-description");
+    if (state.revealedRows === 0) {
+      descriptionElement.innerHTML = "Each bit of B produces a partial product: A shifted left by that bit's position. Press <b>Next partial product</b> to add (XOR) them in, starting from B₀.";
+    } else if (state.revealedRows < OPERAND_BITS) {
+      const rowIndex = state.revealedRows - 1;
+      const isSet = ((state.second >>> rowIndex) & 1) === 1;
+      descriptionElement.innerHTML = "B" + rowIndex + " = " + (isSet ? "1 → add (left)·XOR (right) A≪" + rowIndex + "." : "0 → the partial product is 0, so nothing changes.") +
+        " Gold cells are bits where the two results differ so far, that is, the difference caused by carries.";
+    } else {
+      descriptionElement.innerHTML = "Done. Ordinary product = <b>" + fullProduct + "</b>, carry-less product = <b>" + fullCarryless + "</b>. The two results are equal only when no carry ever occurs (when no column has two 1s overlapping).";
+    }
+  }
+
+  document.getElementById("clmul-step").addEventListener("click", () => {
+    state.revealedRows = Math.min(OPERAND_BITS, state.revealedRows + 1);
+    render();
+  });
+  document.getElementById("clmul-all").addEventListener("click", () => { state.revealedRows = OPERAND_BITS; render(); });
+  document.getElementById("clmul-reset").addEventListener("click", () => { state.revealedRows = 0; render(); });
+  document.getElementById("clmul-example-figure").addEventListener("click", () => {
+    state.first = FIGURE_FIRST;
+    state.second = FIGURE_SECOND;
+    state.revealedRows = 0;
+    render();
+  });
+  document.getElementById("clmul-example-square").addEventListener("click", () => {
+    state.first = ALL_ONES;
+    state.second = ALL_ONES;
+    state.revealedRows = OPERAND_BITS;
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

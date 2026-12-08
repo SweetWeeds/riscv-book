@@ -1,0 +1,1606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20 PMA·PMP·ePMP: Physical Memory Protection · RISC-V Book</title>
+<meta name="description" content="How M-mode fences off the physical address space. Learn Physical Memory Attributes (PMA), the TOR, NA4, and NAPOT regions of Physical Memory Protection (PMP) with their priority and locking rules, the MML rules of Smepmp (ePMP), and pointer masking, through figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* NAPOT bit figure: the trailing 1s light up one by one from the right */
+  .napot-bits { display: flex; flex-wrap: wrap; gap: 2px; justify-content: center; font-family: var(--mono); }
+  .napot-bit { width: 18px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text-dim); font-size: 12.5px; font-weight: 700; }
+  .napot-bit.group-start { margin-left: 6px; }
+  .napot-bit.base { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .napot-bit.stop { background: var(--teal-soft); border-color: var(--teal); color: var(--teal); }
+  .napot-bit.trailing { background: var(--accent-2-soft); border-color: var(--accent-2); color: var(--accent-2); animation: napot-light 0.45s ease both; }
+  @keyframes napot-light { from { transform: translateY(-8px); opacity: 0.15; } to { transform: none; opacity: 1; } }
+  .napot-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: center; margin-top: 12px; font-size: 13px; color: var(--text-dim); }
+  .napot-legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid var(--border); }
+  .napot-legend .legend-base::before { background: var(--accent-soft); border-color: var(--accent); }
+  .napot-legend .legend-stop::before { background: var(--teal-soft); border-color: var(--teal); }
+  .napot-legend .legend-trailing::before { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  /* PMP entry table */
+  .pmp-table select, .pmp-table input[type="text"] { font-family: var(--mono); font-size: 13px; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
+  .pmp-table input[type="text"] { width: 112px; }
+  .pmp-table input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+  .pmp-table select:disabled, .pmp-table input:disabled { opacity: 0.55; }
+  .pmp-table td { vertical-align: middle; transition: background 0.2s; }
+  .pmp-table td.range { font-family: var(--mono); font-size: 12.5px; color: var(--text-dim); white-space: nowrap; }
+  .pmp-table tr.scanning td { background: var(--accent-soft); }
+  .pmp-table tr.skipped td { opacity: 0.6; }
+  .pmp-table tr.matched-allow td { background: var(--ok-soft); }
+  .pmp-table tr.matched-deny td { background: var(--bad-soft); }
+  .pmp-table .entry-number { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+  .pmp-map-view { border-top: 1px solid var(--border); }
+  /* Smepmp rule table explorer */
+  .mml-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .mml-layout { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+  .mml-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .mml-cell { font: inherit; font-size: 12.5px; line-height: 1.35; text-align: center; padding: 7px 4px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; min-width: 0; }
+  .mml-cell:hover { border-color: var(--accent); }
+  .mml-cell.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+  .mml-cell .bits { display: block; font-family: var(--mono); font-weight: 700; font-size: 14px; letter-spacing: 0.16em; white-space: nowrap; }
+  .mml-cell .summary { display: block; font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+  .mml-no-match .bits { letter-spacing: 0; }
+  .mml-cell.locked .bits { color: var(--bad); }
+  .mml-grid-head { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-faint); margin-bottom: 6px; }
+  .mml-no-match { margin-top: 8px; width: 100%; }
+  .mml-detail { padding: 18px; border-left: 1px solid var(--border); font-size: 15px; }
+  @media (max-width: 759px) { .mml-detail { border-left: 0; border-top: 1px solid var(--border); } }
+  .mml-detail h4 { margin: 0 0 6px; font-size: 17px; }
+  .mml-detail p { color: var(--text-dim); margin: 8px 0; }
+  .permission-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+  .permission-line b { min-width: 72px; }
+  .permission-chip { font-family: var(--mono); font-size: 12.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid transparent; }
+  .permission-chip.allow { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+  .permission-chip.deny { background: var(--bad-soft); color: var(--bad); border-color: transparent; text-decoration: line-through; }
+</style>
+</head>
+<body data-chapter="memory-protection">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 20</div>
+    <h1>PMA·PMP·ePMP: Physical Memory Protection</h1>
+    <p class="lead">The virtual memory of Chapter 19 is how an operating system keeps applications apart from one another. But who protects the memory that the operating system itself must never touch, such as M-mode firmware or a security monitor? The answer is <strong>a fence that M-mode builds directly around the physical address space</strong>: <strong>Physical Memory Protection (PMP)</strong>. In this chapter we look in turn at <strong>PMA</strong>, the per-address properties fixed by the hardware; <strong>PMP</strong>, which M-mode configures; <strong>Smepmp (ePMP)</strong>, which restrains even M-mode itself; and <strong>pointer masking</strong>, which lets software use the upper address bits as a tag.</p>
+    <ul class="objectives">
+      <li>Distinguish what PMA, PMP, and page-based virtual memory each check.</li>
+      <li>Know the bit layout of the pmpcfg and pmpaddr CSRs and how it differs between RV32 and RV64.</li>
+      <li>Understand the TOR, NA4, and NAPOT address-matching modes and compute NAPOT values by hand.</li>
+      <li>Explain “the lowest-numbered entry wins,” “all bytes must match,” the default-deny rule, and locking with the L bit.</li>
+      <li>Read from the rule table how Smepmp's mseccfg.MML, MMWP, and RLB restrict M-mode.</li>
+      <li>Trace pointer masking (Smmpm, Smnpm, Ssnpm), its PMLEN, and the “ignore” transformation bit by bit.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Machine-Level ISA · PMA / PMP</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/smepmp.html" target="_blank" rel="noopener">Smepmp 1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/zpm.html" target="_blank" rel="noopener">Pointer Masking 1.0.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-protect">
+    <h2>Why Physical Memory Needs a Fence</h2>
+    <p>As we saw in Chapter 17, a RISC-V hart runs in one of three privilege modes: M, S, or U. An operating system such as Linux runs in S-mode, and the firmware beneath it (an SBI implementation such as OpenSBI) runs in M-mode. An S-mode operating system can map any physical page into its own address space through its page tables. So what stops the operating system, whether by mistake or because it has been compromised, from mapping the physical addresses that hold the firmware's code or secret keys? Page tables cannot solve this problem, because the operating system writes them itself. We need a mechanism that checks accesses <b>from a level above the operating system, based on physical addresses</b>.</p>
+    <p>That mechanism is <span class="term">Physical Memory Protection</span><span class="english">(PMP)</span>. PMP is a per-hart set of M-mode-only CSRs that assigns read, write, and execute permissions to regions of physical memory. Alongside it sits the <span class="term">Physical Memory Attributes</span><span class="english">(PMA)</span> checker, which checks the per-address properties that the hardware defines from the start. Both checkers judge the <b>physical address</b> produced by address translation, and they do so <b>in parallel</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="A memory access passes through address translation and must clear both the PMA checker and the PMP checker before it reaches memory">
+        <defs>
+          <marker id="guard-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="guard-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <path id="guard-path-pma" d="M150 145 H190 M340 145 C370 145 370 76 400 76 M570 76 C600 76 606 110 606 130 M640 145 H676"/>
+          <path id="guard-path-pmp" d="M340 145 C370 145 370 216 400 216 M570 216 C600 216 606 180 606 160"/>
+          <path id="guard-motion-pma" d="M150 145 L340 145 C370 145 370 75 400 75 L570 75 C600 75 600 145 620 145 L680 145"/>
+          <path id="guard-motion-pmp" d="M150 145 L340 145 C370 145 370 215 400 215 L570 215 C600 215 600 145 620 145 L680 145"/>
+        </defs>
+        <rect x="20" y="110" width="130" height="70" rx="12" class="f-accent-soft"/>
+        <text x="85" y="140" text-anchor="middle" class="t t-bold">Hart</text>
+        <text x="85" y="162" text-anchor="middle" class="t-faint">load · store · fetch</text>
+        <rect x="190" y="105" width="150" height="80" rx="12" class="f-elev"/>
+        <text x="265" y="132" text-anchor="middle" class="t t-bold">Address translation</text>
+        <text x="265" y="152" text-anchor="middle" class="t-dim">VA → PA (Ch. 19)</text>
+        <text x="265" y="171" text-anchor="middle" class="t-faint">unchanged in M / Bare</text>
+        <use href="#guard-path-pma" class="s-accent flow-dash"/>
+        <use href="#guard-path-pmp" class="s-accent flow-dash"/>
+        <rect x="400" y="40" width="170" height="72" rx="12" class="f-teal-soft"/>
+        <text x="485" y="66" text-anchor="middle" class="t t-bold">PMA checker</text>
+        <text x="485" y="86" text-anchor="middle" class="t-dim">“What is here?”</text>
+        <text x="485" y="103" text-anchor="middle" class="t-faint">set by the platform</text>
+        <rect x="400" y="180" width="170" height="72" rx="12" class="f-violet-soft"/>
+        <text x="485" y="206" text-anchor="middle" class="t t-bold">PMP checker</text>
+        <text x="485" y="226" text-anchor="middle" class="t-dim">“Who may access?”</text>
+        <text x="485" y="243" text-anchor="middle" class="t-faint">configured by M-mode</text>
+        <circle cx="620" cy="145" r="20" class="f-gold-soft"/>
+        <text x="620" y="150" text-anchor="middle" class="t-gold" style="font-size:13px">AND</text>
+        <rect x="680" y="110" width="120" height="70" rx="12" class="f-ok-soft"/>
+        <text x="740" y="140" text-anchor="middle" class="t t-bold">Memory / I/O</text>
+        <text x="740" y="161" text-anchor="middle" class="t-faint">access performed</text>
+        <path d="M620 166 V222" class="s-bad s-dashed" marker-end="url(#guard-arrow-bad)"/>
+        <rect x="560" y="226" width="240" height="56" rx="12" class="f-bad-soft"/>
+        <text x="680" y="250" text-anchor="middle" class="t t-bold">Access fault</text>
+        <text x="680" y="270" text-anchor="middle" class="t-faint">exception codes 1 · 5 · 7 (Ch. 18)</text>
+        <text x="640" y="200" class="t-faint">either denies</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="3.2s" begin="-0.4s" repeatCount="indefinite"><mpath href="#guard-motion-pma"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="3.2s" begin="-2s" repeatCount="indefinite"><mpath href="#guard-motion-pmp"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 20-1.</b> The checks a single memory access goes through. The virtual address is first translated to a physical address (in M-mode and Bare mode it passes through unchanged), and that physical address is then judged side by side by the PMA checker and the PMP checker. The access happens only if both pass; if either one denies it, the result is an instruction, load, or store access-fault exception.</figcaption>
+    </figure>
+
+    <p>The three checking mechanisms each ask a different question. The table below sums them up.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>PMA</th><th>PMP</th><th>Page-based virtual memory</th></tr></thead>
+      <tbody>
+        <tr><td><b>Question</b></td><td><b>Can</b> this physical address support such an access?</td><td><b>May</b> the current mode access this physical address?</td><td>Which physical address does this virtual address map to, and with what permissions?</td></tr>
+        <tr><td><b>Who decides</b></td><td>Chip and board design (mostly fixed)</td><td>M-mode software (pmpcfg, pmpaddr)</td><td>S-mode operating system (page tables, satp)</td></tr>
+        <tr><td><b>Depends on mode</b></td><td>No</td><td>Applies to S/U-mode; optional for M-mode</td><td>S/U-mode (no translation in M-mode)</td></tr>
+        <tr><td><b>On violation</b></td><td>Access fault (precise trap recommended)</td><td>Access fault (always a precise trap)</td><td>Page fault (codes 12, 13, 15)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Useful even on chips with only M and U</strong><p>The privileged specification singles out a “secure embedded system” configuration with just two modes, M and U. On a microcontroller without virtual memory, PMP is the only mechanism that can confine U-mode applications. Even on a chip with only M-mode, PMP's locking feature can provide a little protection (for example, against accidentally overwriting the boot ROM).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pma">
+    <h2>PMA: The Innate Properties of Each Address</h2>
+    <p>The physical address space is not uniform. Some ranges are DRAM, some are the control registers of devices such as a UART, and some are empty. A device register may change value just by being read (a read that pops one character from a receive buffer), or it may not support atomic operations. The specification calls these per-range properties <span class="term">PMAs</span><span class="english">(Physical Memory Attributes)</span>, and the hardware that checks them the <b>PMA checker</b>.</p>
+    <p>Other ISAs sometimes put some of these attributes into page-table entries. RISC-V separates PMAs into <b>a dedicated hardware structure</b> so that platform-specific information does not leak into the virtualization layer (the page tables). Most PMAs are fixed at design time and hardwired into the PMA checker; attributes that can change at run time are configured through platform-specific memory-mapped registers.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 340" role="img" aria-label="Physical memory map of a hypothetical example SoC with the PMAs of each range">
+        <text x="20" y="24" class="t-dim">A hypothetical example SoC — the addresses are for illustration only</text>
+        <g class="t-faint">
+          <text x="300" y="52" class="t-dim t-bold">Type</text>
+          <text x="420" y="52" class="t-dim t-bold">R / W / X</text>
+          <text x="540" y="52" class="t-dim t-bold">Atomics</text>
+          <text x="660" y="52" class="t-dim t-bold">Cache · idempotency</text>
+        </g>
+        <!-- rows -->
+        <g transform="translate(0,64)">
+          <rect x="20" y="0" width="250" height="46" rx="8" class="f-surface"/>
+          <text x="32" y="20" class="t-mono">0x0000_1000</text><text x="32" y="38" class="t-faint">Boot ROM</text>
+          <text x="300" y="28" class="t">Main memory</text><text x="420" y="28" class="t-mono">R · – · X</text><text x="540" y="28" class="t-dim">None</text><text x="660" y="28" class="t-dim">cacheable · idempotent</text>
+        </g>
+        <g transform="translate(0,118)">
+          <rect x="20" y="0" width="250" height="46" rx="8" class="f-teal-soft"/>
+          <text x="32" y="20" class="t-mono">0x0200_0000</text><text x="32" y="38" class="t-faint">Timer · IPI registers</text>
+          <text x="300" y="28" class="t">I/O</text><text x="420" y="28" class="t-mono">R · W · –</text><text x="540" y="28" class="t-dim">AMONone</text><text x="660" y="28" class="t-dim">uncached · strong order</text>
+        </g>
+        <g transform="translate(0,172)">
+          <rect x="20" y="0" width="250" height="46" rx="8" class="f-violet-soft"/>
+          <text x="32" y="20" class="t-mono">0x0C00_0000</text><text x="32" y="38" class="t-faint">Interrupt controller</text>
+          <text x="300" y="28" class="t">I/O</text><text x="420" y="28" class="t-mono">R · W · –</text><text x="540" y="28" class="t-dim">AMONone</text><text x="660" y="28" class="t-dim">reads have side effects</text>
+        </g>
+        <g transform="translate(0,226)">
+          <rect x="20" y="0" width="250" height="46" rx="8" class="f-warn-soft"/>
+          <text x="32" y="20" class="t-mono">0x1000_0000</text><text x="32" y="38" class="t-faint">UART</text>
+          <text x="300" y="28" class="t">I/O</text><text x="420" y="28" class="t-mono">R · W · –</text><text x="540" y="28" class="t-dim">AMONone</text><text x="660" y="28" class="t-bad">non-idempotent reads</text>
+        </g>
+        <g transform="translate(0,280)">
+          <rect x="20" y="0" width="250" height="46" rx="8" class="f-accent-soft"/>
+          <text x="32" y="20" class="t-mono">0x8000_0000</text><text x="32" y="38" class="t-faint">DRAM</text>
+          <text x="300" y="28" class="t">Main memory</text><text x="420" y="28" class="t-mono">R · W · X</text><text x="540" y="28" class="t-dim">AMOArithmetic</text><text x="660" y="28" class="t-dim">coherent · idempotent</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 20-2.</b> PMAs for each physical address range of a hypothetical example SoC. The same load instruction can re-read DRAM at any time, but each read of the UART receive register removes one character, so the hardware must not read it speculatively. PMAs are how the hardware learns about such differences.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>PMA category</th><th>What the specification defines</th></tr></thead>
+      <tbody>
+        <tr><td><b>Main memory vs. I/O</b></td><td>The most important distinction. Main memory must have a defined set of properties; ranges that lack them, such as a device scratchpad, are classified as I/O. Inaccessible ranges are also described as “I/O with no R, W, or X.”</td></tr>
+        <tr><td><b>Access type</b></td><td>Supported access widths (byte up to burst), whether misaligned accesses are supported, whether instruction fetch is allowed, and whether hardware page-table reads and writes are allowed.</td></tr>
+        <tr><td><b>Atomicity (AMO)</b></td><td><code>AMONone</code> &lt; <code>AMOSwap</code> &lt; <code>AMOLogical</code> (adds and, or, xor) &lt; <code>AMOArithmetic</code> (the full A extension). Zacas adds the <code>AMOCASW</code>, <code>AMOCASD</code>, and <code>AMOCASQ</code> levels.</td></tr>
+        <tr><td><b>Atomicity (reservations)</b></td><td>Level of LR/SC support: <code>RsrvNone</code>, <code>RsrvNonEventual</code> (works, but eventual success is not guaranteed), <code>RsrvEventual</code>.</td></tr>
+        <tr><td><b>Misaligned atomicity granule</b></td><td><code>MAGnn</code>: if all bytes accessed fall within the same naturally aligned nn-byte region, the access executes atomically without a misaligned exception.</td></tr>
+        <tr><td><b>Memory ordering</b></td><td>Main memory is RVWMO or RVTSO. I/O is either relaxed or strongly ordered, and strongly ordered ranges carry an ordering channel number (channel 0: ordered with that one range only; channel 1: global ordering across all I/O ranges).</td></tr>
+        <tr><td><b>Coherence · cacheability</b></td><td>Cacheability must not change software-visible behavior, so it is treated as a platform setting managed only by M-mode. Accesses to non-cacheable ranges must be answered by the memory itself, not by a cache.</td></tr>
+        <tr><td><b>Idempotency</b></td><td>Main memory is assumed to be idempotent. For I/O, read and write idempotency are specified separately. Speculative or duplicate accesses must not be made to non-idempotent ranges.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>What does a PMA violation look like?</strong><p>The specification strongly recommends that PMA violations be trapped <b>precisely</b> where possible. They then appear as instruction, load, or store <b>access-fault</b> exceptions, which are distinct from page faults. However, where a precise trap is impossible, as on older buses that discover devices by their error responses, a violation may be reported as an imprecise bus-error interrupt. The specification also says that a misaligned access to a non-idempotent range should raise an access fault rather than a misaligned exception, because a trap handler that receives a misaligned exception and emulates it with several smaller accesses would cause side effects in the device.</p></div>
+    <p>The Svpbmt extension, which overrides the memory type on a per-page basis, is covered in Chapter 19 (<a href="virtual-memory.html">Virtual Memory</a>). If the PMA is “the original nature of this physical address,” Svpbmt is a way for the operating system to add, page by page, “treat this mapping as non-cacheable memory or as I/O.”</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pmp-registers">
+    <h2>PMP Entries and CSR Layout</h2>
+    <p>PMP is made up of a number of <b>entries</b>. Each entry is a pair: an 8-bit configuration register <code>pmpNcfg</code> and an address register <code>pmpaddrN</code>. An implementation may have <b>0, 16, or 64</b> entries, and the lowest-numbered entries must be implemented first. Every field is WARL and may be read-only zero, and the PMP CSRs are accessible <b>only from M-mode</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Field layout of the 8-bit pmpNcfg and how entry configurations are packed into the pmpcfg CSRs">
+        <text x="20" y="66" class="t t-bold">pmpNcfg</text>
+        <g class="t-faint" text-anchor="middle">
+          <text x="165" y="32">7</text><text x="235" y="32">6</text><text x="305" y="32">5</text><text x="375" y="32">4</text><text x="445" y="32">3</text><text x="515" y="32">2</text><text x="585" y="32">1</text><text x="655" y="32">0</text>
+        </g>
+        <rect x="130" y="40" width="70" height="46" class="f-bad-soft"/><text x="165" y="68" text-anchor="middle" class="t t-bold">L</text>
+        <rect x="200" y="40" width="140" height="46" class="f-surface"/><text x="270" y="68" text-anchor="middle" class="t-dim">0</text>
+        <rect x="340" y="40" width="140" height="46" class="f-violet-soft"/><text x="410" y="68" text-anchor="middle" class="t t-bold">A</text>
+        <rect x="480" y="40" width="70" height="46" class="f-gold-soft"/><text x="515" y="68" text-anchor="middle" class="t t-bold">X</text>
+        <rect x="550" y="40" width="70" height="46" class="f-gold-soft"/><text x="585" y="68" text-anchor="middle" class="t t-bold">W</text>
+        <rect x="620" y="40" width="70" height="46" class="f-gold-soft"/><text x="655" y="68" text-anchor="middle" class="t t-bold">R</text>
+        <g class="t-dim" text-anchor="middle">
+          <text x="165" y="106">Lock</text><text x="270" y="106">Reserved</text><text x="410" y="106">Address matching</text><text x="515" y="106">Execute</text><text x="585" y="106">Write</text><text x="655" y="106">Read</text>
+        </g>
+        <text x="20" y="166" class="t-mono">RV32 pmpcfg0</text>
+        <g transform="translate(130,140)">
+          <rect x="0" width="150" height="46" class="f-surface"/><text x="75" y="21" text-anchor="middle" class="t-mono">pmp3cfg</text><text x="75" y="38" text-anchor="middle" class="t-faint">31:24</text>
+          <rect x="150" width="150" height="46" class="f-surface"/><text x="225" y="21" text-anchor="middle" class="t-mono">pmp2cfg</text><text x="225" y="38" text-anchor="middle" class="t-faint">23:16</text>
+          <rect x="300" width="150" height="46" class="f-surface"/><text x="375" y="21" text-anchor="middle" class="t-mono">pmp1cfg</text><text x="375" y="38" text-anchor="middle" class="t-faint">15:8</text>
+          <rect x="450" width="150" height="46" class="f-accent-soft"/><text x="525" y="21" text-anchor="middle" class="t-mono">pmp0cfg</text><text x="525" y="38" text-anchor="middle" class="t-faint">7:0</text>
+        </g>
+        <text x="20" y="236" class="t-mono">RV64 pmpcfg0</text>
+        <g transform="translate(130,210)">
+          <rect x="0" width="75" height="46" class="f-surface"/><text x="37" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp7cfg</text><text x="37" y="38" text-anchor="middle" class="t-faint">63:56</text>
+          <rect x="75" width="75" height="46" class="f-surface"/><text x="112" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp6cfg</text><text x="112" y="38" text-anchor="middle" class="t-faint">55:48</text>
+          <rect x="150" width="75" height="46" class="f-surface"/><text x="187" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp5cfg</text><text x="187" y="38" text-anchor="middle" class="t-faint">47:40</text>
+          <rect x="225" width="75" height="46" class="f-surface"/><text x="262" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp4cfg</text><text x="262" y="38" text-anchor="middle" class="t-faint">39:32</text>
+          <rect x="300" width="75" height="46" class="f-surface"/><text x="337" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp3cfg</text><text x="337" y="38" text-anchor="middle" class="t-faint">31:24</text>
+          <rect x="375" width="75" height="46" class="f-surface"/><text x="412" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp2cfg</text><text x="412" y="38" text-anchor="middle" class="t-faint">23:16</text>
+          <rect x="450" width="75" height="46" class="f-surface"/><text x="487" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp1cfg</text><text x="487" y="38" text-anchor="middle" class="t-faint">15:8</text>
+          <rect x="525" width="75" height="46" class="f-accent-soft"/><text x="562" y="21" text-anchor="middle" class="t-mono" style="font-size:12px">pmp0cfg</text><text x="562" y="38" text-anchor="middle" class="t-faint">7:0</text>
+        </g>
+        <path d="M655 88 C700 110 700 130 655 140" class="s-accent s-dashed"/>
+        <text x="410" y="286" text-anchor="middle" class="t-dim">RV64 uses only even CSRs (pmpcfg0, 2, …, 14) · entries 8–15 in pmpcfg2 · odd numbers are illegal</text>
+      </svg></div>
+      <figcaption><b>Figure 20-3.</b> The entry configuration byte <code>pmpNcfg</code> and how the bytes are grouped. RV32 packs four per CSR and RV64 packs eight, to reduce context-switch cost. RV64 uses pmpcfg2 instead of pmpcfg1 so that the configuration of entries 8–11 sits in pmpcfg2[31:0] on both RV32 and RV64.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>CSR</th><th>Address</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>pmpcfg0</code> – <code>pmpcfg15</code></td><td><code>0x3A0</code> – <code>0x3AF</code></td><td>Packed entry configuration bytes (RV64: even numbers only)</td></tr>
+        <tr><td><code>pmpaddr0</code> – <code>pmpaddr63</code></td><td><code>0x3B0</code> – <code>0x3EF</code></td><td>Entry address (physical address divided by 4)</td></tr>
+        <tr><td><code>mseccfg</code> / <code>mseccfgh</code></td><td><code>0x747</code> / <code>0x757</code></td><td>Security configuration for Smepmp, pointer masking, and more (covered later)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>pmpaddr: The Physical Address Divided by 4</h3>
+    <p>The address register holds not the physical address itself but <b>its bits from bit 2 upward</b>. On RV32, a 32-bit register holds bits 33–2 of a 34-bit physical address; on RV64, it holds bits 55–2 (register bits 63–54 are zero). Why 34 bits on RV32? Because Sv32 page tables support 34-bit physical addresses, PMP must also handle addresses wider than XLEN. The 56-bit physical addresses supported by Sv39 and Sv48 set RV64's limit for the same reason.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="Forming pmpaddr by dropping the low 2 bits of a physical address, and the RV64 pmpaddr format">
+        <defs><marker id="address-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="20" y="60" class="t-dim">Phys. addr (RV32)</text>
+        <g class="t-faint" text-anchor="middle"><text x="140" y="32">33</text><text x="640" y="32">2</text><text x="670" y="32">1</text><text x="720" y="32">0</text></g>
+        <rect x="130" y="38" width="520" height="40" class="f-accent-soft"/><text x="390" y="63" text-anchor="middle" class="t-mono">address[33:2]</text>
+        <rect x="650" y="38" width="80" height="40" class="f-surface s-dashed"/><text x="690" y="63" text-anchor="middle" class="t-faint">[1:0]</text>
+        <text x="745" y="63" class="t-faint">dropped</text>
+        <path d="M390 80 V112" class="s-accent flow-dash" marker-end="url(#address-arrow)"/>
+        <text x="20" y="140" class="t-mono">RV32 pmpaddr</text>
+        <g class="t-faint" text-anchor="middle"><text x="140" y="110">31</text><text x="640" y="110">0</text></g>
+        <rect x="130" y="116" width="520" height="40" class="f-gold-soft"/><text x="390" y="141" text-anchor="middle" class="t-mono">address[33:2] (WARL)</text>
+        <text x="20" y="220" class="t-mono">RV64 pmpaddr</text>
+        <g class="t-faint" text-anchor="middle"><text x="140" y="190">63</text><text x="215" y="190">54</text><text x="245" y="190">53</text><text x="720" y="190">0</text></g>
+        <rect x="130" y="196" width="100" height="40" class="f-surface"/><text x="180" y="221" text-anchor="middle" class="t-dim">0</text>
+        <rect x="230" y="196" width="500" height="40" class="f-gold-soft"/><text x="480" y="221" text-anchor="middle" class="t-mono">address[55:2] (WARL)</text>
+      </svg></div>
+      <figcaption><b>Figure 20-4.</b> The pmpaddr format. The register value is the byte address shifted right by 2 bits, so the region's actual byte address must be read as <code>pmpaddr × 4</code>. If fewer physical address bits are implemented, the remaining bits are fixed according to the WARL rules.</figcaption>
+    </figure>
+
+    <p>The R, W, and X bits of the configuration byte indicate whether the entry permits reads, writes, and instruction execution, respectively. <b>The combination R=0, W=1 is reserved</b> (memory that can be written but not read makes no sense). An access without permission raises a different exception depending on its type.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Denied access</th><th>Exception</th><th>mcause code</th></tr></thead>
+      <tbody>
+        <tr><td>Instruction fetch (no X)</td><td>Instruction access fault</td><td class="number">1</td></tr>
+        <tr><td>Load, LR, cache-block management instructions (no R)</td><td>Load access fault</td><td class="number">5</td></tr>
+        <tr><td>Store, SC, AMO, <code>cbo.zero</code> (no W)</td><td>Store/AMO access fault</td><td class="number">7</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="address-matching">
+    <h2>Address Matching: OFF · TOR · NA4 · NAPOT</h2>
+    <p>The 2-bit A field of the configuration byte determines how pmpaddr is interpreted.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>A</th><th>Name</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td class="number">0</td><td><b>OFF</b></td><td>Disables the entry. It matches no address.</td></tr>
+        <tr><td class="number">1</td><td><b>TOR</b> <span class="english">(Top Of Range)</span></td><td>An arbitrary range that uses the previous entry's address as its bottom and its own address as its top: <code>pmpaddr[i-1] ≤ y &lt; pmpaddr[i]</code></td></tr>
+        <tr><td class="number">2</td><td><b>NA4</b></td><td>A naturally aligned 4-byte region</td></tr>
+        <tr><td class="number">3</td><td><b>NAPOT</b></td><td>A naturally aligned power-of-two region (8 bytes or larger). The size is encoded in the low bits of pmpaddr</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 290" role="img" aria-label="Two TOR regions, an NA4 region, and a NAPOT region laid out on an address axis">
+        <defs><marker id="matching-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <line x1="30" y1="220" x2="790" y2="220" class="s-line" marker-end="url(#matching-arrow)"/>
+        <text x="790" y="244" text-anchor="end" class="t-faint">physical address →</text>
+        <!-- TOR -->
+        <line x1="110" y1="60" x2="110" y2="226" class="s-accent s-dashed"/>
+        <text x="110" y="50" text-anchor="middle" class="t-mono" style="font-size:12px">pmpaddr0 × 4</text>
+        <text x="110" y="244" text-anchor="middle" class="t-faint">entry 0 (OFF)</text>
+        <rect x="110" y="120" width="180" height="70" class="f-accent-soft"/>
+        <text x="200" y="146" text-anchor="middle" class="t t-bold">Entry 1: TOR</text>
+        <text x="200" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">[pmpaddr0, pmpaddr1)</text>
+        <line x1="290" y1="60" x2="290" y2="226" class="s-accent s-dashed"/>
+        <text x="290" y="50" text-anchor="middle" class="t-mono" style="font-size:12px">pmpaddr1 × 4</text>
+        <rect x="290" y="120" width="180" height="70" class="f-violet-soft"/>
+        <text x="380" y="146" text-anchor="middle" class="t t-bold">Entry 2: TOR</text>
+        <text x="380" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">[pmpaddr1, pmpaddr2)</text>
+        <line x1="470" y1="60" x2="470" y2="226" class="s-accent s-dashed"/>
+        <text x="470" y="50" text-anchor="middle" class="t-mono" style="font-size:12px">pmpaddr2 × 4</text>
+        <!-- NA4 -->
+        <rect x="516" y="120" width="8" height="70" class="f-gold"/>
+        <text x="520" y="100" text-anchor="middle" class="t-dim">Entry 3: NA4</text>
+        <text x="520" y="208" text-anchor="middle" class="t-faint">4 bytes</text>
+        <!-- NAPOT -->
+        <rect x="580" y="120" width="190" height="70" class="f-teal-soft"/>
+        <text x="675" y="146" text-anchor="middle" class="t t-bold">Entry 4: NAPOT</text>
+        <text x="675" y="168" text-anchor="middle" class="t-dim">size 2ⁿ · size-aligned</text>
+        <text x="410" y="278" text-anchor="middle" class="t-faint">A TOR entry's bottom is the previous entry's pmpaddr · the previous entry's A setting does not matter</text>
+      </svg></div>
+      <figcaption><b>Figure 20-5.</b> The four matching modes. Consecutive TOR entries share their boundaries, so N boundaries form N−1 adjacent ranges. If entry 0 is TOR, its bottom is 0. If the top is less than or equal to the bottom (<code>pmpaddr[i-1] ≥ pmpaddr[i]</code>), that TOR entry matches no address.</figcaption>
+    </figure>
+
+    <h3>NAPOT: Writing the Size with Trailing 1s</h3>
+    <p>NAPOT is a clever way to fit both a base address and a size into a single register. If the size is 2<sup>n</sup> and the base address is a multiple of that size, the low n bits of the base address are all zero and carry no information. So the size is written there instead. <b>The number k of consecutive 1s starting from the right end</b> of pmpaddr encodes the size, and the 0 just above them marks the boundary.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="In NAPOT encoding, the region size doubles with each additional trailing 1">
+        <text x="200" y="24" class="t-dim">pmpaddr low bits (A = NAPOT)</text>
+        <text x="610" y="24" class="t-dim">matched region size</text>
+        <g id="napot-ladder">
+          <!-- k = 0 -->
+          <g transform="translate(0,40)">
+            <text x="30" y="24" class="t-mono">k = 0</text>
+            <g class="t-mono" text-anchor="middle">
+              <rect x="200" width="300" height="34" class="f-accent-soft"/><text x="350" y="22">y y y y y y y y y y</text>
+              <rect x="500" width="30" height="34" class="f-teal-soft"/><text x="515" y="22">0</text>
+            </g>
+            <text x="610" y="22" class="t t-bold">8 bytes</text>
+          </g>
+          <g transform="translate(0,86)">
+            <text x="30" y="24" class="t-mono">k = 1</text>
+            <g class="t-mono" text-anchor="middle">
+              <rect x="200" width="270" height="34" class="f-accent-soft"/><text x="335" y="22">y y y y y y y y y</text>
+              <rect x="470" width="30" height="34" class="f-teal-soft"/><text x="485" y="22">0</text>
+              <rect x="500" width="30" height="34" class="f-gold-soft pulse"/><text x="515" y="22">1</text>
+            </g>
+            <text x="610" y="22" class="t t-bold">16 bytes</text>
+          </g>
+          <g transform="translate(0,132)">
+            <text x="30" y="24" class="t-mono">k = 2</text>
+            <g class="t-mono" text-anchor="middle">
+              <rect x="200" width="240" height="34" class="f-accent-soft"/><text x="320" y="22">y y y y y y y y</text>
+              <rect x="440" width="30" height="34" class="f-teal-soft"/><text x="455" y="22">0</text>
+              <rect x="470" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.2s"/><text x="485" y="22">1</text>
+              <rect x="500" width="30" height="34" class="f-gold-soft pulse"/><text x="515" y="22">1</text>
+            </g>
+            <text x="610" y="22" class="t t-bold">32 bytes</text>
+          </g>
+          <g transform="translate(0,178)">
+            <text x="30" y="24" class="t-mono">k = 3</text>
+            <g class="t-mono" text-anchor="middle">
+              <rect x="200" width="210" height="34" class="f-accent-soft"/><text x="305" y="22">y y y y y y y</text>
+              <rect x="410" width="30" height="34" class="f-teal-soft"/><text x="425" y="22">0</text>
+              <rect x="440" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.4s"/><text x="455" y="22">1</text>
+              <rect x="470" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.2s"/><text x="485" y="22">1</text>
+              <rect x="500" width="30" height="34" class="f-gold-soft pulse"/><text x="515" y="22">1</text>
+            </g>
+            <text x="610" y="22" class="t t-bold">64 bytes</text>
+          </g>
+          <g transform="translate(0,224)">
+            <text x="30" y="24" class="t-mono">k = 4</text>
+            <g class="t-mono" text-anchor="middle">
+              <rect x="200" width="180" height="34" class="f-accent-soft"/><text x="290" y="22">y y y y y y</text>
+              <rect x="380" width="30" height="34" class="f-teal-soft"/><text x="395" y="22">0</text>
+              <rect x="410" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.6s"/><text x="425" y="22">1</text>
+              <rect x="440" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.4s"/><text x="455" y="22">1</text>
+              <rect x="470" width="30" height="34" class="f-gold-soft pulse" style="animation-delay:.2s"/><text x="485" y="22">1</text>
+              <rect x="500" width="30" height="34" class="f-gold-soft pulse"/><text x="515" y="22">1</text>
+            </g>
+            <text x="610" y="22" class="t t-bold">128 bytes</text>
+          </g>
+        </g>
+        <text x="410" y="290" text-anchor="middle" class="t-dim">size = 2^(k+3) bytes · pmpaddr = (base address ≫ 2) | (size ÷ 8 − 1)</text>
+      </svg></div>
+      <figcaption><b>Figure 20-6.</b> NAPOT encoding. Each additional trailing 1 (gold) doubles the region. The blue y bits are the base address, and the teal 0 is the boundary that says “the size field ends here.” With zero trailing 1s the region is 8 bytes; a 4-byte region is expressed separately with NA4 mode (A=2). If every bit of pmpaddr is 1, then on RV32 the region covers 2<sup>35</sup> bytes, that is, the whole 34-bit physical address space.</figcaption>
+    </figure>
+
+    <div class="sim" id="napot-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>NAPOT Encoder · Decoder</h3></div>
+      <div class="sim-pad">
+        <div class="napot-bits" id="napot-bits" aria-live="polite"></div>
+        <div class="napot-legend"><span class="legend-base">base address bits</span><span class="legend-stop">boundary 0</span><span class="legend-trailing">trailing 1s (size)</span><span>leftmost is most significant; rightmost is bit 0</span></div>
+      </div>
+      <div class="step-description" id="napot-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>XLEN</span><div class="segmented" id="napot-xlen"><button data-value="32" class="on">RV32 (34-bit PA)</button><button data-value="64">RV64 (56-bit PA)</button></div></div>
+        <div class="control"><span>Direction</span><div class="segmented" id="napot-direction"><button data-value="encode" class="on">region → pmpaddr</button><button data-value="decode">pmpaddr → region</button></div></div>
+        <label class="control" id="napot-base-control"><span>Base address (hex)</span><input type="text" id="napot-base" value="0x8000_0000" spellcheck="false" autocomplete="off"></label>
+        <label class="control" id="napot-size-control"><span>Size <output id="napot-size-output"></output></span><input type="range" id="napot-size" min="3" max="35" value="17"></label>
+        <label class="control" id="napot-register-control" hidden><span>pmpaddr (hex)</span><input type="text" id="napot-register" value="0x2000_3FFF" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">pmpaddr</span><span class="value" id="napot-readout-register">—</span></div>
+        <div class="stat"><span class="key">Trailing 1s k</span><span class="value" id="napot-readout-trailing">—</span></div>
+        <div class="stat"><span class="key">Start address</span><span class="value" id="napot-readout-start">—</span></div>
+        <div class="stat"><span class="key">End address (inclusive)</span><span class="value" id="napot-readout-end">—</span></div>
+        <div class="stat"><span class="key">Size</span><span class="value" id="napot-readout-size">—</span></div>
+      </div>
+      <div class="sim-note">Move the size slider one step at a time and watch the gold 1s at the right end grow one by one. Also try changing the base address to a value that is not a multiple of the size, such as <code>0x8000_1000</code>, to see what happens, and in the decode direction enter <code>0xFFFF_FFFF</code> to see how many bytes it covers.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="priority">
+    <h2>Priority, Matching Rules, and Locking</h2>
+    <p>Because entries can overlap, we need a rule for which one wins. The rule is simple and static: <b>the lowest-numbered entry that matches any byte of the access</b> determines the result. But if that entry does not cover <b>every byte</b> of the access, the access fails regardless of the permission bits. This keeps an access that straddles a region boundary from mixing the permissions of two entries half and half.</p>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“PMP entries are statically prioritized. The lowest-numbered PMP entry that matches any byte of a memory operation determines whether that operation succeeds or fails. The matching PMP entry must match all bytes of a memory operation, or the operation fails, irrespective of the L, R, W, and X bits.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Machine-Level ISA, Priority and Matching Logic</a> — As an example, the specification notes that when the highest-priority entry covers 0xC–0xF, an 8-byte access to 0x8–0xF fails.</p></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 400" role="img" aria-label="Flowchart of the PMP decision">
+        <defs>
+          <marker id="decision-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <path id="decision-path" d="M410 54 V80 M410 130 V160 M410 210 V240 M410 290 V320"/>
+          <path id="decision-motion" d="M410 30 L410 345"/>
+        </defs>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="4s" begin="-1s" repeatCount="indefinite"><mpath href="#decision-motion"/></animateMotion></circle>
+        <rect x="300" y="10" width="220" height="44" rx="10" class="f-elev"/>
+        <text x="410" y="37" text-anchor="middle" class="t t-bold">Access: addr · size · type · mode</text>
+        <rect x="300" y="80" width="220" height="50" rx="10" class="f-surface"/>
+        <text x="410" y="110" text-anchor="middle" class="t">For entry i = 0, 1, 2, …</text>
+        <rect x="300" y="160" width="220" height="50" rx="10" class="f-gold-soft"/>
+        <text x="410" y="190" text-anchor="middle" class="t">Does any byte match?</text>
+        <rect x="300" y="240" width="220" height="50" rx="10" class="f-gold-soft"/>
+        <text x="410" y="270" text-anchor="middle" class="t">All bytes in this entry?</text>
+        <rect x="300" y="320" width="220" height="50" rx="10" class="f-gold-soft"/>
+        <text x="410" y="350" text-anchor="middle" class="t">L = 0 and M-mode?</text>
+        <use href="#decision-path" class="s-line" marker-end="url(#decision-arrow)"/>
+        <path d="M410 54 V78" class="s-line" marker-end="url(#decision-arrow)"/>
+        <path d="M410 130 V158" class="s-line" marker-end="url(#decision-arrow)"/>
+        <path d="M410 210 V238" class="s-line" marker-end="url(#decision-arrow)"/>
+        <path d="M410 290 V318" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="420" y="230" class="t-ok">yes</text><text x="420" y="310" class="t-ok">yes</text>
+        <!-- no: next entry -->
+        <path d="M520 185 H580" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="530" y="178" class="t-bad">no</text>
+        <rect x="580" y="160" width="210" height="50" rx="10" class="f-surface"/>
+        <text x="685" y="190" text-anchor="middle" class="t">Next entry (i + 1)</text>
+        <path d="M685 160 V105 H522" class="s-line" marker-end="url(#decision-arrow)"/>
+        <!-- no match -->
+        <path d="M300 105 H224" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="261" y="97" text-anchor="middle" class="t-faint">none left</text>
+        <rect x="20" y="70" width="200" height="72" rx="10" class="f-warn-soft"/>
+        <text x="120" y="96" text-anchor="middle" class="t t-bold">No match</text>
+        <text x="120" y="116" text-anchor="middle" class="t-dim">M: allow · S/U: deny</text>
+        <text x="120" y="134" text-anchor="middle" class="t-faint">(if any entry exists)</text>
+        <!-- partial match -->
+        <path d="M300 265 H224" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="261" y="257" text-anchor="middle" class="t-bad">no</text>
+        <rect x="20" y="240" width="200" height="50" rx="10" class="f-bad-soft"/>
+        <text x="120" y="270" text-anchor="middle" class="t t-bold">Deny (L·R·W·X ignored)</text>
+        <!-- last step -->
+        <path d="M300 345 H224" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="261" y="337" text-anchor="middle" class="t-ok">yes</text>
+        <rect x="20" y="320" width="200" height="50" rx="10" class="f-ok-soft"/>
+        <text x="120" y="350" text-anchor="middle" class="t t-bold">Allow</text>
+        <path d="M520 345 H580" class="s-line" marker-end="url(#decision-arrow)"/>
+        <text x="530" y="338" class="t-bad">no</text>
+        <rect x="580" y="320" width="210" height="50" rx="10" class="f-accent-soft"/>
+        <text x="685" y="350" text-anchor="middle" class="t">Decided by R · W · X bits</text>
+      </svg></div>
+      <figcaption><b>Figure 20-7.</b> The PMP decision order. Entries are scanned in numerical order, and the decision is made at the first entry that matches. If no entry matches, M-mode passes but S- and U-mode fail. So if all entries are left OFF, every S- and U-mode access fails.</figcaption>
+    </figure>
+
+    <h3>The L Bit: A Lock, and “Applies to M-mode Too”</h3>
+    <p>The L bit does two jobs. First, it <b>locks</b> the entry. Writes to a locked entry's pmpcfg and pmpaddr are ignored, and if the entry is TOR, the previous entry's pmpaddr, which serves as its bottom, is locked as well. The lock is not released <b>until the hart is reset</b> (it applies even if A is OFF). Second, it <b>enforces</b> the entry's R, W, and X <b>on M-mode as well</b>. An entry with L=0 restricts only S- and U-mode; an M-mode access that matches it always succeeds.</p>
+    <p>In the specification's own framing, PMP is a mechanism that <b>grants</b> permissions to S- and U-mode, which by default have none, and, through locking, <b>revokes</b> permissions from M-mode, which by default has them all. There is one more twist in judging M-mode accesses: when mstatus.MPRV=1 and MPP is S or U, M-mode data accesses are checked as if they were accesses from the MPP mode (Chapter 17). Implicit accesses such as page-table walks are also checked as S-mode accesses.</p>
+
+    <div class="sim" id="pmp-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>PMP Checker (RV32, 8 entries)</h3></div>
+      <div class="sim-pad">
+        <div class="table-wrap" style="margin:0"><table class="compact pmp-table">
+          <thead><tr><th>#</th><th>A</th><th>pmpaddr (hex)</th><th>R</th><th>W</th><th>X</th><th>L</th><th>Byte range [start, end)</th></tr></thead>
+          <tbody id="pmp-rows"></tbody>
+        </table></div>
+      </div>
+      <div class="sim-view pmp-map-view"><canvas id="pmp-map-canvas" aria-label="Physical address map showing each entry's region and the location of the access"></canvas></div>
+      <div class="step-description" id="pmp-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Load an example setup</span><div class="button-row">
+          <button class="button" data-preset="firmware">Firmware protection</button>
+          <button class="button" data-preset="ranges">TOR ranges</button>
+          <button class="button" data-preset="locked">Locked boot ROM</button>
+          <button class="button" data-preset="partial">Partial match</button>
+        </div></div>
+        <label class="control"><span>Access address (hex)</span><input type="text" id="pmp-access-address" value="0x8000_0100" spellcheck="false" autocomplete="off"></label>
+        <div class="control"><span>Size</span><div class="segmented" id="pmp-access-size"><button data-value="1">1</button><button data-value="2">2</button><button data-value="4" class="on">4</button><button data-value="8">8</button></div></div>
+        <div class="control"><span>Type</span><div class="segmented" id="pmp-access-type"><button data-value="read" class="on">Read</button><button data-value="write">Write</button><button data-value="execute">Execute</button></div></div>
+        <div class="control"><span>Mode</span><div class="segmented" id="pmp-access-mode"><button data-value="M">M</button><button data-value="S" class="on">S</button><button data-value="U">U</button></div></div>
+        <div class="control"><span>Map range</span><div class="segmented" id="pmp-map-window"><button data-value="full" class="on">Low 4 GiB</button><button data-value="megabyte">Nearby 1 MiB</button><button data-value="small">Nearby 256 B</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="pmp-scan-button">Priority scan</button><button class="button" id="pmp-reset-button">Reset hart</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Deciding entry</span><span class="value" id="pmp-readout-entry">—</span></div>
+        <div class="stat"><span class="key">Result</span><span class="value" id="pmp-readout-result">—</span></div>
+        <div class="stat"><span class="key">Exception (mcause)</span><span class="value" id="pmp-readout-cause">—</span></div>
+      </div>
+      <div class="sim-note">In the “Firmware protection” setup, switch the access mode between S and M. Both match the same entry 0, so why do the results differ? In the “Partial match” setup, try an access of size 8 at address <code>0x8</code>. Once you turn on L for an entry, that entry can no longer be edited; the only way to undo it is “Reset hart” (reset clears the A and L fields to 0).</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="programming">
+    <h2>How Firmware Sets Up PMP</h2>
+    <p>Typical boot firmware sets up PMP just before handing control to the S-mode operating system. It has two goals: hide itself (its code, data, and stack) from S- and U-mode, and open the rest of physical memory to the operating system. Taking advantage of the fact that entry 0 has the highest priority, it places the regions to hide first and puts “everything else” in the last entry.</p>
+    <div class="codebox" data-title="pmp_setup.s — hide 128 KiB at 0x8000_0000, open the rest (RV32 example)"><span class="comment"># Entry 0: firmware region. NAPOT, no permissions, L=0 → S/U denied, M passes</span>
+<span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x20003fff</span>      <span class="comment"># (0x80000000 &gt;&gt; 2) | (0x20000/8 - 1)</span>
+<span class="keyword">csrw</span>  pmpaddr0, <span class="register">t0</span>
+<span class="comment"># Entry 1: NAPOT with all bits set → entire physical address space, RWX</span>
+<span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">-1</span>
+<span class="keyword">csrw</span>  pmpaddr1, <span class="register">t0</span>
+<span class="comment"># pmp1cfg = 0x1F (A=NAPOT, X, W, R), pmp0cfg = 0x18 (A=NAPOT)</span>
+<span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x1f18</span>
+<span class="keyword">csrw</span>  pmpcfg0, <span class="register">t0</span>
+<span class="comment"># With page-based virtual memory, flush cached translations and PMP decisions</span>
+<span class="keyword">sfence.vma</span> <span class="register">zero</span>, <span class="register">zero</span></div>
+    <p>A few points are worth noting.</p>
+    <ul>
+      <li><b>Write the configuration bytes last.</b> Writing the addresses first and only then turning on the A field avoids having some unintended range match briefly in an intermediate state.</li>
+      <li><b>SFENCE.VMA is required.</b> An implementation with virtual memory may perform address translation early and speculatively and cache the result, and it may perform the PMP check for that physical address at any point between translation and access. So after changing the PMP CSRs, software must synchronize with <code>sfence.vma x0, x0</code>. Implementations without virtual memory check PMP synchronously and do not need it. Additional requirements when the hypervisor extension is present are covered in Chapter 21 (<a href="hypervisor.html">Hypervisor</a>).</li>
+      <li><b>Check the granularity.</b> A platform may specify a PMP granularity of 2<sup>G+2</sup> bytes, coarser than 4 bytes. If G ≥ 1, NA4 cannot be selected. Software finds the granularity by writing 0 to pmp0cfg and all ones to pmpaddr0, reading it back, and taking the position G of the lowest set bit.</li>
+      <li><b>Probe the number of entries, too.</b> Since every field is WARL, software can tell whether an entry is implemented by writing to it and reading it back to see whether the value stuck.</li>
+    </ul>
+    <div class="callout warn"><strong>Locking cannot be undone</strong><p>Once the boot ROM sets the L bit to lock an entry, later firmware cannot modify it. Because the permissions are then enforced on M-mode too, forgetting to grant execute permission on a locked region means that even M-mode itself cannot execute the code there. A lock is a guarantee that “nobody can change this rule until reset,” so it must be designed carefully, taking even the firmware update path into account.</p></div>
+    <div class="callout history"><strong>An address TOR cannot express</strong><p>The top of a TOR range is pmpaddr × 4, so address 2<sup>XLEN+2</sup> cannot be used as a top. For example, on RV32 with 34-bit physical addresses, TOR cannot open the very topmost word to a less-privileged mode. A note in the specification suggests using NAPOT in that case or giving up that word, adding that if memory is managed in pages, only 0.00002% of 16 GiB is lost.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="smepmp">
+    <h2>Smepmp: Keeping M-mode from Executing Just Anything</h2>
+    <p>In base PMP, unlocked rules have no effect on M-mode. In other words, M-mode can freely read, and <b>execute</b>, S- and U-mode memory. What if an attacker plants malicious code in U-mode memory and tricks M-mode into executing it? That is the threat Smepmp (“enhanced PMP,” commonly called ePMP) 1.0 is designed to stop. S-mode already has sstatus.SUM and the rule that “S-mode cannot execute U pages,” but M-mode had no such safeguard. On chips with only M and U, the whole operating system runs in M-mode, so the gap is even wider.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 360" role="img" aria-label="The mseccfg bit layout and how M-mode and S/U-mode access each other's regions before and after MML">
+        <defs>
+          <marker id="epmp-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+          <marker id="epmp-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <text x="20" y="22" class="t t-bold">mseccfg</text>
+        <g transform="translate(35,34)">
+          <rect x="0" width="90" height="44" class="f-surface"/><text x="45" y="27" text-anchor="middle" class="t-faint">63:34</text>
+          <rect x="90" width="80" height="44" class="f-teal-soft"/><text x="130" y="20" text-anchor="middle" class="t-mono">PMM</text><text x="130" y="37" text-anchor="middle" class="t-faint">33:32</text>
+          <rect x="170" width="90" height="44" class="f-surface"/><text x="215" y="27" text-anchor="middle" class="t-faint">31:11</text>
+          <rect x="260" width="70" height="44" class="f-surface"/><text x="295" y="20" text-anchor="middle" class="t-mono" style="font-size:12px">MLPE</text><text x="295" y="37" text-anchor="middle" class="t-faint">10</text>
+          <rect x="330" width="70" height="44" class="f-surface"/><text x="365" y="20" text-anchor="middle" class="t-mono" style="font-size:12px">SSEED</text><text x="365" y="37" text-anchor="middle" class="t-faint">9</text>
+          <rect x="400" width="70" height="44" class="f-surface"/><text x="435" y="20" text-anchor="middle" class="t-mono" style="font-size:12px">USEED</text><text x="435" y="37" text-anchor="middle" class="t-faint">8</text>
+          <rect x="470" width="70" height="44" class="f-surface"/><text x="505" y="27" text-anchor="middle" class="t-faint">7:3</text>
+          <rect x="540" width="70" height="44" class="f-violet-soft"/><text x="575" y="20" text-anchor="middle" class="t-mono">RLB</text><text x="575" y="37" text-anchor="middle" class="t-faint">2</text>
+          <rect x="610" width="70" height="44" class="f-violet-soft"/><text x="645" y="20" text-anchor="middle" class="t-mono">MMWP</text><text x="645" y="37" text-anchor="middle" class="t-faint">1</text>
+          <rect x="680" width="70" height="44" class="f-violet-soft"/><text x="715" y="20" text-anchor="middle" class="t-mono">MML</text><text x="715" y="37" text-anchor="middle" class="t-faint">0</text>
+        </g>
+        <!-- left: MML=0 -->
+        <rect x="20" y="104" width="380" height="244" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <text x="36" y="128" class="t-accent">MML = 0 (base PMP)</text>
+        <rect x="40" y="160" width="90" height="40" rx="8" class="f-accent-soft"/><text x="85" y="185" text-anchor="middle" class="t t-bold">M-mode</text>
+        <rect x="40" y="250" width="90" height="40" rx="8" class="f-elev"/><text x="85" y="275" text-anchor="middle" class="t t-bold">S/U-mode</text>
+        <rect x="240" y="150" width="145" height="56" rx="8" class="f-surface"/><text x="312" y="174" text-anchor="middle" class="t">Firmware region</text><text x="312" y="194" text-anchor="middle" class="t-faint">L=0 · RWX=000</text>
+        <rect x="240" y="240" width="145" height="56" rx="8" class="f-surface"/><text x="312" y="264" text-anchor="middle" class="t">OS · app region</text><text x="312" y="284" text-anchor="middle" class="t-faint">L=0 · RWX=111</text>
+        <path d="M132 178 H236" class="s-ok" marker-end="url(#epmp-arrow-ok)"/>
+        <path d="M132 188 L236 262" class="s-ok flow-dash" marker-end="url(#epmp-arrow-ok)"/>
+        <path d="M132 262 L236 186" class="s-bad s-dashed" marker-end="url(#epmp-arrow-bad)"/>
+        <path d="M132 272 H236" class="s-ok" marker-end="url(#epmp-arrow-ok)"/>
+        <text x="210" y="330" text-anchor="middle" class="t-bad">M can even run code in U memory</text>
+        <!-- right: MML=1 -->
+        <rect x="420" y="104" width="380" height="244" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <text x="436" y="128" class="t-accent">MML = 1 (Smepmp)</text>
+        <rect x="440" y="160" width="90" height="40" rx="8" class="f-accent-soft"/><text x="485" y="185" text-anchor="middle" class="t t-bold">M-mode</text>
+        <rect x="440" y="250" width="90" height="40" rx="8" class="f-elev"/><text x="485" y="275" text-anchor="middle" class="t t-bold">S/U-mode</text>
+        <rect x="640" y="150" width="145" height="56" rx="8" class="f-violet-soft"/><text x="712" y="174" text-anchor="middle" class="t">M-only rule</text><text x="712" y="194" text-anchor="middle" class="t-faint">L=1</text>
+        <rect x="640" y="240" width="145" height="56" rx="8" class="f-teal-soft"/><text x="712" y="264" text-anchor="middle" class="t">S/U-only rule</text><text x="712" y="284" text-anchor="middle" class="t-faint">L=0</text>
+        <path d="M532 178 H636" class="s-ok" marker-end="url(#epmp-arrow-ok)"/>
+        <path d="M532 188 L636 262" class="s-bad s-dashed" marker-end="url(#epmp-arrow-bad)"/>
+        <path d="M532 262 L636 186" class="s-bad s-dashed" marker-end="url(#epmp-arrow-bad)"/>
+        <path d="M532 272 H636" class="s-ok flow-dash" marker-end="url(#epmp-arrow-ok)"/>
+        <text x="610" y="330" text-anchor="middle" class="t-ok">The L bit now means “whose region”</text>
+      </svg></div>
+      <figcaption><b>Figure 20-8.</b> The bit layout of mseccfg (top) and the difference MML makes (bottom). With MML=0, M-mode ignores rules with L=0, so it can execute S- and U-mode memory. With MML=1, L=1 means “M-only” and L=0 means “S/U-only,” and an access from the other side raises an exception. Regions that need to be shared are expressed with separate encodings (see the rule table below).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>mseccfg field</th><th>Bit</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><b>MML</b> <span class="english">Machine Mode Lockdown</span></td><td class="number">0</td><td>Changes the meaning of the L bit to “M-only (L=1) / S/U-only (L=0)” and uses RW=01 and LRWX=1111 as shared-region encodings. Once set, it cannot be cleared until a PMP reset (sticky).</td></tr>
+        <tr><td><b>MMWP</b> <span class="english">Machine-Mode Allowlist Policy</span></td><td class="number">1</td><td>Changes M-mode's default policy when no rule matches from “ignore (allow)” to “deny.” Also sticky.</td></tr>
+        <tr><td><b>RLB</b> <span class="english">Rule Locking Bypass</span></td><td class="number">2</td><td>When 1, even locked rules can be removed or modified (a temporary bypass during boot, or for debugging). If RLB=0 and any entry has L=1, RLB is hardwired to 0.</td></tr>
+        <tr><td>USEED · SSEED · MLPE · PMM</td><td>8, 9, 10, 33:32</td><td>Access to Zkr's seed CSR, Zicfilp's M-mode landing pads, and Smmpm pointer masking (next section). These fields are separate from Smepmp.</td></tr>
+      </tbody>
+    </table></div>
+    <p>For MML=1, the specification summarizes in a 16-cell rule table what each rule allows M-mode and S/U-mode to do. Click each cell in the explorer below. Switching MML to 0 lets you compare what the same bits mean under base PMP.</p>
+
+    <div class="sim" id="mml-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Smepmp Rule Table Explorer</h3></div>
+      <div class="mml-layout">
+        <div class="sim-pad">
+          <div class="mml-grid-head"><span>Each cell: L R W X of pmpcfg</span><span>Summary = M · S/U permissions</span></div>
+          <div class="mml-grid" id="mml-grid"></div>
+          <button class="mml-cell mml-no-match" id="mml-no-match" type="button"><span class="bits">No matching rule</span><span class="summary" id="mml-no-match-summary"></span></button>
+        </div>
+        <div class="mml-detail" id="mml-detail"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>mseccfg.MML</span><div class="segmented" id="mml-toggle"><button data-value="0">0</button><button data-value="1" class="on">1</button></div></div>
+        <div class="control"><span>mseccfg.MMWP</span><div class="segmented" id="mmwp-toggle"><button data-value="0" class="on">0</button><button data-value="1">1</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">M-mode</span><span class="value" id="mml-readout-machine">—</span></div>
+        <div class="stat"><span class="key">S/U-mode</span><span class="value" id="mml-readout-user">—</span></div>
+      </div>
+      <div class="sim-note">With MML=1, compare 0111 (L=0) with 1111 (L=1). Also count how few cells allow M-mode to execute, and under “No matching rule,” switch MMWP between 0 and 1 to see how M-mode's default policy changes.</div>
+    </div>
+    <div class="callout tip"><strong>M regions with execute permission cannot be created casually</strong><p>With MML=1, attempts to write a new M-only rule with execute permission (1001, 1101) or a locked shared-code rule (1010, 1011) are ignored, and pmpcfg stays unchanged. This restriction is lifted only when RLB=1 (for example, during boot). Otherwise an attacker could quietly add M-mode code execution rights.</p></div>
+    <div class="callout deep"><strong>How do you know Smepmp is present?</strong><p>MML and MMWP lock once set, and RLB locks once cleared, so it is hard to detect Smepmp by writing and reading back. The specification therefore says it expects the boot ROM to set MMWP or MML early before handing off to firmware, and the firmware to read mseccfg to check.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pointer-masking">
+    <h2>Pointer Masking: Upper Address Bits as Tags</h2>
+    <p>Of the 64 address bits in RV64, only 48 actually point to memory under Sv48, and only 57 under Sv57. If the leftover upper bits could hold a <b>tag</b>, a memory-error detector such as HWASAN could record in every pointer “the color of the memory this pointer is supposed to point to.” The problem is that a load through a tagged address raises an exception because the address is invalid, and stripping the tag in software every time is slow. <span class="term">Pointer masking</span><span class="english">(Smmpm, Smnpm, Ssnpm)</span> 1.0.0 lets the hardware <b>ignore the top PMLEN bits</b> of the address of explicit memory accesses.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 270" role="img" aria-label="Boundary between tag bits and address bits in a 64-bit address for PMLEN 16 and PMLEN 7">
+        <defs><marker id="masking-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker></defs>
+        <text x="60" y="30" class="t t-bold">PMLEN = 16 (PMM = 11)</text>
+        <g class="t-faint"><text x="60" y="56">63</text><text x="237" y="56" text-anchor="end">48</text><text x="243" y="56">47</text><text x="780" y="56" text-anchor="end">0</text></g>
+        <rect x="60" y="62" width="180" height="44" class="f-gold-soft"/><text x="150" y="89" text-anchor="middle" class="t t-bold">Tag (ignored)</text>
+        <rect x="240" y="62" width="540" height="44" class="f-accent-soft"/><text x="510" y="89" text-anchor="middle" class="t">Actual address bits (Sv48 virtual address)</text>
+        <rect x="240" y="62" width="11" height="44" class="f-teal-soft"/>
+        <path d="M246 112 C246 136 150 136 150 112" class="s-line flow-dash" style="stroke:var(--teal)" marker-end="url(#masking-arrow)"/>
+        <text x="300" y="132" class="t-teal" style="font-size:12.5px">filled by sign-extending bit 47</text>
+        <text x="60" y="166" class="t t-bold">PMLEN = 7 (PMM = 10)</text>
+        <g class="t-faint"><text x="60" y="192">63</text><text x="136" y="192" text-anchor="end">57</text><text x="142" y="192">56</text><text x="780" y="192" text-anchor="end">0</text></g>
+        <rect x="60" y="198" width="78.75" height="44" class="f-gold-soft"/><text x="99" y="225" text-anchor="middle" class="t t-bold">Tag</text>
+        <rect x="138.75" y="198" width="641.25" height="44" class="f-accent-soft"/><text x="460" y="225" text-anchor="middle" class="t">Actual address bits (Sv57 virtual address)</text>
+        <rect x="138.75" y="198" width="11.25" height="44" class="f-teal-soft"/>
+        <path d="M144 248 C144 266 99 266 99 248" class="s-line flow-dash" style="stroke:var(--teal)" marker-end="url(#masking-arrow)"/>
+        <text x="190" y="264" class="t-teal" style="font-size:12.5px">sign-extend bit 56 (zeros for a physical address)</text>
+      </svg></div>
+      <figcaption><b>Figure 20-9.</b> The two PMLEN values the current specification allows. PMLEN = XLEN − 48 = 16 permits Sv48, and PMLEN = XLEN − 57 = 7 permits up to Sv57. For a virtual address, the top PMLEN bits are replaced with the sign extension of bit XLEN−PMLEN−1; for a physical address (M-mode or Bare), they are replaced with zeros. Physical addresses are zero-filled because of how they interact with physical-address mechanisms such as PMP.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Extension</th><th>What it controls</th><th>Where it is configured</th></tr></thead>
+      <tbody>
+        <tr><td><b>Smmpm</b></td><td>Pointer masking for M-mode itself</td><td><code>mseccfg.PMM</code></td></tr>
+        <tr><td><b>Smnpm</b></td><td>The next-lower mode (S/HS if S-mode exists, otherwise U)</td><td><code>menvcfg.PMM</code></td></tr>
+        <tr><td><b>Ssnpm</b></td><td>U-mode (including VS and VU with the H extension)</td><td><code>senvcfg.PMM</code>, etc.</td></tr>
+        <tr><td><b>Sspm · Supm</b></td><td>A promise by the execution environment that “pointer masking is available in S-mode / U-mode” (no hardware requirement; used by profiles)</td><td>Provided by the execution environment</td></tr>
+      </tbody>
+    </table></div>
+    <p>All PMM fields use the same 2-bit WARL encoding: <code>00</code> off (PMLEN=0), <code>01</code> reserved, <code>10</code> PMLEN = XLEN−57 (7 on RV64), <code>11</code> PMLEN = XLEN−48 (16 on RV64). A mode's setting lives in a CSR of the mode just above it. Pointer masking is <b>RV64-only</b>, and writes that try to enable it on RV32 have no effect.</p>
+    <ul>
+      <li><b>What it applies to:</b> only <b>explicit</b> memory accesses, such as loads, stores, AMOs, floating-point loads/stores, vector loads/stores, and CMOs. It does not apply to instruction fetches, page-table walks, or accesses by IOMMU or DMA devices.</li>
+      <li><b>MPRV:</b> when MPRV is set, the setting of the effective privilege mode is used. Masking is not applied to accesses for which MXR is in effect.</li>
+      <li><b>Values written to CSRs stay as they are:</b> if software writes a tagged address to stvec or similar, it is not masked. On the other hand, when the hardware records an address in stval, it writes the masked address.</li>
+    </ul>
+
+    <div class="sim" id="masking-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>The “Ignore” Transformation, Bit by Bit</h3></div>
+      <div class="sim-view"><canvas id="masking-canvas" aria-label="Animation in which the top PMLEN bits of a 64-bit address are lifted away and refilled with a sign extension or with zeros"></canvas></div>
+      <div class="step-description" id="masking-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>PMLEN</span><div class="segmented" id="masking-length"><button data-value="0">0 (off)</button><button data-value="7" class="on">7</button><button data-value="16">16</button></div></div>
+        <div class="control"><span>Address type</span><div class="segmented" id="masking-kind"><button data-value="virtual" class="on">Virtual (Sv39/48/57)</button><button data-value="physical">Physical (M·Bare)</button></div></div>
+        <label class="control"><span>Effective address (hex)</span><input type="text" id="masking-address" value="0xABFF_FFFF_1234_5678" spellcheck="false" autocomplete="off"></label>
+        <div class="control"><span>Examples</span><div class="button-row"><button class="button" data-address="0xABFFFFFF12345678">Spec example</button><button class="button" data-address="0x2A00003FC0001000">User pointer, tag 0x2A</button><button class="button" id="masking-play-button">Pause</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Source bit</span><span class="value" id="masking-readout-bit">—</span></div>
+        <div class="stat"><span class="key">Effective address</span><span class="value" id="masking-readout-before">—</span></div>
+        <div class="stat"><span class="key">Transformed address</span><span class="value" id="masking-readout-after">—</span></div>
+      </div>
+      <div class="sim-note">“Spec example” is the Sv57, PMLEN=7 example from the specification's table. Check that the result is <code>0xFFFF_FFFF_1234_5678</code>, and that switching to a physical address gives <code>0x01FF_FFFF_1234_5678</code>. For the tag-0x2A pointer, raising PMLEN to 16 fills the upper bits entirely with 0s, because bit 47 is 0.</div>
+    </div>
+    <div class="callout warn"><strong>Checking tags is not this extension's job</strong><p>All pointer masking does is <b>ignore</b> the tag. Verifying that the tag matches the tag on the memory side is up to software (or a future extension). Even so, not having to strip the tag on every ordinary, unchecked access is a big win. Also note that code that, like Linux, distinguishes kernel and user addresses by the most significant bit must look at bit XLEN−PMLEN−1 instead once masking is enabled.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li><b>PMAs</b> are the hardware-defined properties of each address range (main memory or I/O, access widths, atomicity, ordering, cacheability, idempotency), while <b>PMP</b> holds per-mode access permissions set by M-mode. Both are checked in parallel on the physical address, and violations become access faults (1, 5, 7).</li>
+      <li>A PMP entry is <code>pmpNcfg</code> (L, A, X, W, R) + <code>pmpaddrN</code> (physical address ≫ 2). There are 0, 16, or 64 entries, and the CSRs are M-mode-only. RV64 uses only the even-numbered pmpcfg registers.</li>
+      <li>A = OFF, TOR, NA4, or NAPOT. TOR matches <code>pmpaddr[i-1] ≤ y &lt; pmpaddr[i]</code>; NAPOT encodes a size of 2<sup>k+3</sup> with k trailing 1s.</li>
+      <li>The lowest-numbered matching entry decides, and if it does not cover every byte of the access, the access fails. If nothing matches, M-mode passes and S/U-mode fails.</li>
+      <li>The L bit locks an entry until reset and enforces its permissions on M-mode as well. After changing PMP, synchronize with <code>sfence.vma x0, x0</code>.</li>
+      <li><b>Smepmp</b>'s MML turns L into “M-only / S/U-only” so that M-mode cannot execute S/U memory; MMWP denies M-mode accesses that match nothing; and RLB allows bypassing locks during boot.</li>
+      <li><b>Pointer masking</b> on RV64 ignores the top PMLEN (7 or 16) bits of explicit access addresses, speeding up tagging techniques such as HWASAN.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>The pmpaddr of an entry with A=NAPOT ends in the low bits <code>…10111</code>. What is the size of the region this entry covers?</p><div class="options">
+        <button class="option">16 bytes</button>
+        <button class="option">32 bytes</button>
+        <button class="option" data-correct>64 bytes</button>
+        <button class="option">128 bytes</button>
+      </div><div class="quiz-explanation">There are three trailing 1s (k=3), so the size is 2<sup>3+3</sup> = 64 bytes. The 0 just above them marks the boundary.</div></div>
+      <div class="quiz-question"><p>When entry 2 is TOR, what range of byte addresses y does it match?</p><div class="options">
+        <button class="option">pmpaddr2 ≤ y &lt; pmpaddr3</button>
+        <button class="option" data-correct>pmpaddr1 × 4 ≤ y &lt; pmpaddr2 × 4</button>
+        <button class="option">0 ≤ y &lt; pmpaddr2 × 4</button>
+        <button class="option">It is defined only if entry 1 is also TOR</button>
+      </div><div class="quiz-explanation">TOR uses the previous entry's address as its bottom and its own address as its top, regardless of the previous entry's A setting. Since pmpaddr is the address divided by 4, the byte addresses are × 4.</div></div>
+      <div class="quiz-question"><p>Sixteen PMP entries are implemented, and all have A=OFF. What happens when S-mode performs a load?</p><div class="options">
+        <button class="option">It succeeds because nothing matches</button>
+        <button class="option">A page fault occurs</button>
+        <button class="option" data-correct>A load access fault (code 5) occurs</button>
+        <button class="option">It is ignored without trapping to M-mode</button>
+      </div><div class="quiz-explanation">If at least one entry is implemented, an S- or U-mode access that matches no entry fails. Since it is a load, it is a load access fault.</div></div>
+      <div class="quiz-question"><p>Entry 0 is NA4, covers 0xC–0xF, and has R and W set. If it is the highest-priority match, what happens to an 8-byte load starting at 0x8?</p><div class="options">
+        <button class="option">It succeeds because R is set</button>
+        <button class="option">Only the 0xC–0xF part is read</button>
+        <button class="option" data-correct>It fails — the matching entry does not cover every byte</button>
+        <button class="option">The next entry decides the rest</button>
+      </div><div class="quiz-explanation">The lowest-numbered entry that matches any byte decides, and if it does not cover every byte, the access fails regardless of L, R, W, and X. This is exactly the example given in the specification.</div></div>
+      <div class="quiz-question"><p>What is the result of an M-mode store that matches an entry with L=0 and RWX=000? (Smepmp's MML is 0.)</p><div class="options">
+        <button class="option" data-correct>It succeeds</button>
+        <button class="option">A store access fault occurs</button>
+        <button class="option">An illegal-instruction exception occurs</button>
+        <button class="option">It always fails, regardless of MPRV</button>
+      </div><div class="quiz-explanation">When L is 0, R, W, and X apply only to S- and U-mode. An M-mode access succeeds (unless MPRV causes it to be checked as another mode's access).</div></div>
+      <div class="quiz-question"><p>With mseccfg.MML=1, what happens when M-mode fetches an instruction from a region covered by a rule with LRWX=0111?</p><div class="options">
+        <button class="option">It executes because X is 1</button>
+        <button class="option" data-correct>An access exception occurs — L=0 is an S/U-only rule</button>
+        <button class="option">It executes only if RLB is 1</button>
+        <button class="option">It executes if MMWP is 0</button>
+      </div><div class="quiz-explanation">With MML=1, rules with L=0 apply only to S/U-mode and deny M-mode. 0111 is an “S/U-only read/write/execute region.”</div></div>
+      <div class="quiz-question"><p>On RV64, S-mode pointer masking is enabled with menvcfg.PMM=11. In the transformation of an Sv48 virtual address, what fills the top 16 bits?</p><div class="options">
+        <button class="option">Always 0</button>
+        <button class="option">Always 1</button>
+        <button class="option" data-correct>Copies of bit 47 (sign extension)</button>
+        <button class="option">The original tag value, unchanged</button>
+      </div><div class="quiz-explanation">With PMLEN=16, the source bit is XLEN−PMLEN−1 = 47. A virtual address is sign-extended from that bit; only a physical address is filled with zeros.</div></div>
+      <div class="quiz-question"><p>Which of the following has the same value in every privilege mode and is usually fixed when the chip or board is designed?</p><div class="options">
+        <button class="option" data-correct>PMA</button>
+        <button class="option">PMP</button>
+        <button class="option">The page tables in satp</button>
+        <button class="option">mseccfg</button>
+      </div><div class="quiz-explanation">PMAs are innate properties of the hardware and do not vary with the execution context. PMP is configured by M-mode and applied differently for each mode.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II: Machine-Level ISA — Physical Memory Attributes, Physical Memory Protection, mseccfg</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/smepmp.html" target="_blank" rel="noopener">"Smepmp" Extension for PMP Enhancements for memory access and execution prevention in Machine mode, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/zpm.html" target="_blank" rel="noopener">Pointer Masking Extensions, Version 1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Control and Status Registers — CSR address map</a> (addresses of pmpcfg, pmpaddr, and mseccfg)</li>
+      <li>Related chapters in this book: <a href="privilege.html">Chapter 17, Privilege Modes and CSRs</a> · <a href="trap.html">Chapter 18, Traps</a> · <a href="virtual-memory.html">Chapter 19, Virtual Memory (Svpbmt)</a> · <a href="hypervisor.html">Chapter 21, The H Extension: Hypervisor</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   NAPOT encoder/decoder
+   - pmpaddr = (base address >> 2) | (size / 8 - 1)
+   - The size 2^(k+3) is read from the number k of trailing 1s.
+   Because we handle 34-bit and 56-bit addresses, all arithmetic uses BigInt.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  // RV32: the 32-bit pmpaddr holds a 34-bit physical address; RV64: 54 bits hold a 56-bit one
+  const REGISTER_WIDTH_BY_XLEN = { 32: 32, 64: 54 };
+  const PHYSICAL_ADDRESS_WIDTH_BY_XLEN = { 32: 34, 64: 56 };
+  const MINIMUM_SIZE_EXPONENT = 3; // NAPOT regions are at least 8 bytes
+  const ADDRESS_SHIFT = 2n; // pmpaddr holds the address from bit 2 upward
+  const ANIMATION_DELAY_PER_BIT_MILLISECONDS = 45;
+  const SIZE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB"];
+
+  const bitsElement = document.getElementById("napot-bits");
+  const descriptionElement = document.getElementById("napot-description");
+  const baseInput = document.getElementById("napot-base");
+  const registerInput = document.getElementById("napot-register");
+  const sizeSlider = document.getElementById("napot-size");
+  let xlen = 32;
+  let direction = "encode";
+  let sizeExponent = 17;
+
+  function parseHexadecimal(text) {
+    const cleaned = String(text).trim().toLowerCase().replace(/^0x/, "").replace(/[_\s]/g, "");
+    if (!/^[0-9a-f]+$/.test(cleaned)) return null;
+    return BigInt("0x" + cleaned);
+  }
+  // Insert an underscore every four digits so long hex numbers are easier to read
+  function formatHexadecimal(value, bitWidth) {
+    // If the value is wider than the requested width (e.g. an end address such as 2^35), use the value's actual width
+    const digitCount = Math.ceil(Math.max(bitWidth, value.toString(2).length) / 4);
+    const digits = value.toString(16).padStart(digitCount, "0").toUpperCase();
+    const groups = [];
+    for (let end = digits.length; end > 0; end -= 4) groups.unshift(digits.slice(Math.max(0, end - 4), end));
+    return "0x" + groups.join("_");
+  }
+  function formatPowerOfTwoSize(exponent) {
+    const unitIndex = Math.min(Math.floor(exponent / 10), SIZE_UNITS.length - 1);
+    const mantissa = 2n ** BigInt(exponent - unitIndex * 10);
+    return mantissa.toString() + " " + SIZE_UNITS[unitIndex];
+  }
+  function countTrailingOnes(value, width) {
+    let count = 0;
+    while (count < width && ((value >> BigInt(count)) & 1n) === 1n) count += 1;
+    return count;
+  }
+
+  function renderBits(registerValue, registerWidth, trailingOnes) {
+    let html = "";
+    for (let bitIndex = registerWidth - 1; bitIndex >= 0; bitIndex -= 1) {
+      const bitValue = Number((registerValue >> BigInt(bitIndex)) & 1n);
+      let className = "napot-bit base";
+      let style = "";
+      if (bitIndex < trailingOnes) {
+        className = "napot-bit trailing";
+        // Delay each bit so they light up in order starting from the right (bit 0)
+        style = ' style="animation-delay:' + bitIndex * ANIMATION_DELAY_PER_BIT_MILLISECONDS + 'ms"';
+      } else if (bitIndex === trailingOnes) {
+        className = "napot-bit stop";
+      }
+      const isGroupStart = bitIndex !== registerWidth - 1 && (bitIndex + 1) % 8 === 0;
+      if (isGroupStart) className += " group-start";
+      html += '<span class="' + className + '" title="bit ' + bitIndex + '"' + style + ">" + bitValue + "</span>";
+    }
+    bitsElement.innerHTML = html;
+  }
+
+  function showResult(registerValue, notes) {
+    const registerWidth = REGISTER_WIDTH_BY_XLEN[xlen];
+    const physicalWidth = PHYSICAL_ADDRESS_WIDTH_BY_XLEN[xlen];
+    const trailingOnes = countTrailingOnes(registerValue, registerWidth);
+    const exponent = trailingOnes + MINIMUM_SIZE_EXPONENT;
+    const size = 1n << BigInt(exponent);
+    const lowMask = (1n << BigInt(trailingOnes)) - 1n;
+    const start = (registerValue & ~lowMask) << ADDRESS_SHIFT;
+    const endInclusive = start + size - 1n;
+    renderBits(registerValue, registerWidth, trailingOnes);
+    document.getElementById("napot-readout-register").textContent = formatHexadecimal(registerValue, registerWidth);
+    document.getElementById("napot-readout-trailing").textContent = String(trailingOnes);
+    document.getElementById("napot-readout-start").textContent = formatHexadecimal(start, physicalWidth);
+    document.getElementById("napot-readout-end").textContent = formatHexadecimal(endInclusive, physicalWidth);
+    document.getElementById("napot-readout-size").textContent = formatPowerOfTwoSize(exponent);
+    let text = "There " + (trailingOnes === 1 ? "is <b>1 trailing 1</b>" : "are <b>" + trailingOnes + " trailing 1s</b>") + ", so size = 2<sup>" + trailingOnes + "+3</sup> = <b>" + formatPowerOfTwoSize(exponent) + "</b>. ";
+    if (trailingOnes === registerWidth) {
+      text += "Every bit is 1, so there is no boundary 0. The base address is 0, and the region covers the entire " + physicalWidth + "-bit physical address space. ";
+    } else {
+      text += "The bits above the boundary 0, multiplied by 4, give the base address " + formatHexadecimal(start, physicalWidth) + ". ";
+    }
+    descriptionElement.innerHTML = text + (notes || "");
+  }
+
+  function update() {
+    const registerWidth = REGISTER_WIDTH_BY_XLEN[xlen];
+    const physicalWidth = PHYSICAL_ADDRESS_WIDTH_BY_XLEN[xlen];
+    const registerMask = (1n << BigInt(registerWidth)) - 1n;
+    const physicalMask = (1n << BigInt(physicalWidth)) - 1n;
+    if (direction === "encode") {
+      const base = parseHexadecimal(baseInput.value);
+      if (base === null) { descriptionElement.innerHTML = "⚠️ Enter the base address in hex (e.g. 0x8000_0000)."; return; }
+      const size = 1n << BigInt(sizeExponent);
+      let notes = "";
+      let usedBase = base & physicalMask;
+      if (usedBase !== base) notes += "<br>⚠️ The base address was wider than the " + physicalWidth + "-bit physical address, so its upper bits were truncated. ";
+      const alignedBase = usedBase & ~(size - 1n);
+      if (alignedBase !== usedBase) {
+        notes += "<br>⚠️ A NAPOT region must start at a multiple of its size. " + formatHexadecimal(usedBase, physicalWidth) + " is not aligned, so the calculation uses the aligned region that contains it, " + formatHexadecimal(alignedBase, physicalWidth) + ".";
+        usedBase = alignedBase;
+      }
+      const sizeTerm = (size >> 3n) - 1n;
+      const registerValue = ((usedBase >> ADDRESS_SHIFT) | sizeTerm) & registerMask;
+      const calculation = "(" + formatHexadecimal(usedBase, physicalWidth) + " ≫ 2) | (size ÷ 8 − 1 = " + formatHexadecimal(sizeTerm, registerWidth) + ") = <b>" + formatHexadecimal(registerValue, registerWidth) + "</b>. ";
+      showResult(registerValue, notes);
+      descriptionElement.innerHTML = calculation + descriptionElement.innerHTML;
+    } else {
+      const registerValue = parseHexadecimal(registerInput.value);
+      if (registerValue === null) { descriptionElement.innerHTML = "⚠️ Enter the pmpaddr value in hex (e.g. 0x2000_3FFF)."; return; }
+      let notes = "";
+      if ((registerValue & registerMask) !== registerValue) notes = "<br>⚠️ Only the low " + registerWidth + " bits of pmpaddr are meaningful, so the upper bits were discarded (WARL).";
+      showResult(registerValue & registerMask, notes);
+    }
+  }
+
+  function setDirection(value) {
+    direction = value;
+    const isEncode = direction === "encode";
+    document.getElementById("napot-base-control").hidden = !isEncode;
+    document.getElementById("napot-size-control").hidden = !isEncode;
+    document.getElementById("napot-register-control").hidden = isEncode;
+    update();
+  }
+
+  book.segmented("napot-xlen", (value) => {
+    xlen = Number(value);
+    // Maximum exponent = register width + 3, so the all-ones case can be selected too
+    sizeSlider.max = String(REGISTER_WIDTH_BY_XLEN[xlen] + MINIMUM_SIZE_EXPONENT);
+    if (Number(sizeSlider.value) > Number(sizeSlider.max)) sizeSlider.value = sizeSlider.max;
+    sizeSlider.dispatchEvent(new Event("input"));
+  });
+  book.range("napot-size", (value) => { sizeExponent = value; update(); }, (value) => formatPowerOfTwoSize(value));
+  book.segmented("napot-direction", setDirection);
+  baseInput.addEventListener("input", update);
+  registerInput.addEventListener("input", update);
+})();
+
+/* ---------------------------------------------------------------------------
+   PMP checker (RV32, 8 entries, 4-byte granularity)
+   Follows the specification's decision order exactly:
+   scan in numerical order → first matching entry → do all bytes fit? → L / M-mode → R/W/X.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const ENTRY_COUNT = 8;
+  const REGISTER_WIDTH = 32;
+  const PHYSICAL_ADDRESS_WIDTH = 34;
+  const REGISTER_MASK = (1n << BigInt(REGISTER_WIDTH)) - 1n;
+  const ADDRESS_SHIFT = 2n;
+  const NA4_SIZE = 4n;
+  const NAPOT_MINIMUM_EXPONENT = 3;
+  const ADDRESS_MODES = ["OFF", "TOR", "NA4", "NAPOT"];
+  const SCAN_STEP_MILLISECONDS = 280;
+  const FULL_WINDOW_SIZE = 1n << 32n;
+  const MEGABYTE_WINDOW_SIZE = 1n << 20n;
+  const SMALL_WINDOW_SIZE = 256n;
+  const MAP_SCALE = 1000000n;
+  const FAULT_BY_ACCESS_TYPE = {
+    execute: { code: 1, name: "Instruction access fault" },
+    read: { code: 5, name: "Load access fault" },
+    write: { code: 7, name: "Store/AMO access fault" },
+  };
+  const ACCESS_TYPE_NAMES = { read: "read (R)", write: "write (W)", execute: "execute (X)" };
+  const PERMISSION_KEY_BY_ACCESS_TYPE = { read: "canRead", write: "canWrite", execute: "canExecute" };
+
+  function makeEntry(addressMode, pmpaddr, permissions, isLocked) {
+    return {
+      addressMode, pmpaddr,
+      canRead: permissions.includes("R"), canWrite: permissions.includes("W"), canExecute: permissions.includes("X"),
+      isLocked: Boolean(isLocked),
+    };
+  }
+  function emptyEntries() {
+    const entries = [];
+    for (let index = 0; index < ENTRY_COUNT; index += 1) entries.push(makeEntry("OFF", 0n, "", false));
+    return entries;
+  }
+  // Example setups: simplified versions of shapes that real firmware commonly uses
+  const PRESETS = {
+    firmware: {
+      entries: [
+        makeEntry("NAPOT", 0x20003fffn, "", false),   // 0x8000_0000, 128 KiB of firmware
+        makeEntry("NAPOT", 0x040001ffn, "RW", false), // 0x1000_0000, 4 KiB UART
+        makeEntry("NAPOT", 0xffffffffn, "RWX", false), // everything else
+      ],
+      access: { address: "0x8000_0100", size: "4", type: "read", mode: "S" },
+      description: "Entry 0 covers the 128 KiB of firmware with no permissions (L=0), and entry 2 opens everything else as RWX. The lower-numbered entry 0 wins, so S-mode cannot see the firmware.",
+    },
+    ranges: {
+      entries: [
+        makeEntry("OFF", 0x20000000n, "", false),     // only supplies the bottom value 0x8000_0000
+        makeEntry("TOR", 0x20010000n, "RX", false),   // [0x8000_0000, 0x8004_0000) code
+        makeEntry("TOR", 0x20020000n, "RW", false),   // [0x8004_0000, 0x8008_0000) data
+        makeEntry("NA4", 0x20040000n, "R", false),    // 4 bytes at 0x8010_0000
+      ],
+      access: { address: "0x8004_0000", size: "4", type: "execute", mode: "U" },
+      description: "Entry 0 is OFF, but pmpaddr0 serves as the bottom of entry 1 (TOR). The code range is R·X and the data range is R·W, separating a U-mode program's code from its data.",
+    },
+    locked: {
+      entries: [
+        makeEntry("NAPOT", 0x00001fffn, "RX", true),  // 0x0000_0000, 64 KiB boot ROM, locked
+        makeEntry("NAPOT", 0x20003fffn, "", false),
+        makeEntry("NAPOT", 0xffffffffn, "RWX", false),
+      ],
+      access: { address: "0x0000_0100", size: "4", type: "write", mode: "M" },
+      description: "Entry 0 is a boot ROM region locked with L=1. A locked entry's R·X is enforced on M-mode too, so not even M-mode can write to this region.",
+    },
+    partial: {
+      entries: [
+        makeEntry("NA4", 0x00000003n, "RW", false),   // 0xC–0xF
+        makeEntry("NAPOT", 0xffffffffn, "RWX", false),
+      ],
+      access: { address: "0x8", size: "8", type: "read", mode: "S" },
+      description: "This is the specification's own example. With entry 0 covering 0xC–0xF, an 8-byte access to 0x8–0xF only partially matches entry 0, so it fails even though entry 1 would cover all of it.",
+    },
+  };
+
+  let entries = emptyEntries();
+  let accessSize = 4n;
+  let accessType = "read";
+  let accessMode = "S";
+  let mapWindow = "full";
+  let scanToken = 0;
+  let lastResult = null;
+
+  const rowsElement = document.getElementById("pmp-rows");
+  const descriptionElement = document.getElementById("pmp-description");
+  const addressInput = document.getElementById("pmp-access-address");
+
+  function parseHexadecimal(text) {
+    const cleaned = String(text).trim().toLowerCase().replace(/^0x/, "").replace(/[_\s]/g, "");
+    if (!/^[0-9a-f]+$/.test(cleaned)) return null;
+    return BigInt("0x" + cleaned);
+  }
+  function formatHexadecimal(value, bitWidth) {
+    // If the value is wider than the requested width (e.g. an end address such as 2^35), use the value's actual width
+    const digitCount = Math.ceil(Math.max(bitWidth, value.toString(2).length) / 4);
+    const digits = value.toString(16).padStart(digitCount, "0").toUpperCase();
+    const groups = [];
+    for (let end = digits.length; end > 0; end -= 4) groups.unshift(digits.slice(Math.max(0, end - 4), end));
+    return "0x" + groups.join("_");
+  }
+  function countTrailingOnes(value, width) {
+    let count = 0;
+    while (count < width && ((value >> BigInt(count)) & 1n) === 1n) count += 1;
+    return count;
+  }
+
+  /** Returns the byte range [low, high) covered by entry index, or null if it cannot match. */
+  function computeRange(entryList, index) {
+    const entry = entryList[index];
+    if (entry.addressMode === "OFF") return null;
+    if (entry.addressMode === "TOR") {
+      const low = index === 0 ? 0n : entryList[index - 1].pmpaddr << ADDRESS_SHIFT;
+      const high = entry.pmpaddr << ADDRESS_SHIFT;
+      // If the top is less than or equal to the bottom, the entry matches no address
+      if (low >= high) return null;
+      return { low, high };
+    }
+    if (entry.addressMode === "NA4") {
+      const low = entry.pmpaddr << ADDRESS_SHIFT;
+      return { low, high: low + NA4_SIZE };
+    }
+    const trailingOnes = countTrailingOnes(entry.pmpaddr, REGISTER_WIDTH);
+    const size = 1n << BigInt(trailingOnes + NAPOT_MINIMUM_EXPONENT);
+    const lowMask = (1n << BigInt(trailingOnes)) - 1n;
+    const low = (entry.pmpaddr & ~lowMask) << ADDRESS_SHIFT;
+    return { low, high: low + size };
+  }
+
+  /** The specification's decision rule. Returns: { matchedIndex, isAllowed, reason, kind } */
+  function checkAccess(entryList, address, size, type, mode) {
+    const lastByteExclusive = address + size;
+    for (let index = 0; index < entryList.length; index += 1) {
+      const range = computeRange(entryList, index);
+      if (!range) continue;
+      const touchesAnyByte = address < range.high && lastByteExclusive > range.low;
+      if (!touchesAnyByte) continue;
+      const coversAllBytes = address >= range.low && lastByteExclusive <= range.high;
+      if (!coversAllBytes) {
+        return { matchedIndex: index, isAllowed: false, kind: "partial", reason: "Entry " + index + " covers only some bytes of the access → fails regardless of L·R·W·X" };
+      }
+      const entry = entryList[index];
+      if (!entry.isLocked && mode === "M") {
+        return { matchedIndex: index, isAllowed: true, kind: "machine", reason: "Matched entry " + index + ", but L=0, so an M-mode access always succeeds" };
+      }
+      const hasPermission = entry[PERMISSION_KEY_BY_ACCESS_TYPE[type]];
+      const subject = entry.isLocked ? "Locked (L=1) entry " + index + "'s permissions are enforced on " + mode + "-mode too" : "Judged for " + mode + "-mode by entry " + index + "'s permissions";
+      return { matchedIndex: index, isAllowed: hasPermission, kind: "permission", reason: subject + " → " + ACCESS_TYPE_NAMES[type] + " bit " + (hasPermission ? "set" : "clear") };
+    }
+    if (mode === "M") return { matchedIndex: -1, isAllowed: true, kind: "none", reason: "No entry matches → M-mode succeeds" };
+    return { matchedIndex: -1, isAllowed: false, kind: "none", reason: "No entry matches → entries are implemented, so " + mode + "-mode fails (default deny)" };
+  }
+
+  /* ---------------- Build the table ---------------- */
+  const rowElements = [];
+  for (let index = 0; index < ENTRY_COUNT; index += 1) {
+    const row = document.createElement("tr");
+    row.innerHTML =
+      '<td class="entry-number">' + index + "</td>" +
+      '<td><select aria-label="Entry ' + index + ' A field">' + ADDRESS_MODES.map((name) => "<option>" + name + "</option>").join("") + "</select></td>" +
+      '<td><input type="text" spellcheck="false" autocomplete="off" aria-label="pmpaddr' + index + '"></td>' +
+      '<td><input type="checkbox" data-permission="canRead" aria-label="R"></td>' +
+      '<td><input type="checkbox" data-permission="canWrite" aria-label="W"></td>' +
+      '<td><input type="checkbox" data-permission="canExecute" aria-label="X"></td>' +
+      '<td><input type="checkbox" data-permission="isLocked" aria-label="L"></td>' +
+      '<td class="range"></td>';
+    rowsElement.appendChild(row);
+    const select = row.querySelector("select");
+    const addressField = row.querySelector('input[type="text"]');
+    select.addEventListener("change", () => { entries[index].addressMode = select.value; refresh(); });
+    addressField.addEventListener("input", () => {
+      const value = parseHexadecimal(addressField.value);
+      if (value === null) return;
+      entries[index].pmpaddr = value & REGISTER_MASK;
+      refresh(false);
+    });
+    row.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
+      checkbox.addEventListener("change", () => { entries[index][checkbox.dataset.permission] = checkbox.checked; refresh(); });
+    });
+    rowElements.push({ row, select, addressField });
+  }
+
+  function describeRange(index) {
+    const range = computeRange(entries, index);
+    const entry = entries[index];
+    if (entry.addressMode === "OFF") return "off";
+    if (!range) return "no match (bottom ≥ top)";
+    return "[" + formatHexadecimal(range.low, PHYSICAL_ADDRESS_WIDTH) + ", " + formatHexadecimal(range.high, PHYSICAL_ADDRESS_WIDTH) + ")";
+  }
+
+  /** Locked entries cannot be edited. If a TOR entry is locked, the previous entry's address (its bottom) is locked too. */
+  function isAddressLocked(index) {
+    if (entries[index].isLocked) return true;
+    const next = entries[index + 1];
+    return Boolean(next && next.isLocked && next.addressMode === "TOR");
+  }
+
+  function renderRows(shouldRewriteAddresses) {
+    rowElements.forEach((elements, index) => {
+      const entry = entries[index];
+      elements.select.value = entry.addressMode;
+      if (shouldRewriteAddresses) elements.addressField.value = formatHexadecimal(entry.pmpaddr, REGISTER_WIDTH);
+      elements.row.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
+        checkbox.checked = entry[checkbox.dataset.permission];
+        checkbox.disabled = entry.isLocked;
+      });
+      elements.select.disabled = entry.isLocked;
+      elements.addressField.disabled = isAddressLocked(index);
+      let rangeText = describeRange(index);
+      if (!entry.canRead && entry.canWrite) rangeText += " · R=0,W=1 reserved";
+      elements.row.querySelector(".range").textContent = rangeText;
+    });
+  }
+
+  function clearRowHighlights() {
+    rowElements.forEach((elements) => elements.row.classList.remove("scanning", "skipped", "matched-allow", "matched-deny"));
+  }
+  function readAccessAddress() {
+    const address = parseHexadecimal(addressInput.value);
+    if (address === null) return null;
+    return address & ((1n << BigInt(PHYSICAL_ADDRESS_WIDTH)) - 1n);
+  }
+
+  function showResult(result) {
+    lastResult = result;
+    clearRowHighlights();
+    rowElements.forEach((elements, index) => {
+      if (result.matchedIndex === -1 || index < result.matchedIndex) elements.row.classList.add("skipped");
+    });
+    if (result.matchedIndex >= 0) rowElements[result.matchedIndex].row.classList.add(result.isAllowed ? "matched-allow" : "matched-deny");
+    document.getElementById("pmp-readout-entry").textContent = result.matchedIndex >= 0 ? "Entry " + result.matchedIndex : "None";
+    const resultElement = document.getElementById("pmp-readout-result");
+    resultElement.textContent = result.isAllowed ? "Allowed" : "Denied";
+    resultElement.style.color = result.isAllowed ? "var(--ok)" : "var(--bad)";
+    const fault = FAULT_BY_ACCESS_TYPE[accessType];
+    document.getElementById("pmp-readout-cause").textContent = result.isAllowed ? "—" : fault.code + " · " + fault.name;
+    descriptionElement.innerHTML = (result.isAllowed ? "✅ " : "⛔ ") + result.reason + ".";
+    mapCanvas.redraw();
+  }
+
+  function evaluateImmediately() {
+    scanToken += 1;
+    const address = readAccessAddress();
+    if (address === null) { descriptionElement.innerHTML = "⚠️ Enter the access address in hex."; return; }
+    showResult(checkAccess(entries, address, accessSize, accessType, accessMode));
+  }
+
+  /** Priority scan: highlight entries one by one in numerical order and stop at the first match. */
+  function animateScan() {
+    const address = readAccessAddress();
+    if (address === null) { descriptionElement.innerHTML = "⚠️ Enter the access address in hex."; return; }
+    const result = checkAccess(entries, address, accessSize, accessType, accessMode);
+    const stopIndex = result.matchedIndex === -1 ? ENTRY_COUNT - 1 : result.matchedIndex;
+    scanToken += 1;
+    const myToken = scanToken;
+    clearRowHighlights();
+    let index = 0;
+    function step() {
+      if (myToken !== scanToken) return;
+      rowElements.forEach((elements, otherIndex) => {
+        elements.row.classList.toggle("scanning", otherIndex === index);
+        if (otherIndex < index) elements.row.classList.add("skipped");
+      });
+      descriptionElement.innerHTML = "Checking entry " + index + "… " + (index === result.matchedIndex ? "<b>Match!</b>" : "matches no byte of this access");
+      if (index >= stopIndex) {
+        setTimeout(() => { if (myToken === scanToken) showResult(result); }, SCAN_STEP_MILLISECONDS);
+        return;
+      }
+      index += 1;
+      setTimeout(step, SCAN_STEP_MILLISECONDS);
+    }
+    step();
+  }
+
+  function refresh(shouldRewriteAddresses) {
+    renderRows(shouldRewriteAddresses !== false);
+    evaluateImmediately();
+  }
+
+  /* ---------------- Physical address map ---------------- */
+  function currentWindow() {
+    if (mapWindow === "full") return { low: 0n, high: FULL_WINDOW_SIZE };
+    const windowSize = mapWindow === "megabyte" ? MEGABYTE_WINDOW_SIZE : SMALL_WINDOW_SIZE;
+    const address = readAccessAddress() || 0n;
+    // Align the window so the access address lands near the middle
+    let low = address - windowSize / 2n;
+    if (low < 0n) low = 0n;
+    low = low & ~(windowSize / 16n - 1n);
+    return { low, high: low + windowSize };
+  }
+  const ENTRY_COLOR_KEYS = ["accent", "teal", "violet", "gold", "ok", "warn", "bad", "dim"];
+  const mapCanvas = book.createCanvas(document.getElementById("pmp-map-canvas"), (context, width, height, colors) => {
+    const leftMargin = 52;
+    const rightMargin = 14;
+    const plotWidth = width - leftMargin - rightMargin;
+    const topBandY = 26;
+    const bandHeight = 22;
+    const laneTop = topBandY + bandHeight + 12;
+    const laneHeight = Math.max(9, Math.min(13, (height - laneTop - 34) / ENTRY_COUNT));
+    const windowRange = currentWindow();
+    const span = windowRange.high - windowRange.low;
+    const toX = (value) => {
+      let clamped = value;
+      if (clamped < windowRange.low) clamped = windowRange.low;
+      if (clamped > windowRange.high) clamped = windowRange.high;
+      return leftMargin + plotWidth * Number(((clamped - windowRange.low) * MAP_SCALE) / span) / Number(MAP_SCALE);
+    };
+    book.drawText(context, "Result", 8, topBandY + bandHeight / 2, { size: 12, color: colors.dim, bold: true });
+    context.fillStyle = colors.surface;
+    context.fillRect(leftMargin, topBandY, plotWidth, bandHeight);
+    // Draw the highest-numbered entry first so that higher-priority (lower-numbered) entries appear on top
+    for (let index = ENTRY_COUNT - 1; index >= 0; index -= 1) {
+      const range = computeRange(entries, index);
+      const laneY = laneTop + index * laneHeight;
+      book.drawText(context, "#" + index, 8, laneY + laneHeight / 2, { size: 11, color: colors.faint, mono: true });
+      context.fillStyle = colors.grid;
+      context.fillRect(leftMargin, laneY + 1, plotWidth, laneHeight - 2);
+      if (!range || range.high <= windowRange.low || range.low >= windowRange.high) continue;
+      const color = colors[ENTRY_COLOR_KEYS[index]];
+      const startX = toX(range.low);
+      const regionWidth = Math.max(2, toX(range.high) - startX);
+      context.fillStyle = color;
+      context.globalAlpha = 0.85;
+      context.fillRect(startX, laneY + 1, regionWidth, laneHeight - 2);
+      context.globalAlpha = 0.32;
+      context.fillRect(startX, topBandY, regionWidth, bandHeight);
+      context.globalAlpha = 1;
+      context.strokeStyle = color;
+      context.lineWidth = 1.5;
+      context.strokeRect(startX, topBandY, regionWidth, bandHeight);
+      if (regionWidth > 24) book.drawText(context, "#" + index, startX + regionWidth / 2, topBandY + bandHeight / 2, { size: 11, color: colors.text, align: "center", bold: true, mono: true });
+    }
+    // Mark the access location
+    const address = readAccessAddress();
+    if (address !== null) {
+      const startX = toX(address);
+      const accessWidth = Math.max(2, toX(address + accessSize) - startX);
+      context.fillStyle = colors.gold;
+      context.globalAlpha = 0.9;
+      context.fillRect(startX, topBandY - 6, accessWidth, height - topBandY - 24);
+      context.globalAlpha = 1;
+      let labelColor = colors.gold;
+      if (lastResult) labelColor = lastResult.isAllowed ? colors.ok : colors.bad;
+      const label = "access " + formatHexadecimal(address, PHYSICAL_ADDRESS_WIDTH);
+      const alignment = startX > width * 0.6 ? "right" : "left";
+      book.drawText(context, label, alignment === "right" ? startX - 4 : startX + accessWidth + 4, 12, { size: 12, color: labelColor, mono: true, bold: true, align: alignment });
+    }
+    book.drawText(context, formatHexadecimal(windowRange.low, PHYSICAL_ADDRESS_WIDTH), leftMargin, height - 10, { size: 11, color: colors.faint, mono: true });
+    book.drawText(context, formatHexadecimal(windowRange.high, PHYSICAL_ADDRESS_WIDTH), width - rightMargin, height - 10, { size: 11, color: colors.faint, mono: true, align: "right" });
+  }, { aspectRatio: 0.3, minimumHeight: 200, maximumHeight: 230 });
+
+  /* ---------------- Controls ---------------- */
+  const sizeControl = book.segmented("pmp-access-size", (value) => { accessSize = BigInt(value); evaluateImmediately(); });
+  const typeControl = book.segmented("pmp-access-type", (value) => { accessType = value; evaluateImmediately(); });
+  const modeControl = book.segmented("pmp-access-mode", (value) => { accessMode = value; evaluateImmediately(); });
+  book.segmented("pmp-map-window", (value) => { mapWindow = value; mapCanvas.redraw(); });
+  addressInput.addEventListener("input", evaluateImmediately);
+  document.getElementById("pmp-scan-button").addEventListener("click", animateScan);
+  document.getElementById("pmp-reset-button").addEventListener("click", () => {
+    // Spec: on reset, the A and L fields of writable PMP registers are cleared to 0
+    entries.forEach((entry) => { entry.addressMode = "OFF"; entry.isLocked = false; });
+    refresh();
+    descriptionElement.innerHTML = "The hart was reset. The A and L fields of every entry are now 0, so every S- and U-mode access fails and every M-mode access succeeds. " + descriptionElement.innerHTML;
+  });
+  document.querySelectorAll("#pmp-sim [data-preset]").forEach((button) => {
+    button.addEventListener("click", () => loadPreset(button.dataset.preset));
+  });
+
+  function loadPreset(name) {
+    const preset = PRESETS[name];
+    entries = emptyEntries();
+    preset.entries.forEach((entry, index) => { entries[index] = Object.assign({}, entry); });
+    addressInput.value = preset.access.address;
+    sizeControl.set(preset.access.size);
+    typeControl.set(preset.access.type);
+    modeControl.set(preset.access.mode);
+    refresh();
+    descriptionElement.innerHTML = preset.description + "<br>" + descriptionElement.innerHTML;
+  }
+  loadPreset("firmware");
+})();
+
+/* ---------------------------------------------------------------------------
+   Smepmp rule table explorer
+   The MML=1 table is transcribed directly from the specification's truth table. MML=0 follows the base PMP rules.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const COMBINATION_COUNT = 16;
+  const LOCK_BIT = 8;
+  const READ_BIT = 4;
+  const WRITE_BIT = 2;
+  const EXECUTE_BIT = 1;
+  const NO_MATCH = "none";
+  // [M-mode permissions, S/U-mode permissions, description] — Smepmp truth table from the spec (LRWX 0000 to 1111)
+  const MACHINE_MODE_LOCKDOWN_TABLE = [
+    ["", "", "Inaccessible region. Access exception in every mode."],
+    ["", "X", "S/U-only execute-only region. Access exception for M-mode."],
+    ["RW", "R", "Shared data region: M reads/writes, S/U reads only."],
+    ["RW", "RW", "Shared data region: both M and S/U read/write."],
+    ["", "R", "S/U-only read-only region. Access exception for M-mode."],
+    ["", "RX", "S/U-only read/execute region. Access exception for M-mode."],
+    ["", "RW", "S/U-only read/write region. Access exception for M-mode."],
+    ["", "RWX", "S/U-only read/write/execute region. Access exception for M-mode."],
+    ["", "", "Locked inaccessible region. Access exception in every mode."],
+    ["X", "", "Locked M-only execute-only region. Access exception for S/U."],
+    ["X", "X", "Locked shared code region: both M and S/U execute only."],
+    ["RX", "X", "Locked shared code region: S/U execute only, M reads/executes."],
+    ["R", "", "Locked M-only read-only region. Access exception for S/U."],
+    ["RX", "", "Locked M-only read/execute region. Access exception for S/U."],
+    ["RW", "", "Locked M-only read/write region. Access exception for S/U."],
+    ["R", "R", "Locked shared data region: both M and S/U read only."],
+  ];
+  // Executable M-mode rules that cannot be newly created under MML=1 (they require RLB=1)
+  const RULES_NEEDING_BYPASS = [0b1001, 0b1010, 0b1011, 0b1101];
+
+  const gridElement = document.getElementById("mml-grid");
+  const detailElement = document.getElementById("mml-detail");
+  const noMatchButton = document.getElementById("mml-no-match");
+  let isLockdown = true;
+  let isAllowlist = false;
+  let selected = 0b0111;
+
+  function bitsText(combination) {
+    return [LOCK_BIT, READ_BIT, WRITE_BIT, EXECUTE_BIT].map((bit) => ((combination & bit) ? "1" : "0")).join("");
+  }
+  function permissionLetters(combination) {
+    let letters = "";
+    if (combination & READ_BIT) letters += "R";
+    if (combination & WRITE_BIT) letters += "W";
+    if (combination & EXECUTE_BIT) letters += "X";
+    return letters;
+  }
+
+  /** Returns: { machine: "RW", user: "R", description, isReserved } */
+  function evaluate(combination) {
+    if (combination === NO_MATCH) {
+      if (isAllowlist) return { machine: "", user: "", description: "MMWP=1: M-mode accesses that match no rule are denied too (allowlist policy). S/U is denied as always." };
+      if (isLockdown) return { machine: "RW", user: "", description: "MML=1, MMWP=0: unmatched M-mode reads and writes are allowed, but execution is denied, because it is possible only when matching an M-only rule or a locked shared-code rule. S/U is denied." };
+      return { machine: "RWX", user: "", description: "Base PMP: an unmatched M-mode access succeeds, and an S/U access fails (if at least one entry exists)." };
+    }
+    const isLocked = (combination & LOCK_BIT) !== 0;
+    const isReserved = !(combination & READ_BIT) && (combination & WRITE_BIT) !== 0;
+    if (isLockdown) {
+      const row = MACHINE_MODE_LOCKDOWN_TABLE[combination];
+      let description = row[2];
+      if (isLocked) description += " Because the rule is locked, it cannot be removed or modified until a PMP reset (unless RLB=1).";
+      if (RULES_NEEDING_BYPASS.includes(combination)) description += " It is an M-side rule with execute permission, so it can be newly written only when RLB=1.";
+      return { machine: row[0], user: row[1], description };
+    }
+    const letters = permissionLetters(combination);
+    if (isReserved) {
+      return { machine: isLocked ? "" : "RWX", user: "", isReserved: true, description: "R=0, W=1 is a reserved combination when MML=0. pmpcfg is WARL, so an implementation may store a different legal value instead; do not use it." };
+    }
+    if (isLocked) return { machine: letters, user: letters, description: "Locked rule: R·W·X are enforced identically on M and S/U, and the rule cannot be changed until reset." };
+    return { machine: "RWX", user: letters, description: "L=0: M-mode ignores this rule (every access succeeds); only S/U-mode is restricted according to the R·W·X bits." };
+  }
+
+  function chips(letters) {
+    return ["R", "W", "X"].map((letter) => {
+      const isAllowed = letters.includes(letter);
+      return '<span class="permission-chip ' + (isAllowed ? "allow" : "deny") + '">' + letter + "</span>";
+    }).join("");
+  }
+  function shortText(letters) { return letters === "" ? "—" : letters; }
+
+  const cellButtons = [];
+  for (let combination = 0; combination < COMBINATION_COUNT; combination += 1) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mml-cell" + ((combination & LOCK_BIT) ? " locked" : "");
+    button.addEventListener("click", () => { selected = combination; render(); });
+    gridElement.appendChild(button);
+    cellButtons.push(button);
+  }
+  noMatchButton.addEventListener("click", () => { selected = NO_MATCH; render(); });
+
+  function render() {
+    cellButtons.forEach((button, combination) => {
+      const result = evaluate(combination);
+      // Split the M and S/U permissions onto two lines so they fit in the cell even on narrow screens
+      button.innerHTML = '<span class="bits">' + bitsText(combination) + '</span><span class="summary">M ' + shortText(result.machine) + '</span><span class="summary">SU ' + shortText(result.user) + "</span>";
+      button.classList.toggle("on", combination === selected);
+    });
+    const noMatchResult = evaluate(NO_MATCH);
+    document.getElementById("mml-no-match-summary").textContent = "M " + shortText(noMatchResult.machine) + " · SU " + shortText(noMatchResult.user);
+    noMatchButton.classList.toggle("on", selected === NO_MATCH);
+    const result = evaluate(selected);
+    const title = selected === NO_MATCH ? "No matching rule" : "L R W X = " + bitsText(selected);
+    detailElement.innerHTML = "<h4>" + title + "</h4>" +
+      '<div class="permission-line"><b>M-mode</b>' + chips(result.machine) + "</div>" +
+      '<div class="permission-line"><b>S/U-mode</b>' + chips(result.user) + "</div>" +
+      "<p>" + result.description + "</p>" +
+      '<p style="font-size:13.5px">mseccfg: MML=' + (isLockdown ? 1 : 0) + ", MMWP=" + (isAllowlist ? 1 : 0) + "</p>";
+    document.getElementById("mml-readout-machine").textContent = shortText(result.machine);
+    document.getElementById("mml-readout-user").textContent = shortText(result.user);
+  }
+
+  book.segmented("mml-toggle", (value) => { isLockdown = value === "1"; render(); });
+  book.segmented("mmwp-toggle", (value) => { isAllowlist = value === "1"; render(); });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Pointer masking animation
+   Virtual address: top PMLEN bits ← sign extension of bit (XLEN-PMLEN-1)
+   Physical address: top PMLEN bits ← 0
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const XLEN = 64;
+  const BITS_PER_ROW = 32;
+  const CYCLE_SECONDS = 5;
+  const PHASE_SHOW_END = 0.22;
+  const PHASE_LIFT_END = 0.45;
+  const PHASE_FILL_END = 0.7;
+  const LIFT_DISTANCE = 22;
+  const ALL_BITS_MASK = (1n << BigInt(XLEN)) - 1n;
+
+  let maskLength = 7;
+  let isVirtual = true;
+  let address = 0xabffffff12345678n;
+  let phase = 0;
+
+  const addressInput = document.getElementById("masking-address");
+  const descriptionElement = document.getElementById("masking-description");
+  const playButton = document.getElementById("masking-play-button");
+
+  function parseHexadecimal(text) {
+    const cleaned = String(text).trim().toLowerCase().replace(/^0x/, "").replace(/[_\s]/g, "");
+    if (!/^[0-9a-f]+$/.test(cleaned)) return null;
+    return BigInt("0x" + cleaned) & ALL_BITS_MASK;
+  }
+  function formatHexadecimal(value) {
+    const digits = value.toString(16).padStart(16, "0").toUpperCase();
+    return "0x" + digits.match(/.{4}/g).join("_");
+  }
+  function bitAt(value, index) { return Number((value >> BigInt(index)) & 1n); }
+
+  /** The specification's “ignore” transformation */
+  function transform(value) {
+    if (maskLength === 0) return value;
+    const keptWidth = XLEN - maskLength;
+    const keptMask = (1n << BigInt(keptWidth)) - 1n;
+    const kept = value & keptMask;
+    if (!isVirtual) return kept;
+    const sourceBit = bitAt(value, keptWidth - 1);
+    if (sourceBit === 0) return kept;
+    return kept | (ALL_BITS_MASK & ~keptMask);
+  }
+
+  function updateText() {
+    const transformed = transform(address);
+    const sourceIndex = XLEN - maskLength - 1;
+    document.getElementById("masking-readout-bit").textContent = maskLength === 0 ? "—" : "bit " + sourceIndex + " = " + bitAt(address, sourceIndex);
+    document.getElementById("masking-readout-before").textContent = formatHexadecimal(address);
+    document.getElementById("masking-readout-after").textContent = formatHexadecimal(transformed);
+    if (maskLength === 0) {
+      descriptionElement.innerHTML = "With PMM=00, pointer masking is off (PMLEN=0). The address is used as is, and if it carries a tag, the address may be invalid and raise an exception.";
+      return;
+    }
+    const fillText = isVirtual
+      ? "filled with copies of bit " + sourceIndex + " (=" + bitAt(address, sourceIndex) + ") (sign extension)"
+      : "filled with 0s (a physical address is zero-extended)";
+    descriptionElement.innerHTML = "The top <b>" + maskLength + " bits</b> (gold) are treated as a tag and ignored. Their place is " + fillText + ". The result, " + formatHexadecimal(transformed) + ", is what address translation and the PMP check use.";
+  }
+
+  const canvasHandle = book.createCanvas(document.getElementById("masking-canvas"), (context, width, height, colors) => {
+    const margin = 14;
+    const cellWidth = (width - margin * 2) / BITS_PER_ROW;
+    const cellHeight = Math.min(30, Math.max(22, cellWidth * 1.6));
+    const firstRowY = 64;
+    const secondRowY = firstRowY + cellHeight + 46;
+    const transformed = transform(address);
+    const keptWidth = XLEN - maskLength;
+    const sourceIndex = keptWidth - 1;
+    const isTagBit = (index) => maskLength > 0 && index >= keptWidth;
+    const fontSize = Math.max(9, Math.min(13, cellWidth * 0.75));
+
+    function cellPosition(index) {
+      const isUpperRow = index >= BITS_PER_ROW;
+      const column = isUpperRow ? XLEN - 1 - index : BITS_PER_ROW - 1 - index;
+      return { x: margin + column * cellWidth, y: isUpperRow ? firstRowY : secondRowY };
+    }
+    function drawCell(index, value, fill, stroke, textColor, offsetY, alpha) {
+      const position = cellPosition(index);
+      context.globalAlpha = alpha;
+      context.fillStyle = fill;
+      context.fillRect(position.x + 1, position.y + offsetY, cellWidth - 2, cellHeight);
+      context.strokeStyle = stroke;
+      context.lineWidth = 1;
+      context.strokeRect(position.x + 1, position.y + offsetY, cellWidth - 2, cellHeight);
+      book.drawText(context, String(value), position.x + cellWidth / 2, position.y + offsetY + cellHeight / 2, { size: fontSize, color: textColor, align: "center", mono: true, bold: true });
+      context.globalAlpha = 1;
+    }
+
+    // Heading
+    let headline = "Effective address";
+    if (phase >= PHASE_LIFT_END) headline = "Transformed address";
+    book.drawText(context, headline + "  " + formatHexadecimal(phase >= PHASE_FILL_END ? transformed : address), margin, 20, { size: 13, color: colors.text, bold: true, mono: true });
+    book.drawText(context, "63", margin, firstRowY - 10, { size: 11, color: colors.faint, mono: true });
+    book.drawText(context, "32", width - margin, firstRowY - 10, { size: 11, color: colors.faint, mono: true, align: "right" });
+    book.drawText(context, "31", margin, secondRowY - 10, { size: 11, color: colors.faint, mono: true });
+    book.drawText(context, "0", width - margin, secondRowY - 10, { size: 11, color: colors.faint, mono: true, align: "right" });
+
+    for (let index = XLEN - 1; index >= 0; index -= 1) {
+      const originalValue = bitAt(address, index);
+      if (!isTagBit(index)) {
+        const isSource = maskLength > 0 && index === sourceIndex && isVirtual;
+        drawCell(index, originalValue, isSource ? colors.tealSoft : colors.accentSoft, isSource ? colors.teal : colors.border, isSource ? colors.teal : colors.text, 0, 1);
+        continue;
+      }
+      if (phase < PHASE_SHOW_END) {
+        drawCell(index, originalValue, colors.goldSoft, colors.gold, colors.gold, 0, 1);
+      } else if (phase < PHASE_LIFT_END) {
+        // The tag bits float upward and fade away
+        const fraction = book.easeInOut((phase - PHASE_SHOW_END) / (PHASE_LIFT_END - PHASE_SHOW_END));
+        drawCell(index, originalValue, colors.goldSoft, colors.gold, colors.gold, -LIFT_DISTANCE * fraction, 1 - fraction);
+      } else {
+        // The new values settle down from above
+        const fraction = phase < PHASE_FILL_END ? book.easeInOut((phase - PHASE_LIFT_END) / (PHASE_FILL_END - PHASE_LIFT_END)) : 1;
+        const newValue = bitAt(transformed, index);
+        drawCell(index, newValue, isVirtual ? colors.tealSoft : colors.surface, isVirtual ? colors.teal : colors.border, isVirtual ? colors.teal : colors.dim, -LIFT_DISTANCE * (1 - fraction), fraction);
+      }
+    }
+
+    // Sign-extension arrow
+    if (maskLength > 0 && isVirtual && phase >= PHASE_LIFT_END && phase < PHASE_FILL_END) {
+      const source = cellPosition(sourceIndex);
+      const target = cellPosition(XLEN - 1);
+      book.drawArrow(context, source.x + cellWidth / 2, source.y + cellHeight + 4, target.x + cellWidth / 2, target.y + cellHeight + 6, { color: colors.teal, width: 2, dash: [5, 4] });
+    }
+    let footer = "PMLEN = 0: no transformation";
+    if (maskLength > 0) footer = "PMLEN = " + maskLength + " · gold = tag · " + (isVirtual ? "teal = sign-extension source and copies" : "physical address: upper bits are 0");
+    book.drawText(context, footer, margin, height - 14, { size: 12, color: colors.dim });
+  }, { aspectRatio: 0.3, minimumHeight: 205, maximumHeight: 215 });
+
+  const loop = book.animationLoop(document.getElementById("masking-canvas"), (deltaSeconds) => {
+    phase = (phase + deltaSeconds / CYCLE_SECONDS) % 1;
+    canvasHandle.redraw();
+  });
+  if (!loop.isRunning()) playButton.textContent = "Play";
+
+  function refresh() { updateText(); canvasHandle.redraw(); }
+  book.segmented("masking-length", (value) => { maskLength = Number(value); phase = 0; refresh(); });
+  book.segmented("masking-kind", (value) => { isVirtual = value === "virtual"; phase = 0; refresh(); });
+  addressInput.addEventListener("input", () => {
+    const value = parseHexadecimal(addressInput.value);
+    if (value === null) return;
+    address = value;
+    refresh();
+  });
+  document.querySelectorAll("#masking-sim [data-address]").forEach((button) => {
+    button.addEventListener("click", () => {
+      address = parseHexadecimal(button.dataset.address);
+      addressInput.value = formatHexadecimal(address);
+      phase = 0;
+      refresh();
+    });
+  });
+  playButton.addEventListener("click", () => {
+    if (loop.isRunning()) { loop.stop(); playButton.textContent = "Play"; }
+    else { loop.start(); playButton.textContent = "Pause"; }
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>

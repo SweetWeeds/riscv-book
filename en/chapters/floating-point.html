@@ -1,0 +1,1414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12 F·D·Q·Zfh: Floating Point · RISC-V Book</title>
+<meta name="description" content="RISC-V floating point built on IEEE 754: f0–f31 and fcsr, the five rounding modes, FMA in the R4 format, the canonical NaN and exception flags, NaN-boxing, D·Q·Zfh·BF16, Zfa, and Zfinx, explored with a bit editor and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Pretendard's ligatures turn "0x" into "0×", making hex numbers look like multiplication; turn them off */
+  .chapter, .chapter svg text { font-variant-ligatures: none; }
+  .float-bits { gap: 3px; }
+  .float-bits .bit { width: 24px; height: 30px; font-size: 13px; }
+  .float-bits.is-wide .bit { width: 17px; height: 26px; font-size: 11.5px; border-radius: 4px; }
+  .float-bits .bit.field-sign { background: var(--violet-soft); }
+  .float-bits .bit.field-exponent { background: var(--accent-2-soft); }
+  .float-bits .bit.field-fraction { background: var(--accent-soft); }
+  .float-bits .bit.field-sign.on { background: var(--violet); color: var(--on-accent); border-color: var(--violet); }
+  .float-bits .bit.field-exponent.on { background: var(--accent-2); color: var(--on-accent); border-color: var(--accent-2); }
+  .float-bits .bit.field-fraction.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .field-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: center; margin-top: 10px; font-size: 13px; color: var(--text-dim); }
+  .field-legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .field-legend .legend-sign::before { background: var(--violet); }
+  .field-legend .legend-exponent::before { background: var(--accent-2); }
+  .field-legend .legend-fraction::before { background: var(--accent); }
+  #bit-editor-sim .stat .value, #fcsr-sim .stat .value, #nan-boxing-sim .stat .value { font-size: 15px; }
+  /* On narrow screens, scroll horizontally so the third column is not squeezed to one character wide */
+  .scrolling-table { min-width: 640px; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-row .button { font-size: 13px; padding: 5px 10px; }
+  .float-formula { font-family: var(--mono); font-size: 14px; overflow-x: auto; white-space: nowrap; }
+  .rounding-table td, .rounding-table th { font-size: 13.5px; }
+  .rounding-table td.mode-name { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+  .fcsr-bits .bit { width: 46px; }
+  .fcsr-bits .bit.flag-raised { animation: flag-flash 0.9s ease-out; }
+  @keyframes flag-flash { from { box-shadow: 0 0 0 6px var(--accent-2-soft); } to { box-shadow: 0 0 0 0 transparent; } }
+  .fcsr-labels { display: flex; flex-wrap: wrap; gap: 3px; justify-content: center; font-family: var(--mono); font-size: 11px; color: var(--text-faint); }
+  .fcsr-labels span { width: 46px; text-align: center; }
+  .operation-grid { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+  .operation-grid .button { text-align: left; font-size: 13px; line-height: 1.4; }
+  .operation-grid .button small { display: block; font-family: var(--mono); color: var(--text-faint); font-size: 11.5px; }
+</style>
+</head>
+<body data-chapter="floating-point">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 12</div>
+    <h1>F·D·Q·Zfh: Floating Point</h1>
+    <p class="lead">RISC-V did not invent a new kind of floating point. <strong>It follows the IEEE 754-2008 standard as is</strong> and adds on top a register file f0–f31, a status register fcsr, and a handful of distinctly RISC-V decisions. Exceptions never trap; they only set flags. Every generated NaN has one fixed shape (the canonical NaN). And when a narrow value goes into a wider register, the upper bits are filled with 1s, a scheme called <strong>NaN-boxing</strong>. In this chapter we flip individual bits by hand and work through F, D, Q, and Zfh, along with BF16, Zfa, and Zfinx.</p>
+    <ul class="objectives">
+      <li>Read the sign, exponent, and fraction layout of binary16, bfloat16, binary32, binary64, and binary128, and compute a value and its FCLASS category.</li>
+      <li>Know f0–f31, FLEN, fcsr (frm in bits 7:5, fflags in bits 4:0), and the CSR addresses 0x001–0x003.</li>
+      <li>Tell apart the five rounding modes RNE, RTZ, RDN, RUP, and RMM, and the meaning of rm = 111 (DYN).</li>
+      <li>Summarize the four FMA instructions in the R4 format, plus the sign-injection, comparison, conversion, and FCLASS instructions.</li>
+      <li>Know when the NV, DZ, OF, UF, and NX flags are set, and what the canonical NaN 0x7fc00000 is.</li>
+      <li>Explain the NaN-boxing rules and what happens when an improperly boxed value is read.</li>
+      <li>Compare the roles of Zfh/Zfhmin, BF16 (Zfbfmin, Zvfbfmin, Zvfbfwma), Zfa, and Zfinx/Zdinx/Zhinx.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/f-st-ext.html" target="_blank" rel="noopener">F v2.2</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/d-st-ext.html" target="_blank" rel="noopener">D v2.2</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/q-st-ext.html" target="_blank" rel="noopener">Q v2.2</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfh.html" target="_blank" rel="noopener">Zfh v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/bfloat16.html" target="_blank" rel="noopener">BF16 v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfa.html" target="_blank" rel="noopener">Zfa v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfinx.html" target="_blank" rel="noopener">Zfinx v1.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="ieee754">
+    <h2>IEEE 754 Formats: Sign, Exponent, and Fraction</h2>
+    <p>An IEEE 754 binary floating-point number has three parts: a 1-bit <b>sign</b>, an <b>exponent</b> stored with a bias added, and a <b>fraction</b> (significand) stored without its leading 1. The value of a normal number is <code>(−1)^s × 1.f × 2^(E − bias)</code>. If the exponent bits are all 0, the number is zero or a <span class="term">subnormal number</span><span class="english">(formerly “denormal”)</span>; if they are all 1, it is infinity or NaN. RISC-V's five formats differ only in the widths of these fields.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 320" role="img" aria-label="Bit layouts of the five floating-point formats used by RISC-V">
+        <g class="t-faint" font-size="11"><text x="140" y="18">Sign</text><text x="200" y="18">Exponent (bias = 2^(e−1) − 1)</text><text x="440" y="18">Fraction (leading 1 implicit)</text></g>
+        <!-- binary16: 1,5,10 -->
+        <text x="20" y="48" class="t t-bold">binary16</text><text x="20" y="64" class="t-faint">Zfh · Zfhmin</text>
+        <rect x="140" y="34" width="16" height="34" class="f-violet-soft"/><rect x="156" y="34" width="27" height="34" class="f-gold-soft"/><rect x="183" y="34" width="54" height="34" class="f-accent-soft"/>
+        <text x="169" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><text x="210" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">10</text>
+        <text x="250" y="56" class="t-dim">16 bits · 11-bit precision · max 65504</text>
+        <!-- bfloat16: 1,8,7 -->
+        <text x="20" y="104" class="t t-bold">bfloat16</text><text x="20" y="120" class="t-faint">Zfbfmin (BF16)</text>
+        <rect x="140" y="90" width="16" height="34" class="f-violet-soft"/><rect x="156" y="90" width="43" height="34" class="f-gold-soft"/><rect x="199" y="90" width="38" height="34" class="f-accent-soft"/>
+        <text x="177" y="112" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><text x="218" y="112" text-anchor="middle" class="t-mono" style="font-size:12px">7</text>
+        <text x="250" y="112" class="t-dim">16 bits · 8-bit precision · same exponent range as binary32</text>
+        <!-- binary32: 1,8,23 -->
+        <text x="20" y="160" class="t t-bold">binary32</text><text x="20" y="176" class="t-faint">F (single)</text>
+        <rect x="140" y="146" width="16" height="34" class="f-violet-soft"/><rect x="156" y="146" width="43" height="34" class="f-gold-soft"/><rect x="199" y="146" width="124" height="34" class="f-accent-soft"/>
+        <text x="177" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><text x="261" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">23</text>
+        <text x="336" y="168" class="t-dim">32 bits · 24-bit precision · bias 127</text>
+        <!-- binary64: 1,11,52 -->
+        <text x="20" y="216" class="t t-bold">binary64</text><text x="20" y="232" class="t-faint">D (double)</text>
+        <rect x="140" y="202" width="16" height="34" class="f-violet-soft"/><rect x="156" y="202" width="59" height="34" class="f-gold-soft"/><rect x="215" y="202" width="281" height="34" class="f-accent-soft"/>
+        <text x="185" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">11</text><text x="355" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">52</text>
+        <text x="508" y="224" class="t-dim">64 bits · 53-bit precision · bias 1023</text>
+        <!-- binary128: 1,15,112 -->
+        <text x="20" y="272" class="t t-bold">binary128</text><text x="20" y="288" class="t-faint">Q (quad)</text>
+        <rect x="140" y="258" width="16" height="34" class="f-violet-soft"/><rect x="156" y="258" width="81" height="34" class="f-gold-soft"/><rect x="237" y="258" width="605" height="34" class="f-accent-soft"/>
+        <text x="196" y="280" text-anchor="middle" class="t-mono" style="font-size:12px">15</text><text x="539" y="280" text-anchor="middle" class="t-mono" style="font-size:12px">112 · 113-bit precision · bias 16383</text>
+        <text x="430" y="314" text-anchor="middle" class="t-faint">Widths are proportional to bit counts (the sign box is widened for readability)</text>
+      </svg></div>
+      <figcaption><b>Figure 12-1.</b> RISC-V floating-point formats. The 2-bit <b>fmt</b> field of an instruction selects the format: S = 00, D = 01, H = 10, Q = 11. bfloat16 is simply the upper 16 bits of binary32, so it has the same exponent range but less precision.</figcaption>
+    </figure>
+
+    <div class="sim" id="bit-editor-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>IEEE 754 Bit Editor</h3></div>
+      <div class="sim-pad">
+        <div class="bit-row float-bits" id="bit-editor-bits" aria-label="Click a bit to toggle it between 0 and 1"></div>
+        <div class="field-legend"><span class="legend-sign">Sign</span><span class="legend-exponent">Exponent</span><span class="legend-fraction">Fraction</span></div>
+      </div>
+      <div class="step-description"><div class="float-formula" id="bit-editor-formula"></div></div>
+      <div class="sim-controls">
+        <div class="control"><span>Format</span>
+          <div class="segmented" id="bit-editor-format">
+            <button data-value="binary16">binary16</button><button data-value="bfloat16">bfloat16</button><button data-value="binary32" class="on">binary32</button><button data-value="binary64">binary64</button>
+          </div>
+        </div>
+        <div class="control"><span>Decimal input (rounded with RNE)</span>
+          <div class="button-row"><input type="text" id="bit-editor-input" value="0.1" spellcheck="false" style="width:150px"><button class="button" id="bit-editor-apply">Apply</button></div>
+        </div>
+        <div class="control wide"><span>Presets</span>
+          <div class="preset-row" id="bit-editor-presets"></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Bits (hex)</span><span class="value" id="bit-editor-hex">—</span></div>
+        <div class="stat"><span class="key">Value</span><span class="value" id="bit-editor-value">—</span></div>
+        <div class="stat"><span class="key">FCLASS result</span><span class="value" id="bit-editor-class">—</span></div>
+        <div class="stat"><span class="key">Exponent</span><span class="value" id="bit-editor-exponent">—</span></div>
+      </div>
+      <div class="sim-note">Compare “0.1” in binary32 and binary16. 0.1 cannot be written exactly in binary, so the nearest value differs from format to format. Starting from “Smallest subnormal,” turn on one exponent bit and it becomes a normal number. Starting from “Canonical NaN,” clear the most significant fraction bit (while keeping some other fraction bit set) and it becomes a signaling NaN, moving the FCLASS bit from 9 to 8.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="registers">
+    <h2>The f Registers and fcsr</h2>
+    <p>The F extension adds 32 floating-point registers, <b>f0–f31</b>. Unlike the integer registers, <b>f0 is an ordinary register</b> (it is not hardwired to zero). The register width is called <b>FLEN</b>: 32 with F alone, 64 with D, and 128 with Q. The specification gives several reasons for keeping separate integer and floating-point register files: more registers become available without widening the instruction fields, register ports are easier to split in a superscalar design, and the floating-point unit can be designed separately or use an internal recoded representation. The F extension depends on Zicsr for CSR access.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 270" role="img" aria-label="Bit layout of the fcsr register and its three CSR addresses">
+        <g class="t-faint" font-size="11"><text x="40" y="34">31</text><text x="430" y="34" text-anchor="end">8</text><text x="440" y="34">7</text><text x="566" y="34" text-anchor="end">5</text><text x="576" y="34">4</text><text x="628" y="34">3</text><text x="680" y="34">2</text><text x="732" y="34">1</text><text x="784" y="34">0</text></g>
+        <rect x="36" y="42" width="400" height="56" class="f-surface"/><text x="236" y="66" text-anchor="middle" class="t t-bold">Reserved (for other extensions)</text><text x="236" y="86" text-anchor="middle" class="t-faint">If absent: writes ignored, reads 0</text>
+        <rect x="436" y="42" width="134" height="56" class="f-violet-soft"/><text x="503" y="66" text-anchor="middle" class="t t-bold">frm</text><text x="503" y="86" text-anchor="middle" class="t-faint">dynamic rounding</text>
+        <rect x="570" y="42" width="52" height="56" class="f-gold-soft"/><text x="596" y="75" text-anchor="middle" class="t t-bold">NV</text>
+        <rect x="622" y="42" width="52" height="56" class="f-gold-soft"/><text x="648" y="75" text-anchor="middle" class="t t-bold">DZ</text>
+        <rect x="674" y="42" width="52" height="56" class="f-gold-soft"/><text x="700" y="75" text-anchor="middle" class="t t-bold">OF</text>
+        <rect x="726" y="42" width="52" height="56" class="f-gold-soft"/><text x="752" y="75" text-anchor="middle" class="t t-bold">UF</text>
+        <rect x="778" y="42" width="52" height="56" class="f-gold-soft"/><text x="804" y="75" text-anchor="middle" class="t t-bold">NX</text>
+        <!-- brackets -->
+        <path d="M570 108 V118 H830 V108" class="s-gold"/><text x="700" y="136" text-anchor="middle" class="t-gold">fflags · CSR 0x001</text>
+        <text x="700" y="154" text-anchor="middle" class="t-faint">frflags / fsflags</text>
+        <path d="M436 108 V118 H568 V108" class="s-accent"/><text x="503" y="136" text-anchor="middle" class="t-accent">frm · CSR 0x002</text>
+        <text x="503" y="154" text-anchor="middle" class="t-faint">frrm / fsrm</text>
+        <path d="M436 176 V186 H830 V176" class="s-line"/><text x="633" y="206" text-anchor="middle" class="t t-bold">fcsr · CSR 0x003 = frm + fflags</text>
+        <text x="633" y="224" text-anchor="middle" class="t-faint">frcsr / fscsr</text>
+        <text x="36" y="132" class="t-dim">NV Invalid Operation</text>
+        <text x="36" y="152" class="t-dim">DZ Divide by Zero</text>
+        <text x="36" y="172" class="t-dim">OF Overflow</text>
+        <text x="36" y="192" class="t-dim">UF Underflow</text>
+        <text x="36" y="212" class="t-dim">NX Inexact</text>
+        <text x="430" y="258" text-anchor="middle" class="t-faint">Flags only ever accumulate (sticky): they stay 1 until software clears them.</text>
+      </svg></div>
+      <figcaption><b>Figure 12-2.</b> fcsr is a 32-bit read/write CSR. The same bits can be reached through three different CSR addresses, so code that changes only the flags (0x001) or only the rounding mode (0x002) stays short. The names under the brackets are assembler pseudoinstructions.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>CSR</th><th>Address</th><th>Contents</th><th>Pseudoinstructions</th></tr></thead>
+      <tbody>
+        <tr><td><code>fflags</code></td><td><code>0x001</code></td><td>Accrued exception flags (fcsr[4:0])</td><td><code>frflags rd</code> / <code>fsflags rd, rs1</code></td></tr>
+        <tr><td><code>frm</code></td><td><code>0x002</code></td><td>Dynamic rounding mode (fcsr[7:5])</td><td><code>frrm rd</code> / <code>fsrm rd, rs1</code></td></tr>
+        <tr><td><code>fcsr</code></td><td><code>0x003</code></td><td>frm + fflags</td><td><code>frcsr rd</code> / <code>fscsr rd, rs1</code></td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>When does the operating system save the f registers?</strong><p>Thirty-two f registers plus fcsr is a sizable chunk of state to save on every context switch. The <code>mstatus.FS</code> field in the privileged specification tracks whether the floating-point state is Off, Initial, Clean, or Dirty, so the OS can skip saving the f registers of processes that never touched them (<a href="privilege.html">Chapter 17</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rounding">
+    <h2>The Five Rounding Modes</h2>
+    <p>When the exact result falls between two representable values, one of them has to be chosen. Instructions that round have a 3-bit <b>rm</b> field, so the mode can be fixed statically per instruction; if rm = 111 (DYN), the dynamic mode held in fcsr's <b>frm</b> is used instead.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>rm</th><th>Name</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>000</code></td><td><b>RNE</b></td><td>Round to nearest; on an exact tie, to the even value (fraction LSB 0) — the IEEE default</td></tr>
+        <tr><td><code>001</code></td><td><b>RTZ</b></td><td>Toward zero (truncate)</td></tr>
+        <tr><td><code>010</code></td><td><b>RDN</b></td><td>Toward −∞ (round down)</td></tr>
+        <tr><td><code>011</code></td><td><b>RUP</b></td><td>Toward +∞ (round up)</td></tr>
+        <tr><td><code>100</code></td><td><b>RMM</b></td><td>Round to nearest; on an exact tie, to the larger magnitude</td></tr>
+        <tr><td><code>101</code>, <code>110</code></td><td>—</td><td>Reserved</td></tr>
+        <tr><td><code>111</code></td><td><b>DYN</b></td><td>In an instruction's rm field: “use frm.” Writing this value into the frm register is reserved</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="The value each of the five rounding modes picks in three cases">
+        <defs><marker id="rounding-figure-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <!-- (a) positive -->
+        <g transform="translate(0,10)">
+          <text x="20" y="40" class="t t-bold">(a) Positive</text><text x="20" y="58" class="t-faint">closer to lower one</text>
+          <line x1="180" y1="50" x2="760" y2="50" class="s-line"/>
+          <circle cx="240" cy="50" r="7" class="f-accent"/><circle cx="700" cy="50" r="7" class="f-accent"/>
+          <line x1="470" y1="38" x2="470" y2="62" class="s-line s-dashed"/>
+          <path d="M378 30 L378 70" stroke="var(--accent-2)" stroke-width="3"/><text x="378" y="22" text-anchor="middle" class="t-gold" style="font-size:13px">x</text>
+          <text x="240" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RNE RTZ RDN RMM</text>
+          <text x="700" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RUP</text>
+        </g>
+        <!-- (b) negative -->
+        <g transform="translate(0,105)">
+          <text x="20" y="40" class="t t-bold">(b) Negative</text><text x="20" y="58" class="t-faint">closer to 0 (right)</text>
+          <line x1="180" y1="50" x2="760" y2="50" class="s-line"/>
+          <circle cx="240" cy="50" r="7" class="f-accent"/><circle cx="700" cy="50" r="7" class="f-accent"/>
+          <line x1="470" y1="38" x2="470" y2="62" class="s-line s-dashed"/>
+          <path d="M562 30 L562 70" stroke="var(--accent-2)" stroke-width="3"/><text x="562" y="22" text-anchor="middle" class="t-gold" style="font-size:13px">x</text>
+          <text x="240" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RDN</text>
+          <text x="700" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RNE RTZ RUP RMM</text>
+          <path d="M770 50 H820" class="s-line" marker-end="url(#rounding-figure-arrow)"/><text x="826" y="54" class="t-faint">0</text>
+        </g>
+        <!-- (c) exact tie -->
+        <g transform="translate(0,200)">
+          <text x="20" y="40" class="t t-bold">(c) Exact tie</text><text x="20" y="58" class="t-faint">positive, left is even</text>
+          <line x1="180" y1="50" x2="760" y2="50" class="s-line"/>
+          <circle cx="240" cy="50" r="7" class="f-accent"/><circle cx="700" cy="50" r="7" class="f-accent"/>
+          <text x="240" y="30" text-anchor="middle" class="t-faint">…0 (even)</text><text x="700" y="30" text-anchor="middle" class="t-faint">…1 (odd)</text>
+          <path d="M470 34 L470 66" stroke="var(--accent-2)" stroke-width="3" class="pulse"/><text x="470" y="22" text-anchor="middle" class="t-gold" style="font-size:13px">x</text>
+          <text x="240" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RNE RTZ RDN</text>
+          <text x="700" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">RUP RMM</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 12-3.</b> The blue dots are two neighboring representable values, the gold line is the exact result x, and the dashed line in the middle is the midpoint. Depending on the sign, RDN and RUP may either shrink or grow the magnitude. RNE and RMM agree unless the result is an exact tie; only then do they part ways.</figcaption>
+    </figure>
+
+    <div class="sim" id="rounding-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Rounding Mode Visualizer (binary32)</h3></div>
+      <div class="sim-view"><canvas id="rounding-canvas" aria-label="Number line showing the input value, its two neighboring binary32 values, and the choice made by each rounding mode"></canvas></div>
+      <div class="sim-pad" style="padding-top:8px"><div class="table-wrap" style="margin:0"><table class="rounding-table compact" id="rounding-table"></table></div></div>
+      <div class="step-description" id="rounding-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Decimal value</span>
+          <div class="button-row"><input type="text" id="rounding-input" value="0.1" spellcheck="false" style="width:170px"><button class="button primary" id="rounding-apply">Compute</button></div>
+        </div>
+        <div class="control wide"><span>Examples</span>
+          <div class="preset-row">
+            <button class="button" data-rounding-preset="0.1">0.1</button>
+            <button class="button" data-rounding-preset="-0.1">−0.1</button>
+            <button class="button" data-rounding-preset="16777217">16777217 (tie)</button>
+            <button class="button" data-rounding-preset="16777219">16777219 (tie)</button>
+            <button class="button" data-rounding-preset="2.5">2.5 (exact)</button>
+            <button class="button" data-rounding-preset="1e-45">1e-45 (subnormal)</button>
+            <button class="button" data-rounding-preset="3.5e38">3.5e38 (overflow)</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-note">16777217 (= 2^24 + 1) lies exactly halfway between its two binary32 neighbors, 16777216 and 16777218. RNE picks 16777216, whose fraction is even, while RMM picks 16777218, the larger magnitude. For 16777219 the even neighbor is the upper one (16777220), so RNE rounds up too. With 3.5e38, also notice that RTZ picks the largest finite value instead of infinity.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="instructions">
+    <h2>The Instructions at a Glance</h2>
+    <p>F-extension instructions use almost the same formats as their integer counterparts. Loads and stores use the same “base + 12-bit offset” addressing as the I-type and S-type formats, and arithmetic operations are R-type under the OP-FP major opcode (<code>1010011</code>). The exception is FMA, which reads three operands; the <b>R4 format</b> was created for it.</p>
+    <div class="table-wrap"><table class="compact scrolling-table">
+      <thead><tr><th>Group</th><th>Instructions (.S shown; .D/.Q/.H have the same shape)</th><th>Key points</th></tr></thead>
+      <tbody>
+        <tr><td>Load/store</td><td><code>flw</code> · <code>fsw</code> (LOAD-FP <code>0000111</code> / STORE-FP <code>0100111</code>)</td><td>Bits are not modified (even non-canonical NaN payloads are preserved). width: H 001, W 010, D 011, Q 100</td></tr>
+        <tr><td>Arithmetic</td><td><code>fadd</code> · <code>fsub</code> · <code>fmul</code> · <code>fdiv</code> · <code>fsqrt</code></td><td>Rounded according to the rm field</td></tr>
+        <tr><td>Fused multiply-add</td><td><code>fmadd</code> · <code>fmsub</code> · <code>fnmsub</code> · <code>fnmadd</code></td><td>R4 format, rs3, a single rounding</td></tr>
+        <tr><td>Min/max</td><td><code>fmin</code> · <code>fmax</code></td><td>−0 &lt; +0. If one input is NaN, return the other; if both are NaN, the canonical NaN</td></tr>
+        <tr><td>Sign injection</td><td><code>fsgnj</code> · <code>fsgnjn</code> · <code>fsgnjx</code></td><td>Pseudoinstructions <code>fmv.s</code> · <code>fneg.s</code> · <code>fabs.s</code>. No flags, no NaN canonicalization</td></tr>
+        <tr><td>Compare</td><td><code>feq</code> · <code>flt</code> · <code>fle</code></td><td>Writes 0/1 to an <b>integer</b> register. flt/fle raise NV for any NaN; feq only for sNaN</td></tr>
+        <tr><td>Convert</td><td><code>fcvt.w.s</code> · <code>fcvt.wu.s</code> · <code>fcvt.s.w</code> · <code>fcvt.s.wu</code> (RV64: <code>.l</code>/<code>.lu</code>)</td><td>Out of range: clamped to the nearest value, NV set</td></tr>
+        <tr><td>Bit move</td><td><code>fmv.x.w</code> · <code>fmv.w.x</code></td><td>Copies the 32 bits as is, with no interpretation. Old names: fmv.x.s / fmv.s.x</td></tr>
+        <tr><td>Classify</td><td><code>fclass.s</code></td><td>10-bit mask in integer rd, with exactly one bit set</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="The R4 format and the fused multiply-add datapath">
+        <defs>
+          <path id="fma-path-product" d="M190 200 H300"/>
+          <path id="fma-path-addend" d="M190 280 H420 V236"/>
+          <path id="fma-path-sum" d="M470 200 H560"/>
+          <path id="fma-path-result" d="M690 200 H780"/>
+          <marker id="fma-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <!-- R4 format -->
+        <g class="t-faint" font-size="11"><text x="30" y="22">31</text><text x="118" y="22" text-anchor="end">27</text><text x="128" y="22">26</text><text x="170" y="22" text-anchor="end">25</text><text x="180" y="22">24</text><text x="286" y="22" text-anchor="end">20</text><text x="296" y="22">19</text><text x="402" y="22" text-anchor="end">15</text><text x="412" y="22">14</text><text x="476" y="22" text-anchor="end">12</text><text x="486" y="22">11</text><text x="592" y="22" text-anchor="end">7</text><text x="602" y="22">6</text><text x="720" y="22" text-anchor="end">0</text></g>
+        <rect x="26" y="28" width="96" height="44" class="f-violet-soft"/><text x="74" y="55" text-anchor="middle" class="t t-bold">rs3</text>
+        <rect x="122" y="28" width="52" height="44" class="f-surface"/><text x="148" y="55" text-anchor="middle" class="t t-bold">fmt</text>
+        <rect x="174" y="28" width="116" height="44" class="f-teal-soft"/><text x="232" y="55" text-anchor="middle" class="t t-bold">rs2</text>
+        <rect x="290" y="28" width="116" height="44" class="f-teal-soft"/><text x="348" y="55" text-anchor="middle" class="t t-bold">rs1</text>
+        <rect x="406" y="28" width="74" height="44" class="f-gold-soft"/><text x="443" y="55" text-anchor="middle" class="t t-bold">rm</text>
+        <rect x="480" y="28" width="116" height="44" class="f-teal-soft"/><text x="538" y="55" text-anchor="middle" class="t t-bold">rd</text>
+        <rect x="596" y="28" width="128" height="44" class="f-accent-soft"/><text x="660" y="55" text-anchor="middle" class="t t-bold">opcode</text>
+        <text x="736" y="40" class="t-mono" style="font-size:11.5px">1000011 FMADD</text>
+        <text x="736" y="56" class="t-mono" style="font-size:11.5px">1000111 FMSUB</text>
+        <text x="736" y="72" class="t-mono" style="font-size:11.5px">1001011 FNMSUB</text>
+        <text x="736" y="88" class="t-mono" style="font-size:11.5px">1001111 FNMADD</text>
+        <text x="26" y="104" class="t-dim">R4 splits funct7 into rs3 + fmt to make room for rs3. The four FMAs take up four whole major opcodes.</text>
+        <!-- datapath -->
+        <rect x="40" y="176" width="150" height="48" rx="10" class="f-teal-soft"/><text x="115" y="205" text-anchor="middle" class="t-mono">rs1 × rs2</text>
+        <rect x="40" y="258" width="150" height="44" rx="10" class="f-violet-soft"/><text x="115" y="285" text-anchor="middle" class="t-mono">rs3</text>
+        <rect x="300" y="166" width="170" height="70" rx="12" class="f-elev"/><text x="385" y="192" text-anchor="middle" class="t t-bold">exact product + rs3</text><text x="385" y="214" text-anchor="middle" class="t-faint">product not rounded</text>
+        <rect x="560" y="170" width="130" height="62" rx="12" class="f-gold-soft"/><text x="625" y="196" text-anchor="middle" class="t t-bold">Round once</text><text x="625" y="216" text-anchor="middle" class="t-faint">rm / frm</text>
+        <rect x="780" y="176" width="64" height="48" rx="10" class="f-accent-soft"/><text x="812" y="205" text-anchor="middle" class="t-mono">rd</text>
+        <use href="#fma-path-product" class="s-line flow-dash" marker-end="url(#fma-arrow)"/>
+        <use href="#fma-path-addend" class="s-line flow-dash" marker-end="url(#fma-arrow)"/>
+        <use href="#fma-path-sum" class="s-line flow-dash" marker-end="url(#fma-arrow)"/>
+        <use href="#fma-path-result" class="s-line flow-dash" marker-end="url(#fma-arrow)"/>
+        <circle r="6" fill="var(--teal)"><animateMotion dur="2.6s" begin="-0.3s" repeatCount="indefinite"><mpath href="#fma-path-product"/></animateMotion></circle>
+        <circle r="6" fill="var(--violet)"><animateMotion dur="2.6s" begin="-0.3s" repeatCount="indefinite"><mpath href="#fma-path-addend"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.6s" begin="-1.3s" repeatCount="indefinite"><mpath href="#fma-path-sum"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.6s" begin="-2.0s" repeatCount="indefinite"><mpath href="#fma-path-result"/></animateMotion></circle>
+        <text x="430" y="320" text-anchor="middle" class="t-dim">fmadd = (rs1×rs2)+rs3 · fmsub = (rs1×rs2)−rs3 · fnmsub = −(rs1×rs2)+rs3 · fnmadd = −(rs1×rs2)−rs3</text>
+      </svg></div>
+      <figcaption><b>Figure 12-4.</b> The R4 format and fused multiply-add (FMA). Rounding the product and the sum separately introduces error twice, but FMA adds rs3 to the exact product and rounds <b>only once</b>. The confusing names FNMSUB and FNMADD were inherited from MIPS-IV: RISC-V negates the <b>product</b>, not the sum (the same behavior as the FMA instructions of x86 and Arm).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>FCLASS rd bit</th><th>Meaning</th><th>Bit</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>−∞</td><td>5</td><td>Positive subnormal</td></tr>
+        <tr><td>1</td><td>Negative normal</td><td>6</td><td>Positive normal</td></tr>
+        <tr><td>2</td><td>Negative subnormal</td><td>7</td><td>+∞</td></tr>
+        <tr><td>3</td><td>−0</td><td>8</td><td>Signaling NaN (sNaN)</td></tr>
+        <tr><td>4</td><td>+0</td><td>9</td><td>Quiet NaN (qNaN)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>Why write straight from the f registers to the integer registers?</strong><p>Comparisons (<code>feq/flt/fle</code>), classification (<code>fclass</code>), and conversion to integer (<code>fcvt.w.s</code>) write their results directly to an <b>integer register</b>. The specification describes this as a deliberate design choice. Integers are kept out of the f registers so that an implementation is free to hold values there in an internal recoded format, and as a bonus fewer register-to-register move instructions are needed. Branching on an integer comparison result rather than on a flag follows the same philosophy.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="exceptions">
+    <h2>Exceptions Become Flags, Not Traps; NaNs Become the Canonical NaN</h2>
+    <p>IEEE 754 leaves it to the implementation whether an exceptional situation (such as division by zero) traps or returns a default value. RISC-V <b>does not trap</b>. It returns the default result defined by the standard (infinity, NaN, and so on) and simply sets the corresponding bit in fflags. There are deliberately no instructions that branch directly on a flag, either; when needed, software reads the flags with <code>frflags</code> and checks them.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Flag</th><th>Set when (examples)</th></tr></thead>
+      <tbody>
+        <tr><td><b>NV</b></td><td>0/0, ∞−∞, √(negative), an sNaN input, integer conversion out of range or of a NaN, flt/fle with a NaN, ∞×0 (in FMA, even if the addend is a qNaN)</td></tr>
+        <tr><td><b>DZ</b></td><td>Finite nonzero number ÷ 0 → ±∞</td></tr>
+        <tr><td><b>OF</b></td><td>The rounded result's magnitude exceeds the largest finite value (NX is always set too)</td></tr>
+        <tr><td><b>UF</b></td><td>The result is tiny and inexact. RISC-V detects tininess <b>after rounding</b></td></tr>
+        <tr><td><b>NX</b></td><td>The rounded result differs from the exact value</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Except when otherwise stated, if the result of a floating-point operation is NaN, it is the canonical NaN. The canonical NaN has a positive sign and all significand bits clear except the MSB, a.k.a. the quiet bit. For single-precision floating-point, this corresponds to the pattern 0x7fc00000.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/f-st-ext.html" target="_blank" rel="noopener">"F" Extension, NaN Generation and Propagation</a> — RISC-V does not implement the NaN payload propagation the standard recommends, because of its hardware cost. It is optional in the standard as well, so portable code cannot rely on it anyway.</p></div>
+    <p>When an integer conversion is out of range, the result is clamped to the nearest representable integer and NV is set. One quirk: NaN goes to the “largest positive” value.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th></th><th>FCVT.W.S</th><th>FCVT.WU.S</th><th>FCVT.L.S</th><th>FCVT.LU.S</th></tr></thead>
+      <tbody>
+        <tr><td>Minimum valid input (after rounding)</td><td>−2<sup>31</sup></td><td>0</td><td>−2<sup>63</sup></td><td>0</td></tr>
+        <tr><td>Maximum valid input (after rounding)</td><td>2<sup>31</sup>−1</td><td>2<sup>32</sup>−1</td><td>2<sup>63</sup>−1</td><td>2<sup>64</sup>−1</td></tr>
+        <tr><td>Out-of-range negative, −∞</td><td>−2<sup>31</sup></td><td>0</td><td>−2<sup>63</sup></td><td>0</td></tr>
+        <tr><td>Out-of-range positive, +∞, NaN</td><td>2<sup>31</sup>−1</td><td>2<sup>32</sup>−1</td><td>2<sup>63</sup>−1</td><td>2<sup>64</sup>−1</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="fcsr-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>fcsr Flag Playground</h3></div>
+      <div class="sim-pad">
+        <div class="fcsr-labels"><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span><span>0</span></div>
+        <div class="bit-row fcsr-bits" id="fcsr-bits"></div>
+        <div class="fcsr-labels" style="margin-top:4px"><span>frm</span><span>frm</span><span>frm</span><span>NV</span><span>DZ</span><span>OF</span><span>UF</span><span>NX</span></div>
+        <div style="margin-top:16px" class="operation-grid" id="fcsr-operations"></div>
+      </div>
+      <div class="step-description" id="fcsr-description">Click an instruction button. Along with the result, the flags that instruction raises <b>accumulate</b> in fflags.</div>
+      <div class="sim-controls">
+        <div class="control"><span>frm (dynamic rounding mode, used by instructions with rm = 111)</span>
+          <div class="segmented" id="fcsr-rounding-mode">
+            <button data-value="RNE" class="on">000 RNE</button><button data-value="RTZ">001 RTZ</button><button data-value="RDN">010 RDN</button><button data-value="RUP">011 RUP</button><button data-value="RMM">100 RMM</button>
+          </div>
+        </div>
+        <div class="control"><span>Flags</span>
+          <div class="button-row"><button class="button" id="fcsr-clear">csrwi fflags, 0</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Last result</span><span class="value" id="fcsr-result">—</span></div>
+        <div class="stat"><span class="key">Flags raised this time</span><span class="value" id="fcsr-new-flags">—</span></div>
+        <div class="stat"><span class="key">frflags (0x001)</span><span class="value" id="fcsr-fflags">0x00</span></div>
+        <div class="stat"><span class="key">frcsr (0x003)</span><span class="value" id="fcsr-value">0x00</span></div>
+      </div>
+      <div class="log-box" id="fcsr-log"></div>
+      <div class="sim-note">Run “1.0 / 3.0” under different frm settings and watch how the last bit of the result changes. “Max × 2” gives +∞ under RNE and the largest finite value under RTZ, but both raise OF and NX. Feed the same qNaN to <code>flt</code> and <code>feq</code>, and only the former raises NV. Flags remain set until cleared (sticky).</div>
+    </div>
+    <div class="callout warn"><strong>FMIN/FMAX changed in v2.2</strong><p>Starting with F v2.2, FMIN.S and FMAX.S no longer follow IEEE 754-2008 minNum/maxNum but the <b>minimumNumber/maximumNumber</b> operations of the then-proposed 754-201x. The two differ in how they treat signaling NaNs. The current rule is: “if one input is NaN, return the other value; if both are NaN, return the canonical NaN; an sNaN input raises NV even when the result is not NaN.” The IEEE 754-2019 minimum/maximum operations, which return NaN if any input is NaN, are provided by Zfa's FMINM/FMAXM.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="nan-boxing">
+    <h2>The D Extension and NaN-Boxing</h2>
+    <p>The D extension widens the f registers to 64 bits (FLEN = 64) and adds double-precision instructions. Now a single register can hold either a single-precision or a double-precision value. So when a 32-bit value goes into a 64-bit register, what fills the upper 32 bits? RISC-V's answer is <span class="term">NaN-boxing</span>: <b>fill all the upper bits with 1s.</b></p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 270" role="img" aria-label="NaN-boxing layouts for FLEN = 64 and FLEN = 128">
+        <text x="20" y="44" class="t t-bold">FLEN = 64</text><text x="20" y="62" class="t-faint">single 1.0</text>
+        <rect x="150" y="30" width="330" height="40" class="f-violet-soft"/><text x="315" y="55" text-anchor="middle" class="t-mono">1111 … 1111 (all 32 bits 1)</text>
+        <rect x="480" y="30" width="330" height="40" class="f-accent-soft"/><text x="645" y="55" text-anchor="middle" class="t-mono">0x3f800000 (1.0f)</text>
+        <text x="150" y="88" class="t-faint">63</text><text x="480" y="88" class="t-faint">31</text><text x="810" y="88" text-anchor="end" class="t-faint">0</text>
+        <text x="20" y="124" class="t t-bold">FLEN = 64</text><text x="20" y="142" class="t-faint">half (Zfh)</text>
+        <rect x="150" y="110" width="495" height="40" class="f-violet-soft"/><text x="398" y="135" text-anchor="middle" class="t-mono">upper 48 bits all 1s</text>
+        <rect x="645" y="110" width="165" height="40" class="f-accent-soft"/><text x="728" y="135" text-anchor="middle" class="t-mono">16-bit value</text>
+        <text x="20" y="194" class="t t-bold">FLEN = 128</text><text x="20" y="212" class="t-faint">single (Q)</text>
+        <rect x="150" y="180" width="330" height="40" class="f-violet-soft"/><text x="315" y="205" text-anchor="middle" class="t-mono">upper 64 bits all 1s</text>
+        <rect x="480" y="180" width="165" height="40" class="f-violet-soft"/><text x="563" y="205" text-anchor="middle" class="t-mono">32 bits of 1</text>
+        <rect x="645" y="180" width="165" height="40" class="f-accent-soft"/><text x="728" y="205" text-anchor="middle" class="t-mono">single value</text>
+        <text x="430" y="252" text-anchor="middle" class="t-dim">Read as the wider format: sign 1, exponent all 1s, fraction MSB 1 → <tspan class="t-bad">negative quiet NaN</tspan></text>
+      </svg></div>
+      <figcaption><b>Figure 12-5.</b> NaN-boxing. A narrow value sits in the low bits of the register and the upper bits are all set to 1. With the Q extension, boxing is recursive: a single is boxed inside a double, and a double inside a quad. A wider instruction always sees a NaN, so a value used by mistake shows up as NaN instead of silently turning into some unrelated number.</figcaption>
+    </figure>
+    <ul>
+      <li><b>Transfer instructions</b> (FLn/FSn, FMV.n.X/FMV.X.n): when bringing an n-bit value into an f register, they box it correctly. When moving a value out, they use only the low n bits and ignore the upper bits.</li>
+      <li><b>All other n-bit operations</b>: check whether the upper FLEN−n bits of each input are all 1s. If so, the low n bits are used as the value; otherwise the input is treated as an <b>n-bit canonical NaN</b>.</li>
+      <li>Any operation that writes an n-bit result to an f register must set all the upper bits to 1.</li>
+    </ul>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“The upper bits of a valid NaN-boxed value must be all 1s. Valid NaN-boxed n-bit values therefore appear as negative quiet NaNs (qNaNs) when viewed as any wider m-bit value, n &lt; m ≤ FLEN.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/d-st-ext.html" target="_blank" rel="noopener">"D" Extension, NaN Boxing of Narrower Values</a> — Earlier versions of the specification left this case undefined. The current rule removes implementation-specific behavior while still accommodating both implementations that recode values into an internal format and those that do not.</p></div>
+
+    <div class="sim" id="nan-boxing-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Following NaN-Boxing (FLEN = 64)</h3></div>
+      <div class="sim-view"><canvas id="nan-boxing-canvas" aria-label="Animation of a 64-bit f register being filled and checked"></canvas></div>
+      <div class="step-description" id="nan-boxing-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Scenario</span>
+          <div class="segmented" id="nan-boxing-scenario">
+            <button data-value="boxed" class="on">flw → fadd.s</button>
+            <button data-value="unboxed">fld → fadd.s</button>
+            <button data-value="wide">flw → fadd.d</button>
+          </div>
+        </div>
+        <div class="control"><span>Playback</span>
+          <div class="button-row"><button class="button primary" id="nan-boxing-step">Step</button><button class="button" id="nan-boxing-play">Autoplay</button><button class="button" id="nan-boxing-reset">Restart</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">f1</span><span class="value" id="nan-boxing-first">—</span></div>
+        <div class="stat"><span class="key">f2</span><span class="value" id="nan-boxing-second">—</span></div>
+        <div class="stat"><span class="key">f2 interpreted</span><span class="value" id="nan-boxing-meaning">—</span></div>
+      </div>
+      <div class="sim-note">The first scenario is the normal path. In the second, a single-precision instruction reads a double-precision 1.0. The upper 32 bits are not all 1s, so the input is replaced with the canonical NaN (it is a quiet NaN, so NV is not raised). In the third, a double-precision instruction reads a boxed single-precision 1.0, sees a negative qNaN, and produces the double-precision canonical NaN 0x7ff8000000000000.</div>
+    </div>
+    <p>The rest of the D extension mirrors F almost exactly. <code>fcvt.s.d</code> rounds according to rm, while <code>fcvt.d.s</code> is always exact, as is <code>fcvt.d.w[u]</code>. <code>fmv.x.d</code> and <code>fmv.d.x</code>, which move a 64-bit bit pattern to and from an integer register, exist only when XLEN ≥ 64 (RV64). On RV32 you either go through memory or use Zfa's <code>fmvh.x.d</code> and <code>fmvp.d.x</code>. FLD and FSD are guaranteed to execute atomically only when the address is naturally aligned and XLEN ≥ 64.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="more-formats">
+    <h2>Q, Zfh/Zfhmin, and BF16</h2>
+    <p><b>Q</b> (v2.2) adds 128-bit quad precision (FLEN = 128; depends on D). The new loads and stores <code>flq</code>/<code>fsq</code> use width 100, and there is no <code>fmv.x.q</code>/<code>fmv.q.x</code> on either RV32 or RV64, so moving a value to the integer registers goes through memory. <b>Zfh</b> (v1.0) provides the full set of 16-bit half-precision operations, while <b>Zfhmin</b> includes only the storage and conversion subset (<code>flh, fsh, fmv.x.h, fmv.h.x, fcvt.s.h, fcvt.h.s</code>, plus <code>fcvt.d.h, fcvt.h.d</code> with D and <code>fcvt.q.h, fcvt.h.q</code> with Q). Both depend on F. Zfhmin targets software that uses half precision only as a “storage format” and does its arithmetic in single precision.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How bfloat16 and binary16 relate to binary32">
+        <defs><marker id="bfloat-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="20" y="44" class="t t-bold">binary32</text>
+        <rect x="140" y="26" width="20" height="30" class="f-violet-soft"/><rect x="160" y="26" width="160" height="30" class="f-gold-soft"/><rect x="320" y="26" width="140" height="30" class="f-accent-soft"/><rect x="460" y="26" width="320" height="30" class="f-surface"/>
+        <text x="240" y="46" text-anchor="middle" class="t-mono" style="font-size:12px">exponent 8</text><text x="390" y="46" text-anchor="middle" class="t-mono" style="font-size:12px">frac. upper 7</text><text x="620" y="46" text-anchor="middle" class="t-mono" style="font-size:12px">frac. lower 16 (dropped in bf16)</text>
+        <path d="M140 66 V76 H460 V66" class="s-accent"/>
+        <path d="M300 78 V110" class="s-accent flow-dash" marker-end="url(#bfloat-arrow)"/>
+        <text x="312" y="100" class="t-accent" style="font-size:12.5px">fcvt.bf16.s (rounds) · fcvt.s.bf16 (exact)</text>
+        <text x="20" y="134" class="t t-bold">bfloat16</text>
+        <rect x="140" y="116" width="20" height="30" class="f-violet-soft"/><rect x="160" y="116" width="160" height="30" class="f-gold-soft"/><rect x="320" y="116" width="140" height="30" class="f-accent-soft"/>
+        <text x="20" y="194" class="t t-bold">binary16</text>
+        <rect x="140" y="176" width="20" height="30" class="f-violet-soft"/><rect x="160" y="176" width="100" height="30" class="f-gold-soft"/><rect x="260" y="176" width="200" height="30" class="f-accent-soft"/>
+        <text x="210" y="196" text-anchor="middle" class="t-mono" style="font-size:12px">exp. 5</text><text x="360" y="196" text-anchor="middle" class="t-mono" style="font-size:12px">fraction 10</text>
+        <!-- comparison table -->
+        <g transform="translate(480,108)">
+          <rect width="360" height="112" rx="10" class="f-elev"/>
+          <text x="16" y="24" class="t-faint">Format</text><text x="120" y="24" class="t-faint">Max value</text><text x="230" y="24" class="t-faint">Precision</text>
+          <text x="16" y="50" class="t-mono">binary32</text><text x="120" y="50" class="t-mono">≈3.40e38</text><text x="230" y="50" class="t-mono">24b ≈7.2 dig.</text>
+          <text x="16" y="74" class="t-mono">bfloat16</text><text x="120" y="74" class="t-mono">≈3.39e38</text><text x="230" y="74" class="t-mono">8b ≈2.4 dig.</text>
+          <text x="16" y="98" class="t-mono">binary16</text><text x="120" y="98" class="t-mono">65504</text><text x="230" y="98" class="t-mono">11b ≈3.3 dig.</text>
+        </g>
+        <text x="20" y="250" class="t-dim">bfloat16: wide range, low precision → suits values with a large dynamic range, such as ML weights and gradients.</text>
+        <text x="20" y="274" class="t-dim">binary16: somewhat more precision but a narrow range → graphics, signal processing, storage formats.</text>
+      </svg></div>
+      <figcaption><b>Figure 12-6.</b> bfloat16 has the same layout as the upper 16 bits of binary32. Converting binary32 → bfloat16 therefore means rounding away the low 16 bits, and the reverse direction is an exact conversion that just appends zeros.</figcaption>
+    </figure>
+    <p>The <b>BF16</b> (v1.0) specification is split into three extensions. All of them depend on F, and the BF16 instructions in this specification fully support subnormal numbers.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Instructions</th><th>Depends on</th></tr></thead>
+      <tbody>
+        <tr><td><b>Zfbfmin</b></td><td><code>fcvt.bf16.s</code>, <code>fcvt.s.bf16</code> + Zfh's <code>flh, fsh, fmv.x.h, fmv.h.x</code> (6 in total)</td><td>F</td></tr>
+        <tr><td><b>Zvfbfmin</b></td><td><code>vfncvtbf16.f.f.w</code>, <code>vfwcvtbf16.f.f.v</code> (vector conversions)</td><td>Zve32f (or V)</td></tr>
+        <tr><td><b>Zvfbfwma</b></td><td><code>vfwmaccbf16</code> (widening multiply-add that accumulates BF16 × BF16 into FP32)</td><td>Zvfbfmin, Zfbfmin</td></tr>
+      </tbody>
+    </table></div>
+    <p>BF16 values are NaN-boxed in the f registers exactly like half-precision values. Only BF16 ↔ FP32 conversions are provided. The specification states that these extensions target the use of “BF16 as a reduced-precision form of FP32,” and explains that conversions to and from other formats can be emulated by going through FP32. The vector side of the story continues in <a href="vector.html">Chapter 15</a>.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zfa">
+    <h2>Zfa: Common Operations in a Single Instruction</h2>
+    <p><b>Zfa</b> (v1.0) depends on F and adds operations that libraries and compilers used to emulate with sequences of instructions. The most visible is <code>fli</code> (load immediate). Instead of reading a constant from memory or routing it through an integer register, it selects one of 32 constants using the 5 bits of the rs1 field.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 260" role="img" aria-label="The 32 constants that fli.s selects by its rs1 value" id="fli-figure-svg"></svg></div>
+      <figcaption><b>Figure 12-7.</b> The <code>fli.s</code> constant table (rs1 = 0–31). Entry 1 is “the smallest positive normal number,” whose value depends on the format (binary32: 2<sup>−126</sup>). Entries 30 and 31 are +∞ and the canonical NaN. Entries 8–22 form a regular pattern, and no entry uses fraction bits beyond the top two. In <code>fli.h</code>, 2<sup>16</sup> is not representable, so entry 29 becomes +∞. fli never sets any flag.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>What it does</th><th>Encoding hint</th></tr></thead>
+      <tbody>
+        <tr><td><code>fli.{s|d|h|q}</code></td><td>Puts one of 32 constants in rd</td><td>Shaped like FMV.W.X, rs2 = 1</td></tr>
+        <tr><td><code>fminm</code> · <code>fmaxm</code></td><td>IEEE 754-2019 minimum/maximum: canonical NaN if any input is NaN</td><td>Same as FMIN/FMAX with bit 13 = 1</td></tr>
+        <tr><td><code>fround</code> · <code>froundnx</code></td><td>Rounds to an integer according to rm (the result is still floating-point). The nx version raises NX if the value changes</td><td>Shaped like FCVT.S.D, rs2 = 4 / 5</td></tr>
+        <tr><td><code>fcvtmod.w.d</code></td><td>Always RTZ; takes the low 32 bits of the result (modular) and sign-extends. ±∞ and NaN → 0. Speeds up JavaScript's integer conversion</td><td>Shaped like FCVT.W.D, rs2 = 8, rm = 001</td></tr>
+        <tr><td><code>fleq</code> · <code>fltq</code></td><td>Like FLE/FLT, but do not raise NV for quiet NaNs</td><td>Same as FLE/FLT with bit 14 = 1</td></tr>
+        <tr><td><code>fmvh.x.d</code> · <code>fmvp.d.x</code></td><td>RV32+D: read the upper 32 bits of a double / build a double from two integer registers</td><td>funct7 1110001 / 1011001</td></tr>
+        <tr><td><code>fmvh.x.q</code> · <code>fmvp.q.x</code></td><td>RV64+Q: the same for 128-bit values</td><td>funct7 1110011 / 1011011</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zfinx">
+    <h2>Zfinx: Floating Point Without f Registers</h2>
+    <p>For a small microcontroller, a second 32-entry register file is a significant cost. <b>Zfinx</b> (v1.0, “z-f-in-x”) keeps F's computational instructions but, wherever they would read or write an f register, uses <b>the x register with the same number</b>. With no f registers, the transfer instructions <code>flw, fsw, fmv.w.x, fmv.x.w, c.flw[sp], c.fsw[sp]</code> are dropped. Values move to and from memory with integer loads and stores, and between registers with integer operations or sign-injection instructions. Context switches get cheaper, too.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Register organization of the F extension compared with Zfinx">
+        <defs><marker id="zfinx-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <g transform="translate(20,20)">
+          <text x="190" y="0" text-anchor="middle" class="t-accent">F extension</text>
+          <rect x="10" y="16" width="160" height="150" rx="10" class="f-surface"/><text x="90" y="44" text-anchor="middle" class="t t-bold">x0–x31</text><text x="90" y="66" text-anchor="middle" class="t-faint">integer</text>
+          <rect x="210" y="16" width="160" height="150" rx="10" class="f-accent-soft"/><text x="290" y="44" text-anchor="middle" class="t t-bold">f0–f31</text><text x="290" y="66" text-anchor="middle" class="t-faint">floating-point (FLEN)</text>
+          <text x="290" y="120" text-anchor="middle" class="t-mono" style="font-size:12px">fadd.s f1, f2, f3</text>
+          <path d="M172 100 H206" class="s-accent flow-dash" marker-end="url(#zfinx-arrow)"/><text x="190" y="92" text-anchor="middle" class="t-faint" style="font-size:10.5px">fmv</text>
+          <rect x="110" y="182" width="160" height="34" rx="8" class="f-gold-soft"/><text x="190" y="204" text-anchor="middle" class="t t-bold">fcsr</text>
+          <text x="190" y="246" text-anchor="middle" class="t-dim">misa.F = 1 · state tracked by mstatus.FS</text>
+        </g>
+        <g transform="translate(450,20)">
+          <text x="190" y="0" text-anchor="middle" class="t-accent">Zfinx (+ Zdinx · Zhinx)</text>
+          <rect x="10" y="16" width="360" height="150" rx="10" class="f-teal-soft"/><text x="190" y="44" text-anchor="middle" class="t t-bold">x0–x31 hold both integer and FP</text>
+          <text x="190" y="80" text-anchor="middle" class="t-mono" style="font-size:12px">fadd.s a1, a2, a3   # x11 ← x12 + x13</text>
+          <text x="190" y="110" text-anchor="middle" class="t-dim" style="font-size:12px">RV32 Zdinx: doubles use even pairs</text>
+          <rect x="70" y="122" width="110" height="30" rx="6" class="f-elev"/><text x="125" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">x15 [63:32]</text>
+          <rect x="190" y="122" width="110" height="30" rx="6" class="f-elev"/><text x="245" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">x14 [31:0]</text>
+          <rect x="110" y="182" width="160" height="34" rx="8" class="f-gold-soft"/><text x="190" y="204" text-anchor="middle" class="t t-bold">fcsr (unchanged)</text>
+          <text x="190" y="246" text-anchor="middle" class="t-dim">misa.F·D·Q = 0 · mstatus.FS fixed at 0</text>
+        </g>
+        <text x="430" y="292" text-anchor="middle" class="t-faint">Software built for F and software built for Zfinx are not compatible with each other</text>
+      </svg></div>
+      <figcaption><b>Figure 12-8.</b> F versus Zfinx. In Zfinx, floating-point values live in the integer registers. So instead of NaN-boxing, writing a w-bit result fills the upper bits <b>with copies of the sign bit</b> (sign extension). This also matches the existing RV64 calling convention, which leaves the upper bits undefined when passing a 32-bit floating-point value in an x register.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Contents</th><th>Transfer instructions dropped</th></tr></thead>
+      <tbody>
+        <tr><td><b>Zfinx</b></td><td>F's operations on x registers (depends on Zicsr)</td><td>FLW, FSW, FMV.W.X, FMV.X.W, C.FLW[SP], C.FSW[SP]</td></tr>
+        <tr><td><b>Zdinx</b></td><td>D's operations (depends on Zfinx). On RV32, even register pairs, with the lower-numbered register holding the low bits</td><td>FLD, FSD, FMV.D.X, FMV.X.D, C.FLD[SP], C.FSD[SP]</td></tr>
+        <tr><td><b>Zhinx</b></td><td>Zfh's operations (depends on Zfinx)</td><td>FLH, FSH, FMV.H.X, FMV.X.H</td></tr>
+        <tr><td><b>Zhinxmin</b></td><td>FCVT.S.H, FCVT.H.S (plus FCVT.D.H, FCVT.H.D with Zdinx)</td><td>—</td></tr>
+      </tbody>
+    </table></div>
+    <p>In RV32 Zdinx, writing a double-precision result to x0 discards the entire write, so x1 is not modified; using x0 as a double-precision operand reads the whole value as 0 (x1 is not read). Encodings that use an odd-numbered register as a double-precision operand are reserved.</p>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>RISC-V floating point follows IEEE 754-2008. F (v2.2) provides f0–f31 (FLEN = 32) and fcsr; D and Q (v2.2) widen FLEN to 64 and 128. The fmt field is S 00, D 01, H 10, Q 11.</li>
+      <li>fcsr = frm[7:5] + fflags[4:0] (NV DZ OF UF NX). The CSR addresses are fflags 0x001, frm 0x002, fcsr 0x003.</li>
+      <li>rm: RNE 000, RTZ 001, RDN 010, RUP 011, RMM 100, 101 and 110 reserved, 111 DYN (use frm).</li>
+      <li>The four FMA instructions use the <b>R4 format</b> with an rs3 field and round only once. Comparisons, classification, and integer conversions write their results to integer registers. FCLASS sets one of 10 bits.</li>
+      <li>Exceptions do not trap; they only set <b>accrued flags</b>. A NaN result is always the <b>canonical NaN</b> (binary32: 0x7fc00000), and payloads are not propagated. Tininess is detected after rounding.</li>
+      <li><b>NaN-boxing</b>: a narrow value is stored with all upper bits set to 1, and narrow operations treat an improperly boxed input as the canonical NaN.</li>
+      <li>Zfh/Zfhmin cover half precision; BF16 (Zfbfmin, Zvfbfmin, Zvfbfwma) covers bfloat16 conversions and vector accumulation; Zfa adds fli, fminm, fround, fcvtmod, fleq, and more; Zfinx/Zdinx/Zhinx compute floating point in the x registers with no f registers at all.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Where is the frm field in fcsr, and what is the address of the frm CSR?</p><div class="options">
+        <button class="option">Bits 4–0, 0x001</button>
+        <button class="option" data-correct>Bits 7–5, 0x002</button>
+        <button class="option">Bits 7–5, 0x003</button>
+        <button class="option">Bits 31–8, 0x002</button>
+      </div><div class="quiz-explanation">frm is fcsr[7:5] and can be accessed on its own at 0x002. fflags is [4:0] at 0x001, and the full fcsr is 0x003.</div></div>
+      <div class="quiz-question"><p>What is the bit pattern of the single-precision canonical NaN?</p><div class="options">
+        <button class="option">0xffc00000</button>
+        <button class="option">0x7f800000</button>
+        <button class="option" data-correct>0x7fc00000</button>
+        <button class="option">0x7fffffff</button>
+      </div><div class="quiz-explanation">Sign 0, exponent all 1s, and only the most significant (quiet) bit of the fraction set. 0x7f800000 is +∞.</div></div>
+      <div class="quiz-question"><p>On an RV64D hart, after <code>flw f1</code> loads 1.0f (0x3f800000), what is the 64-bit value of f1?</p><div class="options">
+        <button class="option">0x000000003f800000</button>
+        <button class="option" data-correct>0xffffffff3f800000</button>
+        <button class="option">0x3ff0000000000000</button>
+        <button class="option">0x3f80000000000000</button>
+      </div><div class="quiz-explanation">Transfer instructions that put a narrow value into an f register fill the upper bits with 1s (NaN-boxing).</div></div>
+      <div class="quiz-question"><p>When 16777217 is converted to binary32, what do RNE and RMM produce?</p><div class="options">
+        <button class="option">Both 16777216</button>
+        <button class="option">Both 16777218</button>
+        <button class="option" data-correct>RNE 16777216, RMM 16777218</button>
+        <button class="option">RNE 16777218, RMM 16777216</button>
+      </div><div class="quiz-explanation">It is an exact tie, so RNE picks 16777216, whose fraction is even, and RMM picks 16777218, the larger magnitude.</div></div>
+      <div class="quiz-question"><p>What happens when RISC-V executes 1.0 / 0.0?</p><div class="options">
+        <button class="option">An illegal-instruction exception is raised</button>
+        <button class="option">It returns 0 and sets NV</button>
+        <button class="option" data-correct>It returns +∞ and sets DZ</button>
+        <button class="option">It returns the canonical NaN and sets DZ</button>
+      </div><div class="quiz-explanation">RISC-V never traps on floating-point exceptions. It returns the IEEE default result +∞ and only sets the DZ flag.</div></div>
+      <div class="quiz-question"><p>How does FMADD.S differ from the two-instruction sequence FMUL.S + FADD.S?</p><div class="options">
+        <button class="option">It uses a higher-precision result format</button>
+        <button class="option" data-correct>It adds the product without rounding it and rounds only once</button>
+        <button class="option">It has no rm field</button>
+        <button class="option">It writes its result to an integer register</button>
+      </div><div class="quiz-explanation">FMA adds rs3 to the exact product and rounds only once. That is why it needs the R4 format (with its rs3 field).</div></div>
+      <div class="quiz-question"><p>If the same quiet NaN is fed to <code>feq.s</code> and <code>flt.s</code>, which ones set the NV flag?</p><div class="options">
+        <button class="option">Both</button>
+        <button class="option">Neither</button>
+        <button class="option" data-correct>Only flt.s</button>
+        <button class="option">Only feq.s</button>
+      </div><div class="quiz-explanation">flt/fle are IEEE signaling comparisons and raise NV for any NaN; feq is a quiet comparison and raises NV only for an sNaN. Both return 0.</div></div>
+      <div class="quiz-question"><p>Which statement about Zfinx is <b>false</b>?</p><div class="options">
+        <button class="option">Floating-point operations use the x register with the same number</button>
+        <button class="option" data-correct>When writing a narrow result, the upper bits are all set to 1 (NaN-boxing)</button>
+        <button class="option">FLW, FSW, FMV.W.X, and FMV.X.W do not exist</button>
+        <button class="option">fcsr is still present</button>
+      </div><div class="quiz-explanation">Instead of NaN-boxing, Zfinx fills the upper bits with copies of the sign bit (sign extension), because integers live in the same registers.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/f-st-ext.html" target="_blank" rel="noopener">"F" Extension for Single-Precision Floating-Point, Version 2.2</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/d-st-ext.html" target="_blank" rel="noopener">"D" Extension for Double-Precision Floating-Point, Version 2.2</a> · <a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/q-st-ext.html" target="_blank" rel="noopener">"Q" Extension, Version 2.2</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfh.html" target="_blank" rel="noopener">"Zfh" and "Zfhmin" Extensions for Half-Precision Floating-Point, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/bfloat16.html" target="_blank" rel="noopener">"BF16" Extensions for BFloat16-precision Floating-Point, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfa.html" target="_blank" rel="noopener">"Zfa" Extension for Additional Floating-Point Instructions, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zfinx.html" target="_blank" rel="noopener">"Zfinx", "Zdinx", "Zhinx", "Zhinxmin" Extensions, Version 1.0</a></li>
+      <li>IEEE Std 754-2008 / 754-2019, <i>IEEE Standard for Floating-Point Arithmetic</i></li>
+      <li>David Goldberg, “What Every Computer Scientist Should Know About Floating-Point Arithmetic” (ACM Computing Surveys, 1991)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Shared floating-point helpers: exact rounding with BigInt rationals, and bit-pattern decoding.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const FORMATS = {
+    binary16: { name: "binary16", label: "binary16 (half)", totalBits: 16, exponentBits: 5, fractionBits: 10 },
+    bfloat16: { name: "bfloat16", label: "bfloat16", totalBits: 16, exponentBits: 8, fractionBits: 7 },
+    binary32: { name: "binary32", label: "binary32 (single)", totalBits: 32, exponentBits: 8, fractionBits: 23 },
+    binary64: { name: "binary64", label: "binary64 (double)", totalBits: 64, exponentBits: 11, fractionBits: 52 },
+  };
+  const ROUNDING_MODES = ["RNE", "RTZ", "RDN", "RUP", "RMM"];
+  const FCLASS_MEANINGS = ["−∞", "negative normal", "negative subnormal", "−0", "+0", "positive subnormal", "positive normal", "+∞", "signaling NaN (sNaN)", "quiet NaN (qNaN)"];
+
+  function formatParameters(format) {
+    const bias = (1 << (format.exponentBits - 1)) - 1;
+    return { bias, minimumExponent: 1 - bias, maximumExponent: bias, precision: format.fractionBits + 1, maximumBiasedExponent: (1 << format.exponentBits) - 1 };
+  }
+
+  const bitLength = (value) => (value === 0n ? 0 : value.toString(2).length);
+
+  /** For m = numerator/denominator (> 0), the E such that 2^E ≤ m < 2^(E+1) */
+  function floorLog2(numerator, denominator) {
+    let exponent = bitLength(numerator) - bitLength(denominator);
+    const isBelow = (candidate) => (candidate >= 0 ? numerator < (denominator << BigInt(candidate)) : (numerator << BigInt(-candidate)) < denominator);
+    if (isBelow(exponent)) exponent -= 1;
+    return exponent;
+  }
+
+  /** Splits m / 2^quantumExponent into an integer part and a remainder */
+  function divideByPowerOfTwo(numerator, denominator, quantumExponent) {
+    let scaledNumerator = numerator;
+    let scaledDenominator = denominator;
+    if (quantumExponent < 0) scaledNumerator = numerator << BigInt(-quantumExponent);
+    else scaledDenominator = denominator << BigInt(quantumExponent);
+    return { integer: scaledNumerator / scaledDenominator, remainder: scaledNumerator % scaledDenominator, divisor: scaledDenominator };
+  }
+
+  /** Whether the rounding mode adds 1 to the truncated value */
+  function shouldIncrement(mode, integer, remainder, divisor, isNegative) {
+    if (remainder === 0n) return false;
+    const twiceRemainder = remainder * 2n;
+    if (mode === "RNE") return twiceRemainder > divisor || (twiceRemainder === divisor && (integer & 1n) === 1n);
+    if (mode === "RMM") return twiceRemainder >= divisor;
+    if (mode === "RTZ") return false;
+    if (mode === "RDN") return isNegative;
+    if (mode === "RUP") return !isNegative;
+    throw new Error("Unknown rounding mode: " + mode);
+  }
+
+  function encodeFields(format, isNegative, biasedExponent, fraction) {
+    const signBit = isNegative ? 1n : 0n;
+    return (signBit << BigInt(format.totalBits - 1)) | (BigInt(biasedExponent) << BigInt(format.fractionBits)) | fraction;
+  }
+  function infinityBits(format, isNegative) {
+    return encodeFields(format, isNegative, formatParameters(format).maximumBiasedExponent, 0n);
+  }
+  function maximumFiniteBits(format, isNegative) {
+    const parameters = formatParameters(format);
+    return encodeFields(format, isNegative, parameters.maximumBiasedExponent - 1, (1n << BigInt(format.fractionBits)) - 1n);
+  }
+  function canonicalNaNBits(format) {
+    return encodeFields(format, false, formatParameters(format).maximumBiasedExponent, 1n << BigInt(format.fractionBits - 1));
+  }
+
+  /** Packs the finite magnitude significand × 2^quantumExponent into a bit pattern; null if the exponent overflows */
+  function packMagnitude(format, isNegative, significand, quantumExponent) {
+    const parameters = formatParameters(format);
+    const hiddenBit = 1n << BigInt(format.fractionBits);
+    if (significand === 0n) return encodeFields(format, isNegative, 0, 0n);
+    if (significand >= hiddenBit) {
+      const biasedExponent = quantumExponent + format.fractionBits + parameters.bias;
+      if (biasedExponent >= parameters.maximumBiasedExponent) return null;
+      return encodeFields(format, isNegative, biasedExponent, significand - hiddenBit);
+    }
+    return encodeFields(format, isNegative, 0, significand); // subnormal
+  }
+
+  /**
+   * Rounds the exact rational (−1)^sign × numerator/denominator to format.
+   * Returns: { bits, isInexact, isOverflow, isUnderflow, isTiny, lowerBits, upperBits, isTie, fractionBetween }
+   * As the spec requires, tininess is detected "after rounding" (is the result, rounded as if the exponent range were unbounded, smaller than the smallest normal number?).
+   */
+  function roundRational(numerator, denominator, isNegative, format, mode) {
+    const parameters = formatParameters(format);
+    if (numerator === 0n) {
+      const zeroBits = encodeFields(format, isNegative, 0, 0n);
+      return { bits: zeroBits, isInexact: false, isOverflow: false, isUnderflow: false, isTiny: false, lowerBits: zeroBits, upperBits: zeroBits, isTie: false, fractionBetween: 0 };
+    }
+    const exponent = floorLog2(numerator, denominator);
+    const quantumExponent = Math.max(exponent, parameters.minimumExponent) - (parameters.precision - 1);
+    const division = divideByPowerOfTwo(numerator, denominator, quantumExponent);
+    const isInexact = division.remainder !== 0n;
+    const increment = shouldIncrement(mode, division.integer, division.remainder, division.divisor, isNegative);
+    let significand = division.integer + (increment ? 1n : 0n);
+    let resultQuantum = quantumExponent;
+    if (significand === (1n << BigInt(parameters.precision))) {
+      significand >>= 1n;
+      resultQuantum += 1;
+    }
+    // Tiny if, rounded with an unbounded exponent range, it is still below the smallest normal number
+    const unboundedQuantum = exponent - (parameters.precision - 1);
+    const unboundedDivision = divideByPowerOfTwo(numerator, denominator, unboundedQuantum);
+    const unboundedIncrement = shouldIncrement(mode, unboundedDivision.integer, unboundedDivision.remainder, unboundedDivision.divisor, isNegative);
+    let unboundedExponent = exponent;
+    if (unboundedDivision.integer + (unboundedIncrement ? 1n : 0n) === (1n << BigInt(parameters.precision))) unboundedExponent += 1;
+    const isTiny = unboundedExponent < parameters.minimumExponent;
+
+    let bits = packMagnitude(format, isNegative, significand, resultQuantum);
+    let isOverflow = false;
+    if (bits === null) {
+      isOverflow = true;
+      const isToInfinity = mode === "RNE" || mode === "RMM" || (mode === "RUP" && !isNegative) || (mode === "RDN" && isNegative);
+      bits = isToInfinity ? infinityBits(format, isNegative) : maximumFiniteBits(format, isNegative);
+    }
+    // The two neighboring representable values (lower/upper by magnitude)
+    const lowerBits = packMagnitude(format, isNegative, division.integer, quantumExponent);
+    let upperSignificand = division.integer + 1n;
+    let upperQuantum = quantumExponent;
+    if (upperSignificand === (1n << BigInt(parameters.precision))) { upperSignificand >>= 1n; upperQuantum += 1; }
+    let upperBits = packMagnitude(format, isNegative, upperSignificand, upperQuantum);
+    if (upperBits === null) upperBits = infinityBits(format, isNegative);
+    const isTie = division.remainder * 2n === division.divisor;
+    const fractionBetween = Number((division.remainder * 1000000n) / division.divisor) / 1000000;
+    return {
+      bits, isInexact: isInexact || isOverflow, isOverflow, isUnderflow: isTiny && isInexact && !isOverflow, isTiny,
+      lowerBits: lowerBits === null ? maximumFiniteBits(format, isNegative) : lowerBits, upperBits, isTie, fractionBetween,
+    };
+  }
+
+  /** Turns a decimal string such as "1.5e-3", "-0.1", or "16777217" into an exact rational; null if it cannot be parsed */
+  const MAXIMUM_DECIMAL_EXPONENT = 400;
+  function parseDecimal(text) {
+    const match = /^\s*([+-])?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(String(text));
+    if (!match) return null;
+    const integerDigits = match[2] || "";
+    const fractionDigits = match[3] || "";
+    if (integerDigits.length + fractionDigits.length === 0) return null;
+    let decimalExponent = (match[4] ? Number(match[4]) : 0) - fractionDigits.length;
+    if (Math.abs(decimalExponent) > MAXIMUM_DECIMAL_EXPONENT + 60) return null;
+    let numerator = BigInt((integerDigits + fractionDigits) || "0");
+    let denominator = 1n;
+    if (decimalExponent >= 0) numerator *= 10n ** BigInt(decimalExponent);
+    else denominator = 10n ** BigInt(-decimalExponent);
+    return { numerator, denominator, isNegative: match[1] === "-" };
+  }
+
+  /** Decodes a bit pattern. value is a JavaScript Number (exact for every format here) */
+  function decode(bits, format) {
+    const parameters = formatParameters(format);
+    const fractionMask = (1n << BigInt(format.fractionBits)) - 1n;
+    const sign = Number((bits >> BigInt(format.totalBits - 1)) & 1n);
+    const biasedExponent = Number((bits >> BigInt(format.fractionBits)) & BigInt(parameters.maximumBiasedExponent));
+    const fraction = bits & fractionMask;
+    const quietBit = 1n << BigInt(format.fractionBits - 1);
+    let classIndex;
+    let value;
+    if (biasedExponent === parameters.maximumBiasedExponent) {
+      if (fraction === 0n) { classIndex = sign ? 0 : 7; value = sign ? -Infinity : Infinity; }
+      else { classIndex = (fraction & quietBit) ? 9 : 8; value = NaN; }
+    } else if (biasedExponent === 0) {
+      if (fraction === 0n) { classIndex = sign ? 3 : 4; value = sign ? -0 : 0; }
+      else { classIndex = sign ? 2 : 5; value = (sign ? -1 : 1) * Number(fraction) * Math.pow(2, parameters.minimumExponent - format.fractionBits); }
+    } else {
+      classIndex = sign ? 1 : 6;
+      value = (sign ? -1 : 1) * Number((1n << BigInt(format.fractionBits)) | fraction) * Math.pow(2, biasedExponent - parameters.bias - format.fractionBits);
+    }
+    return { sign, biasedExponent, fraction, classIndex, value, unbiasedExponent: biasedExponent === 0 ? parameters.minimumExponent : biasedExponent - parameters.bias };
+  }
+
+  const api = { FORMATS, ROUNDING_MODES, FCLASS_MEANINGS, formatParameters, roundRational, parseDecimal, decode, infinityBits, maximumFiniteBits, canonicalNaNBits, encodeFields };
+  if (typeof window !== "undefined") window.FloatingPointChapter = api;
+  if (typeof module !== "undefined") module.exports = api;
+})();
+</script>
+<script>
+/* ---------------------------------------------------------------------------
+   Figure 12-7: draws the fli.s constant table (32 cells, so it is generated instead of written by hand).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  const FLI_VALUES = ["−1.0", "min", "2^-16", "2^-15", "2^-8", "2^-7", "0.0625", "0.125", "0.25", "0.3125", "0.375", "0.4375", "0.5", "0.625", "0.75", "0.875",
+    "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3", "4", "8", "16", "128", "256", "2^15", "2^16", "+inf", "nan"];
+  const COLUMN_COUNT = 8;
+  const CELL_WIDTH = 100;
+  const CELL_HEIGHT = 54;
+  const CELL_GAP = 6;
+  const svg = document.getElementById("fli-figure-svg");
+  const create = (name, attributes, text) => {
+    const element = document.createElementNS(SVG_NAMESPACE, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  FLI_VALUES.forEach((label, index) => {
+    const column = index % COLUMN_COUNT;
+    const row = Math.floor(index / COLUMN_COUNT);
+    const cellX = 10 + column * (CELL_WIDTH + CELL_GAP);
+    const cellY = 10 + row * (CELL_HEIGHT + CELL_GAP);
+    let style = "f-surface";
+    if (index === 1 || index >= 30) style = "f-gold-soft";
+    else if (index >= 8 && index <= 22) style = "f-accent-soft";
+    svg.appendChild(create("rect", { x: cellX, y: cellY, width: CELL_WIDTH, height: CELL_HEIGHT, rx: 8, class: style }));
+    svg.appendChild(create("text", { x: cellX + 8, y: cellY + 17, class: "t-faint" }, "rs1=" + index));
+    svg.appendChild(create("text", { x: cellX + CELL_WIDTH / 2, y: cellY + 42, "text-anchor": "middle", class: "t-mono t-bold" }, label));
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   IEEE 754 bit editor
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const floating = window.FloatingPointChapter;
+  const WIDE_FORMAT_BITS = 64;
+  const bitRow = document.getElementById("bit-editor-bits");
+  const input = document.getElementById("bit-editor-input");
+  let format = floating.FORMATS.binary32;
+  let bits = 0x3dcccccdn;
+
+  function presetsFor(currentFormat) {
+    const parameters = floating.formatParameters(currentFormat);
+    const fractionAllOnes = (1n << BigInt(currentFormat.fractionBits)) - 1n;
+    const encode = (isNegative, exponent, fraction) => floating.encodeFields(currentFormat, isNegative, exponent, fraction);
+    return [
+      { label: "+0", bits: encode(false, 0, 0n) },
+      { label: "−0", bits: encode(true, 0, 0n) },
+      { label: "1.0", bits: encode(false, parameters.bias, 0n) },
+      { label: "−2.5", bits: encode(true, parameters.bias + 1, 1n << BigInt(currentFormat.fractionBits - 2)) },
+      { label: "Smallest subnormal", bits: encode(false, 0, 1n) },
+      { label: "Largest subnormal", bits: encode(false, 0, fractionAllOnes) },
+      { label: "Smallest normal", bits: encode(false, 1, 0n) },
+      { label: "Largest finite", bits: floating.maximumFiniteBits(currentFormat, false) },
+      { label: "+∞", bits: floating.infinityBits(currentFormat, false) },
+      { label: "−∞", bits: floating.infinityBits(currentFormat, true) },
+      { label: "Canonical NaN (qNaN)", bits: floating.canonicalNaNBits(currentFormat) },
+      { label: "sNaN", bits: encode(false, parameters.maximumBiasedExponent, 1n) },
+    ];
+  }
+
+  function buildBits() {
+    bitRow.innerHTML = "";
+    bitRow.classList.toggle("is-wide", format.totalBits >= WIDE_FORMAT_BITS);
+    for (let bitIndex = format.totalBits - 1; bitIndex >= 0; bitIndex -= 1) {
+      const bitElement = document.createElement("span");
+      let field = "fraction";
+      if (bitIndex === format.totalBits - 1) field = "sign";
+      else if (bitIndex >= format.fractionBits) field = "exponent";
+      bitElement.className = "bit field-" + field;
+      if (bitIndex === format.totalBits - 2 || bitIndex === format.fractionBits - 1) bitElement.classList.add("gap");
+      bitElement.dataset.index = bitIndex;
+      bitElement.title = "Bit " + bitIndex;
+      bitElement.setAttribute("role", "button");
+      bitElement.setAttribute("tabindex", "0");
+      const toggle = () => { bits ^= 1n << BigInt(bitIndex); render(); };
+      bitElement.addEventListener("click", toggle);
+      bitElement.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } });
+      bitRow.appendChild(bitElement);
+    }
+    const presetRow = document.getElementById("bit-editor-presets");
+    presetRow.innerHTML = "";
+    presetsFor(format).forEach((preset) => {
+      const button = document.createElement("button");
+      button.className = "button";
+      button.textContent = preset.label;
+      button.addEventListener("click", () => { bits = preset.bits; render(); });
+      presetRow.appendChild(button);
+    });
+  }
+
+  function describeValue(decoded) {
+    if (Number.isNaN(decoded.value)) return "NaN";
+    if (Object.is(decoded.value, -0)) return "−0";
+    if (!Number.isFinite(decoded.value)) return decoded.value > 0 ? "+∞" : "−∞";
+    return String(decoded.value);
+  }
+
+  function render() {
+    const decoded = floating.decode(bits, format);
+    [...bitRow.children].forEach((bitElement) => {
+      const isOn = Boolean((bits >> BigInt(bitElement.dataset.index)) & 1n);
+      bitElement.classList.toggle("on", isOn);
+      bitElement.textContent = isOn ? "1" : "0";
+    });
+    const parameters = floating.formatParameters(format);
+    document.getElementById("bit-editor-hex").textContent = book.toHex(bits, format.totalBits);
+    document.getElementById("bit-editor-value").textContent = describeValue(decoded);
+    document.getElementById("bit-editor-class").textContent = "bit " + decoded.classIndex + " · " + floating.FCLASS_MEANINGS[decoded.classIndex] + " (rd = " + book.toHex(1 << decoded.classIndex, 12) + ")";
+    let exponentText = "E = " + decoded.biasedExponent;
+    if (decoded.biasedExponent === parameters.maximumBiasedExponent) exponentText += " (all 1s: ∞/NaN)";
+    else if (decoded.biasedExponent === 0) exponentText += " (all 0s: 0/subnormal, 2^" + parameters.minimumExponent + ")";
+    else exponentText += " − " + parameters.bias + " = " + decoded.unbiasedExponent;
+    document.getElementById("bit-editor-exponent").textContent = exponentText;
+    const fractionHex = "0x" + decoded.fraction.toString(16);
+    let formula;
+    if (decoded.biasedExponent === parameters.maximumBiasedExponent) {
+      formula = decoded.fraction === 0n ? "Exponent all 1s and fraction 0 → infinity" : "Exponent all 1s and fraction ≠ 0 → NaN. The fraction MSB is " + (decoded.classIndex === 9 ? "1, so this is a quiet NaN" : "0, so this is a signaling NaN");
+    } else if (decoded.biasedExponent === 0) {
+      formula = "(−1)^" + decoded.sign + " × 0." + "f(" + fractionHex + ") × 2^" + parameters.minimumExponent + "   — exponent 0: subnormal (or zero) with no hidden 1";
+    } else {
+      formula = "(−1)^" + decoded.sign + " × 1.f(" + fractionHex + ") × 2^(" + decoded.biasedExponent + " − " + parameters.bias + ") = " + describeValue(decoded);
+    }
+    document.getElementById("bit-editor-formula").textContent = formula;
+  }
+
+  function applyInput() {
+    const rational = floating.parseDecimal(input.value);
+    input.style.outline = rational ? "" : "2px solid var(--bad)";
+    if (!rational) return;
+    bits = floating.roundRational(rational.numerator, rational.denominator, rational.isNegative, format, "RNE").bits;
+    render();
+  }
+
+  document.getElementById("bit-editor-apply").addEventListener("click", applyInput);
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") applyInput(); });
+  book.segmented("bit-editor-format", (value) => {
+    format = floating.FORMATS[value];
+    buildBits();
+    applyInput();
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Rounding mode visualizer: draws the input's two binary32 neighbors and the choice of each of the five modes.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const floating = window.FloatingPointChapter;
+  const FORMAT = floating.FORMATS.binary32;
+  const MODE_CODES = { RNE: "000", RTZ: "001", RDN: "010", RUP: "011", RMM: "100" };
+  const input = document.getElementById("rounding-input");
+  const canvasElement = document.getElementById("rounding-canvas");
+  let analysis = null;
+
+  function describeBits(bitPattern) {
+    const value = floating.decode(bitPattern, FORMAT).value;
+    if (!Number.isFinite(value)) return value > 0 ? "+∞" : "−∞";
+    if (Object.is(value, -0)) return "−0";
+    return String(value);
+  }
+
+  function analyze() {
+    const rational = floating.parseDecimal(input.value);
+    input.style.outline = rational ? "" : "2px solid var(--bad)";
+    if (!rational) return;
+    const results = {};
+    floating.ROUNDING_MODES.forEach((mode) => { results[mode] = floating.roundRational(rational.numerator, rational.denominator, rational.isNegative, FORMAT, mode); });
+    analysis = { rational, results, text: input.value.trim() };
+    renderTable();
+    canvas.redraw();
+  }
+
+  function flagText(result) {
+    const flags = [];
+    if (result.isOverflow) flags.push("OF");
+    if (result.isUnderflow) flags.push("UF");
+    if (result.isInexact) flags.push("NX");
+    return flags.length ? flags.join(" ") : "—";
+  }
+
+  function renderTable() {
+    const sample = analysis.results.RNE;
+    let html = "<thead><tr><th>Mode</th><th>rm</th><th>Result bits</th><th>Value</th><th>Flags</th></tr></thead><tbody>";
+    floating.ROUNDING_MODES.forEach((mode) => {
+      const result = analysis.results[mode];
+      html += '<tr><td class="mode-name">' + mode + "</td><td><code>" + MODE_CODES[mode] + "</code></td><td><code>" + book.toHex(result.bits, 32) + "</code></td><td>" + describeBits(result.bits) + "</td><td>" + flagText(result) + "</td></tr>";
+    });
+    document.getElementById("rounding-table").innerHTML = html + "</tbody>";
+    let note;
+    if (!sample.isInexact) note = "<b>" + analysis.text + "</b> is <b>exactly</b> representable in binary32. No rounding is needed, so all five modes agree and NX is not raised.";
+    else if (sample.isOverflow) note = "The magnitude exceeds the largest finite binary32 value (≈3.4028235e38). Overflow (OF) and inexact (NX) are raised; RNE, RMM, and whichever of RUP/RDN points outward give ∞, while RTZ and the opposite directed mode give the largest finite value.";
+    else {
+      note = "The value lies between the lower neighbor " + describeBits(sample.lowerBits) + " and the upper neighbor " + describeBits(sample.upperBits) + ", <b>" + (sample.fractionBetween * 100).toFixed(2) + "%</b> of the way up from the lower one (by magnitude).";
+      if (sample.isTie) note += " It is an <b>exact tie</b>, so RNE (even side) and RMM (larger side) may disagree.";
+      if (sample.isUnderflow) note += " The result falls in the subnormal range, so it is tiny and inexact, and UF is raised as well.";
+    }
+    document.getElementById("rounding-description").innerHTML = note;
+  }
+
+  function draw(context, width, height, colors) {
+    if (!analysis) return;
+    const sample = analysis.results.RNE;
+    const left = 46;
+    const right = width - 46;
+    const lineY = 70;
+    const isNarrow = width < 520;
+    // Draw the number line in true numeric order: for negatives the larger magnitude (upper) is on the left
+    const isNegative = analysis.rational.isNegative;
+    const leftBits = isNegative ? sample.upperBits : sample.lowerBits;
+    const rightBits = isNegative ? sample.lowerBits : sample.upperBits;
+    let position = sample.fractionBetween;
+    if (isNegative) position = 1 - position;
+    context.strokeStyle = colors.faint;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(left - 20, lineY);
+    context.lineTo(right + 20, lineY);
+    context.stroke();
+    const midX = (left + right) / 2;
+    context.save();
+    context.setLineDash([4, 4]);
+    context.beginPath();
+    context.moveTo(midX, lineY - 16);
+    context.lineTo(midX, lineY + 16);
+    context.stroke();
+    context.restore();
+    book.drawText(context, "midpoint", midX, lineY + 26, { size: 11, color: colors.faint, align: "center" });
+    [[left, leftBits], [right, rightBits]].forEach(([pointX, pointBits]) => {
+      context.beginPath();
+      context.arc(pointX, lineY, 7, 0, Math.PI * 2);
+      context.fillStyle = colors.accent;
+      context.fill();
+      book.drawText(context, describeBits(pointBits), pointX, lineY - 36, { size: isNarrow ? 10.5 : 12.5, mono: true, color: colors.text, align: pointX === left ? "left" : "right" });
+      book.drawText(context, book.toHex(pointBits, 32), pointX, lineY - 20, { size: 11, mono: true, color: colors.dim, align: pointX === left ? "left" : "right" });
+    });
+    if (!sample.isInexact) {
+      book.drawText(context, "Exactly representable: " + describeBits(sample.bits), width / 2, lineY + 60, { size: 15, bold: true, color: colors.ok, align: "center" });
+      return;
+    }
+    const valueX = book.linearInterpolate(left, right, position);
+    context.strokeStyle = colors.gold;
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(valueX, lineY - 14);
+    context.lineTo(valueX, lineY + 14);
+    context.stroke();
+    // One arrow per mode: from x to the chosen end
+    const rowStart = lineY + 44;
+    const rowGap = Math.max(22, (height - rowStart - 14) / floating.ROUNDING_MODES.length);
+    floating.ROUNDING_MODES.forEach((mode, index) => {
+      const result = analysis.results[mode];
+      const rowY = rowStart + index * rowGap;
+      let targetX = null;
+      if (result.bits === leftBits) targetX = left;
+      else if (result.bits === rightBits) targetX = right;
+      book.drawText(context, mode, 8, rowY, { size: 12, bold: true, mono: true, color: colors.accent });
+      context.save();
+      context.setLineDash([2, 4]);
+      context.strokeStyle = colors.border;
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(valueX, lineY + 14);
+      context.lineTo(valueX, rowY);
+      context.stroke();
+      context.restore();
+      if (targetX === null) {
+        book.drawText(context, "→ " + describeBits(result.bits), valueX + 8, rowY, { size: 12, mono: true, color: colors.bad });
+        return;
+      }
+      book.drawArrow(context, valueX, rowY, targetX, rowY, { color: colors.gold, width: 2.2, headSize: 9 });
+    });
+  }
+
+  const canvas = book.createCanvas(canvasElement, draw, { aspectRatio: 0.34, minimumHeight: 250, maximumHeight: 280 });
+  document.getElementById("rounding-apply").addEventListener("click", analyze);
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") analyze(); });
+  document.querySelectorAll("[data-rounding-preset]").forEach((button) => button.addEventListener("click", () => { input.value = button.dataset.roundingPreset; analyze(); }));
+  analyze();
+})();
+
+/* ---------------------------------------------------------------------------
+   fcsr flag playground: each instruction computes an exact rational and rounds it with the current frm to produce a result and flags.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const floating = window.FloatingPointChapter;
+  const FORMAT = floating.FORMATS.binary32;
+  const FLAG_NAMES = ["NV", "DZ", "OF", "UF", "NX"]; // bits 4..0
+  const FLAG_BITS = { NV: 0x10, DZ: 0x08, OF: 0x04, UF: 0x02, NX: 0x01 };
+  const MODE_CODES = { RNE: 0, RTZ: 1, RDN: 2, RUP: 3, RMM: 4 };
+  const FRM_SHIFT = 5;
+  const INT32_MAXIMUM = 2147483647;
+  const LOG_LINE_LIMIT = 30;
+  const MAXIMUM_FINITE = { numerator: ((1n << 24n) - 1n) << 104n, denominator: 1n };
+  const QUIET_NAN_INPUT = "qNaN(0x7fc00000)";
+  const SIGNALING_NAN_INPUT = "sNaN(0x7f800001)";
+
+  let roundingMode = "RNE";
+  let accruedFlags = 0;
+  const logLines = [];
+
+  const roundFloat = (numerator, denominator, isNegative) => floating.roundRational(numerator, denominator, isNegative, FORMAT, roundingMode);
+  function flagsFromRounding(result) {
+    let flags = 0;
+    if (result.isOverflow) flags |= FLAG_BITS.OF;
+    if (result.isUnderflow) flags |= FLAG_BITS.UF;
+    if (result.isInexact) flags |= FLAG_BITS.NX;
+    return flags;
+  }
+  function floatResult(result) { return { kind: "float", bits: result.bits, flags: flagsFromRounding(result) }; }
+  const canonicalNaN = () => floating.canonicalNaNBits(FORMAT);
+
+  // 2.5 to an integer: 2 or 3 depending on the current rm
+  function convertToInteger(numerator, denominator) {
+    const integer = numerator / denominator;
+    const remainder = numerator % denominator;
+    let isIncrement = false;
+    if (remainder !== 0n) {
+      const twiceRemainder = remainder * 2n;
+      if (roundingMode === "RNE") isIncrement = twiceRemainder > denominator || (twiceRemainder === denominator && (integer & 1n) === 1n);
+      if (roundingMode === "RMM") isIncrement = twiceRemainder >= denominator;
+      if (roundingMode === "RUP") isIncrement = true;
+    }
+    return { value: Number(integer + (isIncrement ? 1n : 0n)), isInexact: remainder !== 0n };
+  }
+
+  const OPERATIONS = [
+    { title: "1.0 / 0.0", assembly: "fdiv.s fa0, fa1, fa2", run: () => ({ kind: "float", bits: floating.infinityBits(FORMAT, false), flags: FLAG_BITS.DZ }) },
+    { title: "0.0 / 0.0", assembly: "fdiv.s fa0, fa1, fa2", run: () => ({ kind: "float", bits: canonicalNaN(), flags: FLAG_BITS.NV }) },
+    { title: "√(−1.0)", assembly: "fsqrt.s fa0, fa1", run: () => ({ kind: "float", bits: canonicalNaN(), flags: FLAG_BITS.NV }) },
+    { title: "1.0 / 3.0", assembly: "fdiv.s fa0, fa1, fa2", run: () => floatResult(roundFloat(1n, 3n, false)) },
+    { title: "1.0 + 2^−24 (exact tie)", assembly: "fadd.s fa0, fa1, fa2", run: () => floatResult(roundFloat((1n << 24n) + 1n, 1n << 24n, false)) },
+    { title: "1.0 + 2.0", assembly: "fadd.s fa0, fa1, fa2", run: () => floatResult(roundFloat(3n, 1n, false)) },
+    { title: "Max × 2", assembly: "fmul.s fa0, fa1, fa2", run: () => floatResult(roundFloat(MAXIMUM_FINITE.numerator * 2n, 1n, false)) },
+    { title: "Min normal / 3", assembly: "fdiv.s fa0, fa1, fa2", run: () => floatResult(roundFloat(1n, 3n << 126n, false)) },
+    { title: "3.0e9 → int32", assembly: "fcvt.w.s a0, fa1", run: () => ({ kind: "integer", value: INT32_MAXIMUM, flags: FLAG_BITS.NV, note: "out of range → clamped to 2³¹−1 (NX is not raised)" }) },
+    { title: "2.5 → int32", assembly: "fcvt.w.s a0, fa1", run: () => { const converted = convertToInteger(5n, 2n); return { kind: "integer", value: converted.value, flags: converted.isInexact ? FLAG_BITS.NX : 0 }; } },
+    { title: QUIET_NAN_INPUT + " < 1.0", assembly: "flt.s a0, fa1, fa2", run: () => ({ kind: "integer", value: 0, flags: FLAG_BITS.NV, note: "signaling comparison: NV for any NaN" }) },
+    { title: QUIET_NAN_INPUT + " == 1.0", assembly: "feq.s a0, fa1, fa2", run: () => ({ kind: "integer", value: 0, flags: 0, note: "quiet comparison: NV only for sNaN" }) },
+    { title: "min(" + SIGNALING_NAN_INPUT + ", 1.0)", assembly: "fmin.s fa0, fa1, fa2", run: () => ({ kind: "float", bits: 0x3f800000n, flags: FLAG_BITS.NV, note: "returns the non-NaN input, but NV because of the sNaN" }) },
+  ];
+
+  const bitRow = document.getElementById("fcsr-bits");
+  for (let bitIndex = 7; bitIndex >= 0; bitIndex -= 1) {
+    const bitElement = document.createElement("span");
+    bitElement.className = "bit";
+    bitElement.dataset.index = bitIndex;
+    bitRow.appendChild(bitElement);
+  }
+  const operationGrid = document.getElementById("fcsr-operations");
+  OPERATIONS.forEach((operation) => {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.innerHTML = operation.title + "<small>" + operation.assembly + "</small>";
+    button.addEventListener("click", () => execute(operation));
+    operationGrid.appendChild(button);
+  });
+
+  function flagList(flags) {
+    const names = FLAG_NAMES.filter((name) => flags & FLAG_BITS[name]);
+    return names.length ? names.join(" ") : "none";
+  }
+  function describeFloat(bitPattern) {
+    const value = floating.decode(bitPattern, FORMAT).value;
+    if (Number.isNaN(value)) return "NaN";
+    if (!Number.isFinite(value)) return value > 0 ? "+∞" : "−∞";
+    return String(value);
+  }
+
+  function execute(operation) {
+    const result = operation.run();
+    const previousFlags = accruedFlags;
+    accruedFlags |= result.flags;
+    let resultText;
+    if (result.kind === "float") resultText = "fa0 = " + book.toHex(result.bits, 32) + " (" + describeFloat(result.bits) + ")";
+    else resultText = "a0 = " + result.value;
+    document.getElementById("fcsr-result").textContent = resultText;
+    document.getElementById("fcsr-new-flags").textContent = flagList(result.flags);
+    let description = "<code>" + operation.assembly + "</code> (" + operation.title + ", rm = DYN → frm = " + roundingMode + "): " + resultText + ". Flags raised: <b>" + flagList(result.flags) + "</b>.";
+    if (result.note) description += " " + result.note + ".";
+    if (result.flags && (previousFlags & result.flags) === result.flags) description += " (These flags were already set, so the fflags value does not change.)";
+    document.getElementById("fcsr-description").innerHTML = description;
+    logLines.push((operation.assembly + "   # " + operation.title).padEnd(46, " ") + " → " + resultText + "  [" + flagList(result.flags) + "]");
+    if (logLines.length > LOG_LINE_LIMIT) logLines.shift();
+    render(result.flags);
+  }
+
+  function render(newFlags) {
+    const fcsrValue = (MODE_CODES[roundingMode] << FRM_SHIFT) | accruedFlags;
+    [...bitRow.children].forEach((bitElement) => {
+      const bitIndex = Number(bitElement.dataset.index);
+      const isOn = Boolean(fcsrValue & (1 << bitIndex));
+      bitElement.classList.toggle("on", isOn);
+      bitElement.textContent = isOn ? "1" : "0";
+      bitElement.classList.remove("flag-raised");
+      if (newFlags && (newFlags & (1 << bitIndex))) {
+        void bitElement.offsetWidth; // forces the animation to restart
+        bitElement.classList.add("flag-raised");
+      }
+    });
+    document.getElementById("fcsr-fflags").textContent = book.toHex(accruedFlags, 8);
+    document.getElementById("fcsr-value").textContent = book.toHex(fcsrValue, 8);
+    const logBox = document.getElementById("fcsr-log");
+    logBox.textContent = logLines.length ? logLines.join("\n") : "(no instructions executed yet)";
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  document.getElementById("fcsr-clear").addEventListener("click", () => {
+    accruedFlags = 0;
+    logLines.push("csrwi fflags, 0                                → all flags cleared");
+    document.getElementById("fcsr-description").innerHTML = "Cleared the accrued flags with <code>csrwi fflags, 0</code> (= <code>fsflags x0</code>). frm is unchanged.";
+    render(0);
+  });
+  book.segmented("fcsr-rounding-mode", (value) => { roundingMode = value; render(0); });
+})();
+
+/* ---------------------------------------------------------------------------
+   NaN-boxing animation: the hex cells of a 64-bit f register being filled and checked
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const floating = window.FloatingPointChapter;
+  const NIBBLE_COUNT = 16;
+  const FILL_SECONDS = 1.0;
+  const AUTOPLAY_PAUSE_SECONDS = 1.2;
+  const UPPER_ALL_ONES = 0xffffffffn;
+  const canvasElement = document.getElementById("nan-boxing-canvas");
+  const descriptionElement = document.getElementById("nan-boxing-description");
+
+  const SCENARIOS = {
+    boxed: [
+      { instruction: "flw f1, 0(a0)", memory: "memory[a0] = 0x3f800000 (1.0f)", target: "f1", value: 0xffffffff3f800000n,
+        text: "Puts a 32-bit value into the 64-bit f1. The transfer instruction places the value in the lower 32 bits and fills the upper 32 bits with <b>all 1s</b> (NaN-boxing)." },
+      { instruction: "fadd.s f2, f1, f1", target: "f2", value: 0xffffffff40000000n, check: { register: "f1", isValid: true, label: "upper 32 bits = 0xffffffff ✓" },
+        text: "A single-precision operation first checks that the upper 32 bits of f1 are all 1s. They are, so it uses the lower 32 bits (1.0). It boxes 1.0 + 1.0 = 2.0 (0x40000000) again and writes it to f2." },
+    ],
+    unboxed: [
+      { instruction: "fld f1, 0(a0)", memory: "memory[a0] = 0x3ff0000000000000 (1.0 double)", target: "f1", value: 0x3ff0000000000000n,
+        text: "Loads all 64 bits unchanged. It is a double-precision 1.0, so from a single-precision point of view it is not boxed." },
+      { instruction: "fadd.s f2, f1, f1", target: "f2", value: 0xffffffff7fc00000n, check: { register: "f1", isValid: false, label: "upper 32 bits = 0x3ff00000 ✕" },
+        text: "The upper 32 bits are not all 1s → the input is treated as the single-precision <b>canonical NaN</b> (0x7fc00000). NaN + NaN = canonical NaN, which is boxed and written. It is a quiet NaN, so NV is not raised." },
+    ],
+    wide: [
+      { instruction: "flw f1, 0(a0)", memory: "memory[a0] = 0x3f800000 (1.0f)", target: "f1", value: 0xffffffff3f800000n,
+        text: "Boxes single-precision 1.0 and puts it in f1." },
+      { instruction: "fadd.d f2, f1, f1", target: "f2", value: 0x7ff8000000000000n, check: { register: "f1", isValid: false, label: "as a double: negative qNaN" },
+        text: "A double-precision operation reads all 64 bits as one value. 0xffffffff3f800000 has sign 1, exponent all 1s, and fraction MSB 1: a <b>negative quiet NaN</b>. The result is the double-precision canonical NaN 0x7ff8000000000000." },
+    ],
+  };
+
+  let scenarioKey = "boxed";
+  let stepIndex = 0;
+  let registers = null;
+  let previousRegisters = null;
+  let fillProgress = 1;
+  let activeStep = null;
+  let isAutoplay = false;
+  let autoplayTimer = 0;
+
+  const hexDigits = (value) => (value === null ? "?".repeat(NIBBLE_COUNT) : value.toString(16).padStart(NIBBLE_COUNT, "0"));
+
+  function interpret(value) {
+    if (value === null) return "—";
+    const upper = value >> 32n;
+    const lower = value & 0xffffffffn;
+    const doubleValue = floating.decode(value, floating.FORMATS.binary64).value;
+    const doubleText = Number.isNaN(doubleValue) ? "NaN" : String(doubleValue);
+    if (upper === UPPER_ALL_ONES) {
+      const singleValue = floating.decode(lower, floating.FORMATS.binary32).value;
+      return "single " + (Number.isNaN(singleValue) ? "NaN" : singleValue) + " (boxed) · NaN as a double";
+    }
+    return "double " + doubleText + " · treated as canonical NaN by single ops";
+  }
+
+  function reset() {
+    registers = { f1: null, f2: null };
+    previousRegisters = { f1: null, f2: null };
+    stepIndex = 0;
+    fillProgress = 1;
+    activeStep = null;
+    isAutoplay = false;
+    document.getElementById("nan-boxing-play").textContent = "Autoplay";
+    descriptionElement.innerHTML = "The values of f1 and f2 are not known yet (?). Press <b>Step</b> to begin.";
+    updateReadouts();
+    canvas.redraw();
+  }
+
+  function startStep() {
+    const steps = SCENARIOS[scenarioKey];
+    if (stepIndex >= steps.length) return;
+    activeStep = steps[stepIndex];
+    previousRegisters = Object.assign({}, registers);
+    registers[activeStep.target] = activeStep.value;
+    fillProgress = 0;
+    descriptionElement.innerHTML = "<code>" + activeStep.instruction + "</code> — " + activeStep.text;
+    stepIndex += 1;
+    if (stepIndex >= steps.length) {
+      isAutoplay = false;
+      document.getElementById("nan-boxing-play").textContent = "Autoplay";
+    }
+    updateReadouts();
+  }
+
+  function updateReadouts() {
+    document.getElementById("nan-boxing-first").textContent = registers.f1 === null ? "?" : book.toHex(registers.f1, 64);
+    document.getElementById("nan-boxing-second").textContent = registers.f2 === null ? "?" : book.toHex(registers.f2, 64);
+    document.getElementById("nan-boxing-meaning").textContent = interpret(registers.f2);
+  }
+
+  function draw(context, width, height, colors) {
+    if (!registers) return;
+    const isNarrow = width < 520;
+    const labelWidth = 40;
+    const middleGap = 10;
+    const cellWidth = (width - labelWidth - 24 - middleGap) / NIBBLE_COUNT;
+    const cellHeight = 34;
+    const rowY = { f1: 78, f2: 172 };
+    book.drawText(context, activeStep ? activeStep.instruction : "(not started)", 14, 22, { size: 15, bold: true, mono: true, color: colors.accent });
+    if (activeStep && activeStep.memory) book.drawText(context, activeStep.memory, width - 14, 22, { size: isNarrow ? 10 : 12, mono: true, color: colors.dim, align: "right" });
+    ["f1", "f2"].forEach((registerName) => {
+      const top = rowY[registerName];
+      book.drawText(context, registerName, 12, top + cellHeight / 2, { size: 15, bold: true, mono: true, color: colors.text });
+      book.drawText(context, "63", labelWidth, top - 9, { size: 10, mono: true, color: colors.faint });
+      book.drawText(context, "0", width - 14, top - 9, { size: 10, mono: true, color: colors.faint, align: "right" });
+      const isTarget = activeStep && activeStep.target === registerName;
+      const newDigits = hexDigits(registers[registerName]);
+      const oldDigits = hexDigits(isTarget ? previousRegisters[registerName] : registers[registerName]);
+      for (let nibbleIndex = 0; nibbleIndex < NIBBLE_COUNT; nibbleIndex += 1) {
+        const isUpper = nibbleIndex < NIBBLE_COUNT / 2;
+        const cellX = labelWidth + nibbleIndex * cellWidth + (isUpper ? 0 : middleGap);
+        const isFilled = !isTarget || fillProgress >= (nibbleIndex + 1) / NIBBLE_COUNT;
+        const digit = isFilled ? newDigits[nibbleIndex] : oldDigits[nibbleIndex];
+        const isFresh = isTarget && isFilled && fillProgress < 1;
+        book.roundedRectangle(context, cellX + 1, top, cellWidth - 2, cellHeight, 5);
+        if (isFresh) context.fillStyle = colors.goldSoft;
+        else context.fillStyle = isUpper ? colors.violetSoft : colors.accentSoft;
+        context.fill();
+        context.strokeStyle = isFresh ? colors.gold : colors.border;
+        context.lineWidth = 1;
+        context.stroke();
+        book.drawText(context, digit, cellX + cellWidth / 2, top + cellHeight / 2 + 1, { size: isNarrow ? 12 : 15, bold: true, mono: true, color: colors.text, align: "center" });
+      }
+      book.drawText(context, "upper 32 bits", labelWidth + cellWidth * 4, top + cellHeight + 13, { size: 10.5, color: colors.faint, align: "center" });
+      book.drawText(context, "lower 32 bits", labelWidth + middleGap + cellWidth * 12, top + cellHeight + 13, { size: 10.5, color: colors.faint, align: "center" });
+    });
+    // Check marker: outlines the upper half of the register being read
+    if (activeStep && activeStep.check && fillProgress > 0) {
+      const top = rowY[activeStep.check.register];
+      const checkColor = activeStep.check.isValid ? colors.ok : colors.bad;
+      context.save();
+      context.strokeStyle = checkColor;
+      context.lineWidth = 2.5;
+      context.setLineDash([6, 4]);
+      book.roundedRectangle(context, labelWidth - 3, top - 4, cellWidth * NIBBLE_COUNT / 2 + 6, cellHeight + 8, 8);
+      context.stroke();
+      context.restore();
+      book.drawText(context, activeStep.check.label, labelWidth, top + cellHeight + 30, { size: isNarrow ? 11 : 13, bold: true, color: checkColor });
+    }
+    book.drawText(context, "f2 → " + interpret(registers.f2), 14, height - 16, { size: isNarrow ? 10.5 : 12.5, color: colors.dim });
+  }
+
+  const canvas = book.createCanvas(canvasElement, draw, { aspectRatio: 0.36, minimumHeight: 270, maximumHeight: 290 });
+  book.animationLoop(canvasElement, (deltaSeconds) => {
+    if (fillProgress < 1) {
+      fillProgress = Math.min(1, fillProgress + deltaSeconds / FILL_SECONDS);
+      canvas.redraw();
+    } else if (isAutoplay) {
+      autoplayTimer -= deltaSeconds;
+      if (autoplayTimer <= 0) {
+        autoplayTimer = AUTOPLAY_PAUSE_SECONDS;
+        startStep();
+      }
+    }
+  });
+  document.getElementById("nan-boxing-step").addEventListener("click", () => {
+    fillProgress = 1;
+    startStep();
+    canvas.redraw();
+  });
+  document.getElementById("nan-boxing-play").addEventListener("click", (event) => {
+    if (stepIndex >= SCENARIOS[scenarioKey].length) reset();
+    isAutoplay = !isAutoplay;
+    autoplayTimer = 0;
+    event.currentTarget.textContent = isAutoplay ? "Pause" : "Autoplay";
+  });
+  document.getElementById("nan-boxing-reset").addEventListener("click", reset);
+  book.segmented("nan-boxing-scenario", (value) => { scenarioKey = value; reset(); });
+})();
+</script>
+</body>
+</html>

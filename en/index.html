@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RISC-V Book · The RISC-V ISA and Specifications, Illustrated</title>
+<meta name="description" content="An interactive textbook that explains the official RISC-V Ratified Specifications with diagrams, animations, and simulators. From RV32I to vectors, the privileged architecture, virtual memory, the hypervisor, and profiles.">
+<link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/style.css">
+<script src="../assets/js/book.js"></script>
+<script src="../assets/js/riscv.js"></script>
+<style>
+  .stack-figure a:hover rect { stroke: var(--accent); stroke-width: 2.4; }
+  .stack-figure a { cursor: pointer; }
+  .how-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .how-grid div { padding: 16px 18px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-elev); font-size: 14.5px; color: var(--text-dim); }
+  .how-grid b { display: block; color: var(--text); font-size: 16px; margin: 6px 0 4px; }
+  .resume-box { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); box-shadow: var(--shadow); }
+  .resume-box small { display: block; font-size: 12px; color: var(--text-faint); letter-spacing: 0.05em; }
+  .resume-box button { font: inherit; border: 0; background: none; color: var(--text-faint); text-decoration: underline; cursor: pointer; padding: 0; }
+  .instruction-ticker { font-family: var(--mono); font-size: 13px; color: var(--text-dim); padding: 10px 14px; border-top: 1px solid var(--border); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; min-height: 44px; }
+  .instruction-ticker b { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<section class="home-hero">
+  <div class="inner">
+    <div>
+      <div class="eyebrow">Interactive RISC-V Textbook</div>
+      <h1>The promise of an open computer,<br><span class="gradient-text">written in 32 bits</span></h1>
+      <p>RISC-V is an instruction set architecture (ISA) that anyone can implement freely. This book follows the official ratified specifications from RISC-V International and explains every instruction bit, and what happens inside the CPU, with diagrams, animations, and simulators you can run yourself. It starts from the forty-odd instructions of RV32I and climbs all the way to the vector extension, privilege modes, virtual memory, the hypervisor, and the RVA23 profile.</p>
+      <div class="call-to-action">
+        <a class="primary" href="chapters/intro.html">Start with Chapter 1 →</a>
+        <a class="ghost" href="chapters/rv32i.html">Try the RV32I emulator</a>
+      </div>
+      <div class="hero-badges">
+        <span>24 chapters</span><span>A simulator in every chapter</span><span>Based on spec v20260120</span><span>Runs in your browser</span><span>Dark mode</span>
+      </div>
+      <div class="resume-box" id="resume-box" hidden></div>
+    </div>
+    <div class="hero-visual">
+      <canvas id="hero-canvas" aria-label="The parts of a RISC-V hart. Click one to go to its chapter."></canvas>
+      <div class="instruction-ticker" id="hero-ticker">Decoding instructions…</div>
+      <span class="hint" style="bottom:54px">Click a part to open its chapter · moving dots are instructions and data</span>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <h2>RISC-V is an ISA built from blocks</h2>
+  <p class="subtitle">You start from a tiny integer base ISA and add only the extensions you need. A microcontroller might have RV32I plus C; a server core that runs Linux implements the whole RVA23 profile. Click a block to open its chapter.</p>
+  <figure class="diagram stack-figure">
+    <div class="scroll-x"><svg viewBox="0 0 960 430" role="img" aria-label="The layers of the RISC-V ISA: base ISA, standard extensions, privileged architecture, platform">
+      <defs>
+        <linearGradient id="base-gradient" x1="0" x2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--violet)"/></linearGradient>
+      </defs>
+      <!-- platform -->
+      <a href="chapters/platform.html"><rect x="40" y="12" width="880" height="46" rx="10" class="f-surface"/><text x="480" y="41" text-anchor="middle" class="t t-bold">Platform · Boot · SBI · AIA · IOMMU · Debug · Trace</text><text x="900" y="41" text-anchor="end" class="t-faint">Ch. 22</text></a>
+      <a href="chapters/profiles.html"><rect x="40" y="66" width="880" height="40" rx="10" class="f-gold-soft"/><text x="480" y="92" text-anchor="middle" class="t t-bold">Profiles: RVI20 · RVA20 · RVA22 · RVA23 · RVB23</text><text x="900" y="92" text-anchor="end" class="t-faint">Ch. 23</text></a>
+      <!-- privileged -->
+      <a href="chapters/privilege.html"><rect x="40" y="114" width="210" height="64" rx="10" class="f-violet-soft"/><text x="145" y="141" text-anchor="middle" class="t t-bold">M · S · U modes, CSRs</text><text x="145" y="162" text-anchor="middle" class="t-faint">Ch. 17</text></a>
+      <a href="chapters/trap.html"><rect x="258" y="114" width="210" height="64" rx="10" class="f-violet-soft"/><text x="363" y="141" text-anchor="middle" class="t t-bold">Traps · Interrupts</text><text x="363" y="162" text-anchor="middle" class="t-faint">Ch. 18</text></a>
+      <a href="chapters/virtual-memory.html"><rect x="476" y="114" width="150" height="64" rx="10" class="f-violet-soft"/><text x="551" y="141" text-anchor="middle" class="t t-bold">Sv39/48/57</text><text x="551" y="162" text-anchor="middle" class="t-faint">Ch. 19</text></a>
+      <a href="chapters/memory-protection.html"><rect x="634" y="114" width="130" height="64" rx="10" class="f-violet-soft"/><text x="699" y="141" text-anchor="middle" class="t t-bold">PMP</text><text x="699" y="162" text-anchor="middle" class="t-faint">Ch. 20</text></a>
+      <a href="chapters/hypervisor.html"><rect x="772" y="114" width="148" height="64" rx="10" class="f-violet-soft"/><text x="846" y="141" text-anchor="middle" class="t t-bold">H hypervisor</text><text x="846" y="162" text-anchor="middle" class="t-faint">Ch. 21</text></a>
+      <text x="20" y="150" class="t-violet" style="font-size:12px" transform="rotate(-90 20 150)" text-anchor="middle">Privileged</text>
+      <!-- standard extensions -->
+      <a href="chapters/multiply.html"><rect x="40" y="190" width="100" height="72" rx="10" class="f-teal-soft"/><text x="90" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">M</text><text x="90" y="246" text-anchor="middle" class="t-faint">Mul · Div</text></a>
+      <a href="chapters/atomic.html"><rect x="148" y="190" width="100" height="72" rx="10" class="f-teal-soft"/><text x="198" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">A</text><text x="198" y="246" text-anchor="middle" class="t-faint">Atomics</text></a>
+      <a href="chapters/floating-point.html"><rect x="256" y="190" width="120" height="72" rx="10" class="f-teal-soft"/><text x="316" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">F · D · Q</text><text x="316" y="246" text-anchor="middle" class="t-faint">Floating point</text></a>
+      <a href="chapters/compressed.html"><rect x="384" y="190" width="100" height="72" rx="10" class="f-teal-soft"/><text x="434" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">C</text><text x="434" y="246" text-anchor="middle" class="t-faint">16-bit compressed</text></a>
+      <a href="chapters/bit-manipulation.html"><rect x="492" y="190" width="100" height="72" rx="10" class="f-teal-soft"/><text x="542" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">B · K</text><text x="542" y="246" text-anchor="middle" class="t-faint">Bits · Crypto</text></a>
+      <a href="chapters/vector.html"><rect x="600" y="190" width="100" height="72" rx="10" class="f-teal-soft"/><text x="650" y="222" text-anchor="middle" class="t t-bold" style="font-size:20px">V</text><text x="650" y="246" text-anchor="middle" class="t-faint">Vector</text></a>
+      <a href="chapters/small-extensions.html"><rect x="708" y="190" width="212" height="72" rx="10" class="f-teal-soft"/><text x="814" y="222" text-anchor="middle" class="t t-bold" style="font-size:18px">Zicsr · Zicond · CMO …</text><text x="814" y="246" text-anchor="middle" class="t-faint">Small Z extensions</text></a>
+      <a href="chapters/memory-model.html"><rect x="40" y="270" width="880" height="34" rx="10" class="f-surface"/><text x="480" y="292" text-anchor="middle" class="t">RVWMO memory model — the common rules for how every hart sees memory (Ch. 11)</text></a>
+      <text x="20" y="236" class="t-teal" style="font-size:12px" transform="rotate(-90 20 236)" text-anchor="middle">Extensions</text>
+      <!-- base -->
+      <a href="chapters/rv32i.html"><rect x="40" y="314" width="880" height="64" rx="12" fill="url(#base-gradient)"/><text x="480" y="345" text-anchor="middle" class="t-on-accent" style="font-size:20px">Base integer ISA: RV32I · RV64I · RV32E · RV64E</text><text x="480" y="366" text-anchor="middle" style="fill:var(--on-accent);opacity:.8;font-size:13px">32 registers (16 for E) · 6 instruction formats · Ch. 3–8</text></a>
+      <a href="chapters/pipeline.html"><rect x="40" y="386" width="880" height="34" rx="10" class="f-elev" stroke-dasharray="5 4"/><text x="480" y="408" text-anchor="middle" class="t-dim">Implementation (microarchitecture): pipelines · caches · out-of-order — the freedom hidden below the ISA (Ch. 8)</text></a>
+    </svg></div>
+    <figcaption><b>Figure 0-1.</b> The layers of RISC-V. The base ISA is a floor that never changes; standard extensions, the privileged architecture, profiles, and platform specifications stack on top of it. The dashed box at the bottom is what the ISA does not define: the implementer's freedom.</figcaption>
+  </figure>
+</section>
+
+<section class="home-section" style="padding-top:8px">
+  <h2>RISC-V by the numbers</h2>
+  <p class="subtitle">By the end of this book you will be able to explain what each of these numbers means and why it has that value.</p>
+  <div class="stat-strip">
+    <div><b>40</b><span>Distinct instructions in RV32I. That is enough to run Linux user programs</span></div>
+    <div><b>x0 = 0</b><span>One register that always reads zero gives you dozens of pseudoinstructions for free</span></div>
+    <div><b>6 formats</b><span>R·I·S·B·U·J. The register fields sit in the same place in every format</span></div>
+    <div><b>4096</b><span>The CSR address space. The address bits themselves encode access rights</span></div>
+    <div><b>3 levels</b><span>Sv39 page-table depth. A 39-bit virtual address = 512 GiB</span></div>
+    <div><b>VLEN-agnostic</b><span>The same vector binary runs on 128-bit and 1024-bit hardware alike</span></div>
+  </div>
+</section>
+
+<section class="home-section" style="padding-top:8px">
+  <h2>How to read this book</h2>
+  <p class="subtitle">Every chapter follows the same flow. It works best with the specification open alongside.</p>
+  <div class="how-grid">
+    <div><span class="pill gold">Diagrams</span><b>See the bits first</b>Instruction encodings, registers, and page tables are all shown as pictures first. Animated diagrams show which way the data flows.</div>
+    <div><span class="sim-tag">SIMULATOR</span><b>Run it yourself</b>Step through assemblers, emulators, page walks, and trap flows one step at a time. Follow the “Try this” notes and the key ideas jump out.</div>
+    <div><span class="pill accent">§ Spec</span><b>Jump to the source</b>Each section's § link goes to the matching chapter of the specification on docs.riscv.org. This book is a guide to the spec, not a replacement for it.</div>
+    <div><span class="pill ok">Review</span><b>Takeaways and quizzes</b>Check yourself with the summary and quiz at the end of each chapter, then review with the instruction card and final quiz in Chapter 24.</div>
+  </div>
+</section>
+
+<section class="home-section" style="padding-top:8px">
+  <h2>Suggested reading paths</h2>
+  <p class="subtitle">If you are new to RISC-V, read in order. If you have a specific goal, pick one of these paths.</p>
+  <div class="path-grid" id="path-grid"></div>
+</section>
+
+<section class="home-section" style="padding-top:8px;padding-bottom:40px" id="chapters">
+  <h2>Table of contents</h2>
+  <p class="subtitle">Every chapter has diagrams and hands-on simulators.</p>
+  <div id="chapter-parts"></div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+
+  /* ---------------------------------------------------------- reading paths */
+  const LEARNING_PATHS = [
+    { title: "🧭 The full tour (recommended)", description: "New to RISC-V? Start at Chapter 1 and go in order. Each chapter builds on the one before.", slugs: book.CHAPTERS.map((chapter) => chapter.slug), isShort: true },
+    { title: "🧑‍💻 Assembly programmer", description: "If you want to read and write RISC-V assembly.", slugs: ["registers", "encoding", "rv32i", "rv64", "abi", "multiply", "compressed", "reference"] },
+    { title: "🔧 CPU designer", description: "If you build or verify RISC-V cores: what the ISA demands of hardware.", slugs: ["encoding", "pipeline", "atomic", "memory-model", "compressed", "vector", "privilege", "trap", "virtual-memory"] },
+    { title: "🐧 OS and firmware developer", description: "If you are porting a bootloader, kernel, or hypervisor to RISC-V.", slugs: ["privilege", "trap", "virtual-memory", "memory-protection", "hypervisor", "platform", "profiles"] },
+  ];
+  // English chapter titles are long, so the path cards use these short names instead of the first word of the title.
+  const SHORT_TITLES = {
+    intro: "Intro", modular: "Modular", registers: "Registers", encoding: "Encoding", rv32i: "RV32I", rv64: "RV64I", abi: "ABI",
+    pipeline: "Pipeline", multiply: "M", atomic: "A", "memory-model": "RVWMO", "floating-point": "F·D", compressed: "C",
+    "bit-manipulation": "B", vector: "V", "small-extensions": "Z*", privilege: "CSRs", trap: "Traps", "virtual-memory": "Sv39",
+    "memory-protection": "PMP", hypervisor: "H", platform: "Platform", profiles: "Profiles", reference: "Reference",
+  };
+  const pathGrid = document.getElementById("path-grid");
+  pathGrid.innerHTML = LEARNING_PATHS.map((path) => {
+    const links = path.slugs.map((slug) => {
+      const chapter = book.CHAPTERS.find((item) => item.slug === slug);
+      const label = path.isShort ? chapter.number : chapter.number + " " + SHORT_TITLES[slug];
+      return '<a href="' + book.chapterUrl(slug) + '" title="' + chapter.title + '">' + label + "</a>";
+    }).join("");
+    return '<div class="path-card"><h3>' + path.title + "</h3><p>" + path.description + '</p><div class="steps">' + links + "</div></div>";
+  }).join("");
+
+  /* ---------------------------------------------------------- chapter cards */
+  let partsHtml = "";
+  let lastPart = "";
+  book.CHAPTERS.forEach((chapter) => {
+    if (chapter.part !== lastPart) {
+      if (lastPart) partsHtml += "</div>";
+      partsHtml += '<div class="part-title">' + chapter.part + '</div><div class="chapter-grid">';
+      lastPart = chapter.part;
+    }
+    const tags = chapter.tags.map((tag) => (tag === "simulator" ? '<span class="simulator">simulator</span>' : "<span>" + tag + "</span>")).join("");
+    const doneClass = book.progress.isDone(chapter.slug) ? " is-done" : "";
+    partsHtml += '<a class="chapter-card' + doneClass + '" href="' + book.chapterUrl(chapter.slug) + '"><span class="number">CHAPTER ' + chapter.number + "</span><h3>" + chapter.title + "</h3><p>" + chapter.description + '</p><div class="tags">' + tags + "</div></a>";
+  });
+  document.getElementById("chapter-parts").innerHTML = partsHtml + "</div>";
+
+  /* ---------------------------------------------------------- continue reading */
+  const lastSlug = book.progress.lastSlug();
+  const lastChapter = book.CHAPTERS.find((chapter) => chapter.slug === lastSlug);
+  if (lastChapter) {
+    const resumeBox = document.getElementById("resume-box");
+    resumeBox.hidden = false;
+    resumeBox.innerHTML = '<div><small>Continue reading</small><a href="' + book.chapterUrl(lastChapter.slug) + '"><b>' + lastChapter.number + " " + lastChapter.title + "</b> →</a></div>" +
+      '<div style="font-size:13.5px;color:var(--text-dim)">' + "<b>" + book.progress.doneCount() + "</b> of " + book.CHAPTERS.length + ' chapters read · <button type="button" id="reset-progress">Clear history</button></div>';
+    document.getElementById("reset-progress").addEventListener("click", () => {
+      if (confirm("Clear the reading history saved in this browser?")) { book.progress.reset(); location.reload(); }
+    });
+  }
+
+  /* ---------------------------------------------------------- hero figure: a living hart
+     Instructions come in from memory, pass through the decoder, and fan out to the execution units.
+     Positions are fractions (0–1) of the canvas width and height so the layout works at any size. */
+  const PARTS = [
+    { key: "memory", x: 0.13, y: 0.5, width: 0.18, height: 0.62, label: "Memory", sublabel: "Ch. 11·19", slug: "memory-model" },
+    { key: "fetch", x: 0.38, y: 0.14, width: 0.22, height: 0.14, label: "PC · Fetch", sublabel: "Ch. 5", slug: "rv32i" },
+    { key: "decode", x: 0.38, y: 0.4, width: 0.22, height: 0.16, label: "Decoder", sublabel: "Ch. 4 Encoding", slug: "encoding", isMain: true },
+    { key: "registers", x: 0.38, y: 0.68, width: 0.22, height: 0.16, label: "x0–x31", sublabel: "Ch. 3", slug: "registers" },
+    { key: "integer", x: 0.66, y: 0.14, width: 0.18, height: 0.13, label: "ALU", sublabel: "Ch. 5", slug: "rv32i" },
+    { key: "multiply", x: 0.87, y: 0.14, width: 0.16, height: 0.13, label: "M · B", sublabel: "Ch. 9·14", slug: "multiply" },
+    { key: "float", x: 0.66, y: 0.38, width: 0.18, height: 0.13, label: "F · D", sublabel: "Ch. 12", slug: "floating-point" },
+    { key: "vector", x: 0.87, y: 0.38, width: 0.16, height: 0.13, label: "V", sublabel: "Ch. 15", slug: "vector" },
+    { key: "csr", x: 0.66, y: 0.62, width: 0.18, height: 0.13, label: "CSR", sublabel: "Ch. 17", slug: "privilege" },
+    { key: "trap", x: 0.87, y: 0.62, width: 0.16, height: 0.13, label: "Trap", sublabel: "Ch. 18", slug: "trap" },
+    { key: "mmu", x: 0.76, y: 0.86, width: 0.36, height: 0.12, label: "MMU · PMP", sublabel: "Ch. 19·20", slug: "virtual-memory" },
+  ];
+  const LINKS = [
+    ["memory", "fetch"], ["fetch", "decode"], ["decode", "registers"], ["decode", "integer"], ["decode", "multiply"],
+    ["decode", "float"], ["decode", "vector"], ["decode", "csr"], ["csr", "trap"], ["registers", "integer"],
+    ["mmu", "memory"], ["registers", "mmu"],
+  ];
+  const partsByKey = Object.fromEntries(PARTS.map((part) => [part.key, part]));
+  const UNIT_FOR_EXTENSION = { I: "integer", M: "multiply", Zicsr: "csr" };
+
+  // Real encoded sample instructions, used for the bits flowing through the decoder and for the ticker line below.
+  const SAMPLE_PROGRAM = [
+    "addi a0, zero, 42", "lw t0, 8(sp)", "add a1, a0, t0", "mul a2, a1, a1", "sw a2, 12(sp)",
+    "beq a0, a1, -8", "csrrs t1, 0xc00, zero", "lui a3, 0x10000", "jal ra, 256", "srai a4, a2, 3",
+  ];
+  const sampleWords = SAMPLE_PROGRAM.map((text) => {
+    const assembled = window.Riscv.assemble(text);
+    return assembled.words[0];
+  });
+
+  const movingDots = Array.from({ length: 22 }, (_, index) => ({ linkIndex: index % LINKS.length, progress: Math.random(), speed: 0.3 + Math.random() * 0.45 }));
+  let hoveredKey = null;
+  let elapsedSeconds = 0;
+  let sampleIndex = 0;
+  let sampleTimer = 0;
+  const SAMPLE_INTERVAL_SECONDS = 1.6;
+  const tickerElement = document.getElementById("hero-ticker");
+  const canvasElement = document.getElementById("hero-canvas");
+
+  function rectangleOf(part, width, height) {
+    return [part.x * width - (part.width * width) / 2, part.y * height - (part.height * height) / 2, part.width * width, part.height * height];
+  }
+
+  function activeUnitKey() {
+    const entry = sampleWords[sampleIndex];
+    const decoded = window.Riscv.decode(entry.word);
+    if (decoded.opcode === window.Riscv.OPCODES.LOAD || decoded.opcode === window.Riscv.OPCODES.STORE) return "mmu";
+    return UNIT_FOR_EXTENSION[decoded.instruction.extension] || "integer";
+  }
+
+  const hero = book.createCanvas(canvasElement, (context, width, height, colors) => {
+    const activeKey = activeUnitKey();
+    // background grid
+    context.strokeStyle = colors.grid;
+    context.lineWidth = 1;
+    for (let gridX = 0; gridX < width; gridX += 24) { context.beginPath(); context.moveTo(gridX, 0); context.lineTo(gridX, height); context.stroke(); }
+    for (let gridY = 0; gridY < height; gridY += 24) { context.beginPath(); context.moveTo(0, gridY); context.lineTo(width, gridY); context.stroke(); }
+    // connecting lines
+    LINKS.forEach(([fromKey, toKey]) => {
+      const from = partsByKey[fromKey];
+      const to = partsByKey[toKey];
+      const isActiveLink = (fromKey === "decode" && toKey === activeKey) || (toKey === "decode" && fromKey === "fetch");
+      context.strokeStyle = isActiveLink ? colors.gold : colors.border;
+      context.lineWidth = isActiveLink ? 3 : 2;
+      context.beginPath();
+      context.moveTo(from.x * width, from.y * height);
+      context.lineTo(to.x * width, to.y * height);
+      context.stroke();
+    });
+    // moving dots
+    movingDots.forEach((dot) => {
+      const [fromKey, toKey] = LINKS[dot.linkIndex];
+      const from = partsByKey[fromKey];
+      const to = partsByKey[toKey];
+      const x = book.linearInterpolate(from.x * width, to.x * width, dot.progress);
+      const y = book.linearInterpolate(from.y * height, to.y * height, dot.progress);
+      context.fillStyle = dot.linkIndex % 3 === 0 ? colors.gold : colors.accent;
+      context.globalAlpha = 0.85;
+      context.beginPath();
+      context.arc(x, y, 3.4, 0, Math.PI * 2);
+      context.fill();
+      context.globalAlpha = 1;
+    });
+    // part boxes
+    PARTS.forEach((part) => {
+      const [x, y, boxWidth, boxHeight] = rectangleOf(part, width, height);
+      const isHovered = hoveredKey === part.key;
+      const isActive = part.key === activeKey;
+      book.roundedRectangle(context, x, y, boxWidth, boxHeight, 10);
+      context.fillStyle = part.isMain ? colors.accent : isHovered ? colors.accentSoft : isActive ? colors.goldSoft : colors.elevated;
+      context.fill();
+      context.strokeStyle = part.isMain || isHovered ? colors.accent : isActive ? colors.gold : colors.border;
+      context.lineWidth = isHovered || isActive ? 2.4 : 1.4;
+      context.stroke();
+      const foreground = part.isMain ? colors.onAccent : colors.text;
+      const fontSize = Math.max(10.5, Math.min(15, boxWidth / 7.5));
+      const hasRoomForSublabel = boxHeight > 44;
+      if (part.key === "memory") {
+        // The memory box lists instructions inside it, so its name goes at the top
+        book.drawText(context, part.label, x + boxWidth / 2, y + 16, { align: "center", size: 13, bold: true, color: colors.text });
+        return;
+      }
+      book.drawText(context, part.label, x + boxWidth / 2, y + boxHeight / 2 - (hasRoomForSublabel ? 8 : 0), { align: "center", size: fontSize, bold: true, color: foreground });
+      if (hasRoomForSublabel) book.drawText(context, part.sublabel, x + boxWidth / 2, y + boxHeight / 2 + 11, { align: "center", size: 11, color: part.isMain ? foreground : colors.faint });
+    });
+    // Show the current instruction's opcode bits pulsing above the decoder
+    const decodePart = partsByKey.decode;
+    const [decodeX, decodeY, decodeWidth] = rectangleOf(decodePart, width, height);
+    const opcodeBits = book.toBinary(sampleWords[sampleIndex].word & 0x7f, 7);
+    const pulse = 0.55 + 0.45 * Math.sin(elapsedSeconds * 5);
+    context.globalAlpha = pulse;
+    book.drawText(context, "opcode " + opcodeBits, decodeX + decodeWidth / 2, decodeY - 10, { align: "center", size: 11, mono: true, bold: true, color: colors.gold });
+    context.globalAlpha = 1;
+    // instruction list inside memory
+    const memoryPart = partsByKey.memory;
+    const [memoryX, memoryY, memoryWidth, memoryHeight] = rectangleOf(memoryPart, width, height);
+    const rowHeight = Math.min(18, (memoryHeight - 40) / SAMPLE_PROGRAM.length);
+    if (memoryWidth > 80) {
+      sampleWords.forEach((entry, index) => {
+        const rowY = memoryY + 42 + index * rowHeight;
+        if (index === sampleIndex) {
+          book.roundedRectangle(context, memoryX + 6, rowY - rowHeight / 2 + 1, memoryWidth - 12, rowHeight - 2, 4);
+          context.fillStyle = colors.goldSoft;
+          context.fill();
+        }
+        book.drawText(context, entry.word.toString(16).padStart(8, "0"), memoryX + memoryWidth / 2, rowY, { align: "center", size: Math.min(11, memoryWidth / 9), mono: true, color: index === sampleIndex ? colors.text : colors.faint });
+      });
+    }
+  }, { aspectRatio: 0.78, minimumHeight: 320, maximumHeight: 460 });
+
+  function updateTicker() {
+    const entry = sampleWords[sampleIndex];
+    const decoded = window.Riscv.decode(entry.word);
+    tickerElement.innerHTML = "<span>" + book.toHex(entry.word) + "</span><span>→</span><b>" + entry.text + "</b><span>(" + decoded.format + " format, " + decoded.instruction.description + ")</span>";
+  }
+  updateTicker();
+
+  book.animationLoop(canvasElement, (deltaSeconds) => {
+    elapsedSeconds += deltaSeconds;
+    sampleTimer += deltaSeconds;
+    if (sampleTimer > SAMPLE_INTERVAL_SECONDS) {
+      sampleTimer = 0;
+      sampleIndex = (sampleIndex + 1) % sampleWords.length;
+      updateTicker();
+    }
+    movingDots.forEach((dot) => {
+      dot.progress += deltaSeconds * dot.speed;
+      if (dot.progress > 1) { dot.progress = 0; dot.linkIndex = Math.floor(Math.random() * LINKS.length); }
+    });
+    hero.redraw();
+  });
+
+  const partAtPointer = (event) => {
+    const bounds = canvasElement.getBoundingClientRect();
+    const relativeX = (event.clientX - bounds.left) / bounds.width;
+    const relativeY = (event.clientY - bounds.top) / bounds.height;
+    return PARTS.find((part) => Math.abs(relativeX - part.x) < part.width / 2 && Math.abs(relativeY - part.y) < part.height / 2);
+  };
+  canvasElement.addEventListener("pointermove", (event) => {
+    const part = partAtPointer(event);
+    hoveredKey = part ? part.key : null;
+    canvasElement.style.cursor = part ? "pointer" : "default";
+  });
+  canvasElement.addEventListener("pointerleave", () => { hoveredKey = null; });
+  canvasElement.addEventListener("click", (event) => {
+    const part = partAtPointer(event);
+    if (part) location.href = book.chapterUrl(part.slug);
+  });
+})();
+</script>
+</body>
+</html>

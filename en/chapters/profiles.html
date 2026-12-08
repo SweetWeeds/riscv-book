@@ -1,0 +1,1143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>23 Profiles: RVA23 and Compatibility · RISC-V Book</title>
+<meta name="description" content="Of the dozens of RISC-V extensions, which ones must a chip have? Figures and simulators walk through the structure and mandatory extension lists of the RVI20, RVA20, RVA22, RVA23, and RVB23 profiles, runtime feature detection, and how Linux distributions are adopting them.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* Profile compatibility checker */
+  .checker-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 900px) { .checker-layout { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+  .extension-groups { padding: 14px 16px; display: grid; gap: 12px; border-right: 1px solid var(--border); }
+  @media (max-width: 899px) { .extension-groups { border-right: 0; border-bottom: 1px solid var(--border); } }
+  .extension-group h4 { margin: 0 0 6px !important; font-size: 12.5px !important; letter-spacing: 0.06em; color: var(--text-faint); font-weight: 700; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
+  .extension-chip { font: inherit; font-family: var(--mono); font-size: 12.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); cursor: pointer; line-height: 1.5; transition: background 0.2s, border-color 0.2s, color 0.2s; }
+  .extension-chip:hover { border-color: var(--accent); }
+  .extension-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .extension-chip.implied { border-style: dashed; color: var(--accent); }
+  .profile-results { padding: 14px 16px; display: grid; gap: 10px; align-content: start; }
+  .profile-row { border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; background: var(--bg); }
+  .profile-row .row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .profile-row .profile-name { font-family: var(--mono); font-weight: 700; font-size: 14.5px; }
+  .progress-track { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin: 7px 0 5px; }
+  .progress-fill { height: 100%; width: 0; border-radius: 999px; background: var(--warn); transition: width 0.7s cubic-bezier(.2,.8,.2,1), background 0.4s; }
+  .progress-fill.complete { background: var(--ok); }
+  .missing-list { font-family: var(--mono); font-size: 12px; color: var(--text-faint); line-height: 1.55; overflow-wrap: anywhere; }
+  .missing-list b { color: var(--bad); font-weight: 600; }
+  .isa-string { font-family: var(--mono); font-size: 13px; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--canvas-bg); overflow-wrap: anywhere; color: var(--text-dim); }
+  .isa-string::before { content: "ISA string · "; font-family: var(--font); font-weight: 700; color: var(--text-faint); }
+
+  /* Superset explorer */
+  .superset-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 860px) { .superset-layout { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+  .superset-layout svg { display: block; width: 100%; height: auto; }
+  .superset-layout svg .ring { cursor: pointer; transition: fill-opacity 0.4s, stroke-width 0.3s; }
+  .superset-layout svg .ring.selected { stroke-width: 3.5; }
+  .superset-detail { padding: 16px 18px; border-left: 1px solid var(--border); font-size: 15px; }
+  @media (max-width: 859px) { .superset-detail { border-left: 0; border-top: 1px solid var(--border); } }
+  .superset-detail h4 { margin: 0 0 4px; font-family: var(--mono); font-size: 18px; }
+  .superset-detail p { margin: 6px 0 10px; color: var(--text-dim); font-size: 14.5px; }
+  .superset-detail .label { font-size: 12.5px; font-weight: 700; color: var(--text-faint); letter-spacing: 0.05em; margin: 10px 0 5px; }
+  .added-chip { display: inline-block; font-family: var(--mono); font-size: 12.5px; padding: 2px 9px; margin: 0 4px 5px 0; border-radius: 999px; background: var(--accent-2-soft); color: var(--accent-2); font-weight: 700; opacity: 0; transform: translateY(6px); animation: chip-arrive 0.45s ease forwards; }
+  .added-chip.option { background: var(--surface); color: var(--text-dim); font-weight: 500; }
+  @keyframes chip-arrive { to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .added-chip { animation: none; opacity: 1; transform: none; } }
+
+  .count-badge { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+  .option-kinds { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin: 22px 0; }
+  .option-kind { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--bg-elev); }
+  .option-kind b { display: block; margin-bottom: 4px; }
+  .option-kind p { margin: 0; font-size: 14.5px; color: var(--text-dim); line-height: 1.6; }
+  .option-kind code { font-size: 12.5px; }
+  table.profile-matrix td:first-child { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+  table.profile-matrix td, table.profile-matrix th { text-align: center; }
+  table.profile-matrix td:first-child, table.profile-matrix th:first-child { text-align: left; }
+  table.profile-matrix .pill { font-size: 11.5px; }
+</style>
+</head>
+<body data-chapter="profiles">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 23</div>
+    <h1>Profiles: RVA23 and Compatibility</h1>
+    <p class="lead">RISC-V has dozens of ratified extensions alone. If every chip picks a different combination, an operating system distribution cannot know which combination to target when it builds binaries. <strong>A profile is a bundle that promises, “any hardware carrying this name is guaranteed to have these extensions.”</strong> In this chapter we lay out, straight from the specifications, what the RVI20, RVA20, RVA22, RVA23, and RVB23 profiles make mandatory, then look at how software discovers features at run time and where Linux distributions stand in adopting profiles.</p>
+    <ul class="objectives">
+      <li>Explain the “combinatorial explosion” that comes with having many extensions, and how profiles solve it.</li>
+      <li>Decode a profile name such as <code>RVA23U64</code> into its family, year, privilege mode, and XLEN.</li>
+      <li>Distinguish mandatory extensions from the four kinds of optional extensions (localized, development, expansion, and transitory options).</li>
+      <li>Know exactly which extensions became mandatory in each step from RVA20 → RVA22 → RVA23.</li>
+      <li>Understand the difference between RVA23 and RVB23, and between U profiles and S profiles.</li>
+      <li>Know how to select features at run time with the hwprobe system call, <code>/proc/cpuinfo</code>, and function multi-versioning.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/index.html" target="_blank" rel="noopener">RISC-V Profiles v1.0 (RVI20·RVA20·RVA22)</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/rva23/v1.0/index.html" target="_blank" rel="noopener">RVA23 Profile v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/rvb23/v1.0/index.html" target="_blank" rel="noopener">RVB23 Profiles v1.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why">
+    <h2>Why Profiles? The Combinatorial Explosion</h2>
+    <p>As we saw in <a href="modular.html">Chapter 2</a>, RISC-V is a modular ISA: you pick extensions and stack them on a small base. A microcontroller gets by with <code>RV32IMC</code>, while a server chip adds vectors and even the hypervisor. Being able to choose only what you need is a big advantage for hardware. For software, though, it becomes a headache.</p>
+    <p>With <i>N</i> extensions there are roughly 2<sup><i>N</i></sup> possible combinations. Forty extensions give more than a trillion combinations. A Linux distribution ships tens of thousands of packages <b>precompiled</b>, so which combination should it assume when compiling? Assume too little (say, just <code>RV64I</code>) and you get slow binaries that cannot even use a multiply instruction; assume too much and the program dies with an <b>illegal-instruction exception</b> on any chip that lacks those extensions.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 340" role="img" aria-label="Comparison of how a distribution builds binaries without and with profiles">
+        <defs>
+          <marker id="why-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="why-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+          <path id="why-path-one" d="M190 300 C 240 300 520 300 560 252"/>
+          <path id="why-path-two" d="M630 92 V 196"/>
+          <path id="why-path-three" d="M630 254 V 280"/>
+        </defs>
+        <!-- Left: no profiles -->
+        <text x="210" y="24" text-anchor="middle" class="t t-bold">Without profiles</text>
+        <g transform="translate(14,40)">
+          <rect width="120" height="56" rx="10" class="f-surface"/><text x="60" y="24" text-anchor="middle" class="t t-bold">Chip A</text><text x="60" y="44" text-anchor="middle" class="t-mono" style="font-size:11px">rv64imac_zba</text>
+        </g>
+        <g transform="translate(146,40)">
+          <rect width="128" height="56" rx="10" class="f-surface"/><text x="64" y="24" text-anchor="middle" class="t t-bold">Chip B</text><text x="64" y="44" text-anchor="middle" class="t-mono" style="font-size:11px">rv64gc_zbb_zicond</text>
+        </g>
+        <g transform="translate(286,40)">
+          <rect width="120" height="56" rx="10" class="f-surface"/><text x="60" y="24" text-anchor="middle" class="t t-bold">Chip C</text><text x="60" y="44" text-anchor="middle" class="t-mono" style="font-size:11px">rv64gcv_zfh</text>
+        </g>
+        <path d="M74 98 L190 186" class="s-line s-dashed" marker-end="url(#why-arrow)"/>
+        <path d="M210 98 L210 184" class="s-line s-dashed" marker-end="url(#why-arrow)"/>
+        <path d="M346 98 L232 186" class="s-line s-dashed" marker-end="url(#why-arrow)"/>
+        <rect x="80" y="190" width="260" height="66" rx="12" class="f-warn-soft"/>
+        <text x="210" y="216" text-anchor="middle" class="t t-bold">Distro build maintainer</text>
+        <text x="210" y="238" text-anchor="middle" class="t-dim">“Which combo do I target?”</text>
+        <text x="352" y="214" class="t-warn pulse" style="font-size:34px">?</text>
+        <text x="210" y="290" text-anchor="middle" class="t-dim">N extensions → about 2ᴺ combos</text>
+        <text x="210" y="312" text-anchor="middle" class="t-faint">Lowest common (RV64I) is slow; aim high and it crashes</text>
+        <line x1="430" y1="20" x2="430" y2="320" stroke="var(--border)" stroke-dasharray="4 6"/>
+        <!-- Right: with profiles -->
+        <text x="645" y="24" text-anchor="middle" class="t t-bold">With profiles</text>
+        <g transform="translate(456,40)">
+          <rect width="112" height="52" rx="10" class="f-surface"/><text x="56" y="22" text-anchor="middle" class="t t-bold">Chip X</text><text x="56" y="41" text-anchor="middle" class="t-ok" style="font-size:12px">RVA23 ✓</text>
+        </g>
+        <g transform="translate(578,40)">
+          <rect width="112" height="52" rx="10" class="f-surface"/><text x="56" y="22" text-anchor="middle" class="t t-bold">Chip Y</text><text x="56" y="41" text-anchor="middle" class="t-ok" style="font-size:12px">RVA23 ✓</text>
+        </g>
+        <g transform="translate(700,40)">
+          <rect width="112" height="52" rx="10" class="f-surface"/><text x="56" y="22" text-anchor="middle" class="t t-bold">Chip Z</text><text x="56" y="41" text-anchor="middle" class="t-ok" style="font-size:12px">RVA23 ✓</text>
+        </g>
+        <use href="#why-path-two" class="s-gold flow-dash"/>
+        <path d="M512 92 C512 150 600 160 612 196" class="s-gold flow-dash"/>
+        <path d="M756 92 C756 150 660 160 648 196" class="s-gold flow-dash"/>
+        <rect x="520" y="198" width="220" height="54" rx="12" class="f-gold-soft"/>
+        <text x="630" y="222" text-anchor="middle" class="t-gold" style="font-size:16px">RVA23U64</text>
+        <text x="630" y="241" text-anchor="middle" class="t-dim">A promised list of mandates</text>
+        <use href="#why-path-three" class="s-ok" marker-end="url(#why-arrow-ok)"/>
+        <rect x="520" y="284" width="220" height="44" rx="10" class="f-ok-soft"/>
+        <text x="630" y="303" text-anchor="middle" class="t t-bold">One set of binaries</text>
+        <text x="630" y="320" text-anchor="middle" class="t-faint">Runs as-is on all three chips</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.4s" repeatCount="indefinite"><mpath href="#why-path-two"/></animateMotion></circle>
+        <circle r="5" fill="var(--ok)"><animateMotion dur="2s" begin="-1s" repeatCount="indefinite"><mpath href="#why-path-three"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 23-1.</b> The problem profiles solve. On the left, every chip has its own mix of extensions, so a distribution that ships precompiled binaries has no baseline to target. On the right, the hardware promises “I satisfy RVA23,” and software can rely on that list alone to build one set of binaries.</figcaption>
+    </figure>
+
+    <p>That is why RISC-V International defined <span class="term">profiles</span>. A profile does not create new instructions. It simply bundles, under a single name, <b>which of the already-ratified extensions must be present (mandatory)</b> and <b>which may be present and should be anticipated by software (optional)</b>. It also has the side benefit of collapsing a long, unwieldy ISA string (e.g., <code>rv64imafdcv_zicsr_zifencei_zba_zbb_…</code>) into one short name.</p>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“This flexibility can be used to highly optimize a specialized design by including only the exact set of ISA features required for an application, but the same flexibility also leads to a combinatorial explosion in possible ISA choices. Profiles specify a much smaller common set of ISA choices that capture the most value for most users …”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/intro.html" target="_blank" rel="noopener">RISC-V Profiles v1.0, Introduction</a> — the specification itself admits that flexibility leads straight to a combinatorial explosion, and offers profiles as the remedy.</p></div>
+
+    <div class="callout tip"><strong>A profile is not a list of prohibitions</strong><p>Profiles do not stop anyone from combining extensions freely or adding custom extensions. They just say that such combinations should not expect “broad software support and portability across hardware.” In markets like deep embedded, where one company builds all of the software itself, free-form combinations are still the right choice.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="naming">
+    <h2>Reading a Profile Name</h2>
+    <p>A profile name is a string built by concatenating fixed parts in a fixed order. The specification defines five parts: the <b>RV</b> prefix, the <b>family</b> name, the <b>year</b>, the <b>privilege mode</b>, and the <b>XLEN</b>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="The name RVA23U64 split into its five parts">
+        <g font-family="var(--mono)">
+          <rect x="170" y="24" width="96" height="70" rx="10" class="f-surface"/>
+          <text x="218" y="72" text-anchor="middle" class="t-mono" style="font-size:40px;font-weight:700">RV</text>
+          <rect x="272" y="24" width="72" height="70" rx="10" class="f-accent-soft"/>
+          <text x="308" y="72" text-anchor="middle" class="t-accent" style="font-size:40px">A</text>
+          <rect x="350" y="24" width="110" height="70" rx="10" class="f-gold-soft"/>
+          <text x="405" y="72" text-anchor="middle" class="t-gold" style="font-size:40px">23</text>
+          <rect x="466" y="24" width="72" height="70" rx="10" class="f-violet-soft"/>
+          <text x="502" y="72" text-anchor="middle" class="t-violet" style="font-size:40px">U</text>
+          <rect x="544" y="24" width="106" height="70" rx="10" class="f-teal-soft"/>
+          <text x="597" y="72" text-anchor="middle" class="t-teal" style="font-size:40px">64</text>
+        </g>
+        <path d="M218 96 V124 H110 V160" class="s-line"/>
+        <path d="M308 96 V130 H262 V160" class="s-accent"/>
+        <path d="M405 96 V160" class="s-gold"/>
+        <path d="M502 96 V130 H552 V160" class="s-line" style="stroke:var(--violet)"/>
+        <path d="M597 96 V120 H700 V160" class="s-line" style="stroke:var(--teal)"/>
+        <g transform="translate(10,160)"><rect width="200" height="128" rx="10" class="f-elev"/><text x="100" y="24" text-anchor="middle" class="t t-bold">Prefix</text><text x="100" y="48" text-anchor="middle" class="t-dim">RISC-V</text><text x="100" y="72" text-anchor="middle" class="t-faint">Starts with RV,</text><text x="100" y="90" text-anchor="middle" class="t-faint">just like an ISA string</text></g>
+        <g transform="translate(220,160)"><rect width="150" height="128" rx="10" class="f-accent-soft"/><text x="75" y="24" text-anchor="middle" class="t-accent">Family</text><text x="75" y="48" text-anchor="middle" class="t-dim">I generic unpriv.</text><text x="75" y="68" text-anchor="middle" class="t-dim">A app processor</text><text x="75" y="88" text-anchor="middle" class="t-dim">B customized app</text><text x="75" y="112" text-anchor="middle" class="t-faint">≤ 1 release per year</text></g>
+        <g transform="translate(380,160)"><rect width="150" height="128" rx="10" class="f-gold-soft"/><text x="75" y="24" text-anchor="middle" class="t-gold">Year</text><text x="75" y="48" text-anchor="middle" class="t-dim">Years since 2000</text><text x="75" y="70" text-anchor="middle" class="t-faint">Based on 2019 specs</text><text x="75" y="88" text-anchor="middle" class="t-faint">→ 20</text><text x="75" y="112" text-anchor="middle" class="t-faint">Not the release year!</text></g>
+        <g transform="translate(540,160)"><rect width="120" height="128" rx="10" class="f-violet-soft"/><text x="60" y="24" text-anchor="middle" class="t-violet">Priv. mode</text><text x="60" y="48" text-anchor="middle" class="t-dim">U user</text><text x="60" y="68" text-anchor="middle" class="t-dim">S supervisor</text><text x="60" y="88" text-anchor="middle" class="t-dim">M machine</text><text x="60" y="112" text-anchor="middle" class="t-faint">Highest mode</text></g>
+        <g transform="translate(670,160)"><rect width="140" height="128" rx="10" class="f-teal-soft"/><text x="70" y="24" text-anchor="middle" class="t-teal">XLEN</text><text x="70" y="48" text-anchor="middle" class="t-dim">32 or 64</text><text x="70" y="70" text-anchor="middle" class="t-faint">Selects base</text><text x="70" y="88" text-anchor="middle" class="t-faint">RV32I / RV64I</text></g>
+      </svg></div>
+      <figcaption><b>Figure 23-2.</b> The structure of the profile name <code>RVA23U64</code>. The year field is based on the year in which the specifications the profile builds on were ratified; the specification’s own example is that “a profile based on specifications ratified in 2019 is 20.” Hypervisor support is not indicated by a privilege-mode letter; it is handled as an extension (optional or mandatory).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Family</th><th>Target, as stated in the spec</th><th>Defined profiles</th></tr></thead>
+      <tbody>
+        <tr><td><b>I</b></td><td>Generic unprivileged instructions. The minimal common target for toolchains</td><td><code>RVI20U32</code>, <code>RVI20U64</code></td></tr>
+        <tr><td><b>A</b></td><td>64-bit application processors running rich OS stacks. The binary-distribution market</td><td><code>RVA20U64/S64</code>, <code>RVA22U64/S64</code>, <code>RVA23U64/S64</code></td></tr>
+        <tr><td><b>B</b></td><td>Customized 64-bit application processors that run rich OSes but usually use a <b>custom build</b> of standard OS sources</td><td><code>RVB23U64/S64</code></td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>What does B stand for?</strong><p>The RVB23 specification never spells out the letter B. The body of the spec describes RVB as targeting “customized application processors that run rich OSes but usually use custom builds of standard OS sources,” and the docs.riscv.org index introduces it as the “Embedded and edge” profile. It has nothing to do with the bit-manipulation extension <code>B</code> (<a href="bit-manipulation.html">Chapter 14</a>). Also, although the original naming-convention document gives I, M, and A as examples of family letters, as of 2026 the only ratified families are I, A, and B.</p></div>
+
+    <h3>U Profiles and S Profiles</h3>
+    <p>The privilege-mode letter means “the <b>highest</b> privilege mode in that execution environment.” A <code>U64</code> profile describes the world an application sees, and an <code>S64</code> profile describes the world an operating system kernel sees. An S profile includes U mode as well, so an <code>ecall</code> from U mode becomes a <b>contained</b> trap to the S-mode handler, while an <code>ecall</code> from S mode becomes a <b>requested</b> trap out to the outer execution environment (firmware, the SBI of <a href="platform.html">Chapter 22</a>) (see the trap classification in <a href="intro.html">Chapter 1</a>).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 290" role="img" aria-label="The scope covered by U profiles and S profiles">
+        <defs>
+          <marker id="mode-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <path id="mode-path-user" d="M200 116 V 222"/>
+          <path id="mode-path-contained" d="M560 96 V 140"/>
+          <path id="mode-path-requested" d="M600 184 V 224"/>
+        </defs>
+        <!-- U64 -->
+        <text x="200" y="22" text-anchor="middle" class="t t-bold">The world RVA23U64 describes</text>
+        <rect x="40" y="36" width="320" height="160" rx="14" fill="none" stroke="var(--violet)" stroke-width="2" stroke-dasharray="6 5"/>
+        <rect x="80" y="56" width="240" height="58" rx="10" class="f-violet-soft"/>
+        <text x="200" y="82" text-anchor="middle" class="t t-bold">Application (U mode)</text>
+        <text x="200" y="102" text-anchor="middle" class="t-mono" style="font-size:12px">ecall</text>
+        <use href="#mode-path-user" class="s-gold flow-dash" marker-end="url(#mode-arrow)"/>
+        <text x="212" y="160" class="t-faint">requested trap</text>
+        <rect x="40" y="226" width="320" height="50" rx="10" class="f-surface"/>
+        <text x="200" y="250" text-anchor="middle" class="t t-bold">Exec. environment (Linux user ABI …)</text>
+        <text x="200" y="268" text-anchor="middle" class="t-faint">Outside what the profile defines</text>
+        <!-- S64 -->
+        <text x="600" y="22" text-anchor="middle" class="t t-bold">The world RVA23S64 describes</text>
+        <rect x="440" y="36" width="340" height="160" rx="14" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 5"/>
+        <rect x="470" y="46" width="180" height="48" rx="10" class="f-violet-soft"/>
+        <text x="560" y="68" text-anchor="middle" class="t t-bold">App (U mode)</text>
+        <text x="560" y="86" text-anchor="middle" class="t-mono" style="font-size:12px">ecall</text>
+        <use href="#mode-path-contained" class="s-accent flow-dash"/>
+        <text x="572" y="124" class="t-faint">contained trap</text>
+        <rect x="470" y="142" width="280" height="40" rx="10" class="f-accent-soft"/>
+        <text x="610" y="167" text-anchor="middle" class="t t-bold">Kernel (S mode) — ecall</text>
+        <use href="#mode-path-requested" class="s-gold flow-dash" marker-end="url(#mode-arrow)"/>
+        <text x="612" y="210" class="t-faint">requested trap</text>
+        <rect x="440" y="226" width="340" height="50" rx="10" class="f-surface"/>
+        <text x="610" y="250" text-anchor="middle" class="t t-bold">Exec. environment (SBI · M-mode firmware)</text>
+        <text x="610" y="268" text-anchor="middle" class="t-faint">Which ecalls exist is outside the profile</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-0.6s" repeatCount="indefinite"><mpath href="#mode-path-user"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.2s" begin="-0.3s" repeatCount="indefinite"><mpath href="#mode-path-contained"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.2s" begin="-0.9s" repeatCount="indefinite"><mpath href="#mode-path-requested"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 23-3.</b> U profiles and S profiles. The area inside each dashed border is what the profile defines. A profile does not specify which <code>ecall</code> services the outer execution environment provides; that is left to separate interfaces such as the Linux user ABI or the SBI.</figcaption>
+    </figure>
+    <div class="callout deep"><strong>A U profile is not a subset of an S profile</strong><p>The specification states firmly that “although all instructions in a U-mode profile execute in user mode, their behavior may differ from user-mode instructions within an S-mode profile, so a U-mode profile cannot be viewed as a subset of an S-mode profile.” For example, the very same <code>ecall</code> traps to a different place depending on which environment it runs in. On the other hand, a platform that provides a higher-privilege profile can always run an OS on top of it to provide a lower-privilege profile environment of the same family.</p></div>
+
+    <h3>Relationship to ISA Strings</h3>
+    <p>Profile names are designed so they can be embedded directly in ISA naming strings. That is why the specification promises that “no standard extension will be given a name that collides with the profile naming scheme.” In practice, recent versions of Clang and GCC accept a profile name as the architecture value, as in <code>-march=rva23u64</code>. Meanwhile, names that arrived alongside the profiles, such as <code>Ziccif</code>, <code>Za64rs</code>, and <code>Svade</code>, are not new features: they are “profile-defined extensions” that <b>merely give names to properties already present in the existing specifications</b>. A property needs a name before it can be written into a mandatory list.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="structure">
+    <h2>Mandatory and Optional: Four Kinds of Options</h2>
+    <p>Every profile consists of one <b>ratified base ISA</b> (currently RV32I or RV64I) plus ratified extensions sorted into two categories.</p>
+    <ul>
+      <li><b>Mandatory</b>: an implementation must provide it. The base plus the mandatory extensions are together called the <span class="term">profile mandates</span>, and software may assume they are always present.</li>
+      <li><b>Optional</b> (options): may be present. The software ecosystem should be ready to use these options when they are present, and at the very least must not raise errors or warnings because an option is present.</li>
+    </ul>
+    <p>Any extension not on either list is a <b>non-profile extension</b>. Adding non-profile extensions that do not conflict with the profile (for example, some custom X extensions) keeps an implementation compatible with that profile, but adding an extension that changes the behavior of a mandatory extension or conflicts with it does not. The classic example is the <code>Zfinx</code> family. These extensions keep floating-point values in the integer registers (<a href="floating-point.html">Chapter 12</a>), and the specification states that they cannot be used with the RVA profiles, which mandate F and D.</p>
+
+    <p>The rationale section of the RVA23 specification divides optional extensions into four kinds by their nature. RVA23U64 lists its actual options under these four headings.</p>
+    <div class="option-kinds">
+      <div class="option-kind"><b>🌐 Localized options</b><p>Features whose use necessarily varies by geopolitical region or jurisdiction. Cryptography is the prime example. These will always remain optional. RVA23U64: <code>Zvkng</code>, <code>Zvksg</code></p></div>
+      <div class="option-kind"><b>🛠️ Development options</b><p>Extensions that are optional for now because they are early in their life cycle, but are expected to become mandatory in the next generation of RVA. A signal to “develop this first.” RVA23U64: <code>Zabha</code>, <code>Zacas</code>, <code>Ziccamoc</code>, <code>Zvbc</code>, <code>Zama16b</code></p></div>
+      <div class="option-kind"><b>📦 Expansion options</b><p>Features that are costly to implement and not needed on every platform, but are easy to handle through discovery. These will stay optional. RVA23U64: <code>Zfh</code>, <code>Zbc</code>, <code>Zicfilp</code>, <code>Zicfiss</code>, <code>Zvfh</code>, <code>Zfbfmin</code>, <code>Zvfbfmin</code>, <code>Zvfbfwma</code> / RVA23S64: <code>Sv48</code>, <code>Sv57</code>, <code>Zkr</code>, <code>Svadu</code>, <code>Sdtrig</code>, <code>Ssstrict</code>, <code>Svvptc</code>, <code>Sspm</code></p></div>
+      <div class="option-kind"><b>⏳ Transitory options</b><p>Extensions whose fate is not yet clear: they may become mandatory, localized, or expansion options, or be dropped entirely. A signal that they might go away someday. The specification explains that scalar cryptography was allowed this way until vector cryptography was ready. RVA23 has no transitory options.</p></div>
+    </div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 330" role="img" aria-label="How mandatory extensions, the four kinds of options, and non-profile extensions relate">
+        <rect x="10" y="10" width="820" height="310" rx="18" fill="none" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="6 6"/>
+        <text x="28" y="34" class="t-dim">Non-profile extensions — custom X extensions, later extensions …</text>
+        <g transform="translate(600,22)"><rect width="214" height="46" rx="10" class="f-bad-soft"/><text x="107" y="20" text-anchor="middle" class="t-bad" style="font-size:13px">Conflict → not compatible</text><text x="107" y="37" text-anchor="middle" class="t-mono" style="font-size:12px">Zfinx · Zdinx · Zhinx</text></g>
+        <rect x="40" y="80" width="760" height="226" rx="16" class="f-surface"/>
+        <text x="60" y="104" class="t t-bold">Profile RVA23U64</text>
+        <!-- Mandatory -->
+        <rect x="60" y="118" width="300" height="172" rx="14" class="f-accent-soft"/>
+        <text x="210" y="144" text-anchor="middle" class="t-accent">Mandatory (profile mandates)</text>
+        <rect x="80" y="156" width="260" height="36" rx="8" class="f-accent"/>
+        <text x="210" y="179" text-anchor="middle" class="t-on-accent">Base RV64I</text>
+        <text x="210" y="214" text-anchor="middle" class="t-mono" style="font-size:12px">M A F D C B V Zicsr …</text>
+        <text x="210" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">Zicond Zfa Zcb Zawrs Supm …</text>
+        <text x="210" y="266" text-anchor="middle" class="t-dim">Software may assume these</text>
+        <rect x="80" y="156" width="260" height="36" rx="8" fill="none" stroke="var(--accent-2)" stroke-width="2" class="pulse"/>
+        <!-- Options -->
+        <g transform="translate(380,118)">
+          <rect width="200" height="80" rx="12" class="f-teal-soft"/><text x="100" y="26" text-anchor="middle" class="t-teal">Localized options</text><text x="100" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">Zvkng · Zvksg</text><text x="100" y="68" text-anchor="middle" class="t-faint">Always stay optional</text>
+        </g>
+        <g transform="translate(590,118)">
+          <rect width="200" height="80" rx="12" class="f-gold-soft"/><text x="100" y="26" text-anchor="middle" class="t-gold">Development options</text><text x="100" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">Zacas · Zabha · Zvbc …</text><text x="100" y="68" text-anchor="middle" class="t-faint">→ Mandatory in next RVA</text>
+        </g>
+        <g transform="translate(380,210)">
+          <rect width="200" height="80" rx="12" class="f-violet-soft"/><text x="100" y="26" text-anchor="middle" class="t-violet">Expansion options</text><text x="100" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">Zfh · Zicfilp · Zvfh …</text><text x="100" y="68" text-anchor="middle" class="t-faint">Big features, discovered</text>
+        </g>
+        <g transform="translate(590,210)">
+          <rect width="200" height="80" rx="12" class="f-elev"/><text x="100" y="26" text-anchor="middle" class="t t-bold">Transitory options</text><text x="100" y="48" text-anchor="middle" class="t-dim">None in RVA23</text><text x="100" y="68" text-anchor="middle" class="t-faint">May be dropped someday</text>
+        </g>
+        <path d="M690 116 V 100 H 230 V 116" class="s-gold flow-dash" fill="none"/>
+        <text x="460" y="94" text-anchor="middle" class="t-gold" style="font-size:12px">Promoted to mandatory next generation</text>
+      </svg></div>
+      <figcaption><b>Figure 23-4.</b> The structure inside a single profile. Around the mandatory set (blue) sit four kinds of options with different characters, and outside them are the non-profile extensions. The gold dashed line is the path by which development options move into the mandatory set in the next generation. That is exactly what happened to V: optional in RVA22, mandatory in RVA23.</figcaption>
+    </figure>
+    <div class="callout tip"><strong>Options come in bundles</strong><p>An option made up of several extensions counts as present only when <b>all</b> of its component extensions are present. As an example from the RVA22 specification, <code>Zbkb</code> is a component of the <code>Zkn</code> option but is not a profile option on its own. Options are defined in large units to reduce the number of combinations software has to prepare for.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="lineup">
+    <h2>RVI20 → RVA20 → RVA22 → RVA23</h2>
+    <p>So far, the ratified profile documents come in two batches. <b>RISC-V Profiles v1.0</b>, dated April 2, 2023, defines RVI20, RVA20, and RVA22; <b>RVA23 v1.0</b> and <b>RVB23 v1.0</b>, dated October 17, 2024, define RVA23 and RVB23 respectively. The table below reproduces, exactly as the specifications state them, the mandatory and optional extensions of the user-mode (U64) profiles.</p>
+
+    <div class="table-wrap"><table class="compact profile-matrix">
+      <thead><tr><th>Extension</th><th>RVI20U64</th><th>RVA20U64</th><th>RVA22U64</th><th>RVA23U64</th><th>RVB23U64</th></tr></thead>
+      <tbody>
+        <tr><td>RV64I (base)</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>M · A · F · D · C</td><td><span class="pill">Optional</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zicsr · Zicntr</td><td><span class="pill">Optional</span>¹</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zihpm</td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zifencei</td><td><span class="pill">Optional</span></td><td>—²</td><td>—²</td><td>—²</td><td>—²</td></tr>
+        <tr><td>Ziccif · Ziccrse · Ziccamoa · Zicclsm</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Za128rs → Za64rs</td><td>—</td><td><span class="pill ok">Za128rs</span></td><td><span class="pill ok">Za64rs</span></td><td><span class="pill ok">Za64rs</span></td><td><span class="pill ok">Za64rs</span></td></tr>
+        <tr><td>Zihintpause</td><td>—</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zba · Zbb · Zbs (= B)</td><td>—</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zic64b · Zicbom · Zicbop · Zicboz</td><td>—</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zkt</td><td>—</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zfhmin</td><td>—</td><td>—</td><td><span class="pill ok">Mandatory</span></td><td><span class="pill ok">Mandatory</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zfh</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>V</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td><span class="pill gold">Mandatory (new)</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zvfhmin · Zvbb · Zvkt</td><td>—</td><td>—</td><td>—</td><td><span class="pill gold">Mandatory (new)</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zihintntl · Zicond · Zimop · Zcmop</td><td>—</td><td>—</td><td>—</td><td><span class="pill gold">Mandatory (new)</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Zcb · Zfa · Zawrs</td><td>—</td><td>—</td><td>—</td><td><span class="pill gold">Mandatory (new)</span></td><td><span class="pill ok">Mandatory</span></td></tr>
+        <tr><td>Supm</td><td>—</td><td>—</td><td>—</td><td><span class="pill gold">Mandatory (new)</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zkn · Zks (scalar crypto)</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td>—</td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zvkng · Zvksg (vector crypto)</td><td>—</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zacas · Zabha · Zvbc</td><td>—</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td></tr>
+        <tr><td>Zicfilp · Zicfiss (CFI)</td><td>—</td><td>—</td><td>—</td><td><span class="pill">Optional</span></td><td><span class="pill">Optional</span></td></tr>
+      </tbody>
+    </table></div>
+    <p style="font-size:14px;color:var(--text-dim)">¹ In RVI20, <code>Zicsr</code> is not supported on its own; it comes in together with <code>Zicntr</code> or F. ² <code>Zifencei</code> is not an option in the U64 profiles. The reason is that in an environment with multiple harts, a single <code>fence.i</code> cannot synchronize the instruction caches, so software should use an OS call instead (<code>__riscv_flush_icache</code> on Linux). It is, however, mandatory in every S64 profile. In addition, <code>fence.tso</code> is mandatory as part of the base in RVI20 and every RVA profile.</p>
+
+    <div class="sim" id="superset-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Profile Superset Explorer</h3></div>
+      <div class="superset-layout">
+        <div class="sim-pad" style="padding:12px">
+          <svg id="superset-svg" viewBox="0 0 520 400" role="img" aria-label="RVI20U64 ⊂ RVA20U64 ⊂ RVA22U64 ⊂ RVA23U64 drawn as nested boxes. Click a box to see the newly added extensions."></svg>
+        </div>
+        <div class="superset-detail" id="superset-detail"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Step</span><div class="segmented" id="superset-step"><button data-value="0" class="on">RVI20U64</button><button data-value="1">RVA20U64</button><button data-value="2">RVA22U64</button><button data-value="3">RVA23U64</button></div></div>
+        <div class="control"><span>Autoplay</span><div class="button-row"><button class="button primary" id="superset-play">Play</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Mandatory extensions at this step</span><span class="value" id="superset-total">0</span></div>
+        <div class="stat"><span class="key">Added since previous step</span><span class="value" id="superset-added">0</span></div>
+      </div>
+      <div class="sim-note">Click through the steps in order, starting from RVI20U64. The fact that each inner box sits entirely inside the outer one means that “hardware satisfying RVA23U64 also runs binaries built for RVA22U64, RVA20U64, and RVI20U64.” <code>B</code> is counted as its three components, <code>Zba</code>, <code>Zbb</code>, and <code>Zbs</code>.</div>
+    </div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 250" role="img" aria-label="Timeline of profiles, distributions, and hardware">
+        <line x1="30" y1="125" x2="860" y2="125" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+        <line x1="30" y1="125" x2="860" y2="125" class="s-gold flow-dash" stroke-width="2"/>
+        <g transform="translate(70,125)"><circle r="9" class="f-accent"/><text y="-54" text-anchor="middle" class="t-accent">2019</text><text y="-34" text-anchor="middle" class="t-dim">Base·IMAFDQC ratified</text><text y="-18" text-anchor="middle" class="t-faint">→ the “20” in names</text></g>
+        <g transform="translate(205,125)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2023.04</text><text y="54" text-anchor="middle" class="t-dim">Profiles v1.0</text><text y="70" text-anchor="middle" class="t-faint">RVI20 · RVA20 · RVA22</text></g>
+        <g transform="translate(330,125)"><circle r="9" class="f-accent"/><text y="-54" text-anchor="middle" class="t-accent">2024.04</text><text y="-34" text-anchor="middle" class="t-dim">Ubuntu 24.04 LTS</text><text y="-18" text-anchor="middle" class="t-faint">Targets RVA20 hardware</text></g>
+        <g transform="translate(455,125)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2024.10</text><text y="54" text-anchor="middle" class="t-dim">RVA23 · RVB23 v1.0</text><text y="70" text-anchor="middle" class="t-faint">V·H mandatory (RVA23)</text></g>
+        <g transform="translate(575,125)"><circle r="9" class="f-accent"/><text y="-54" text-anchor="middle" class="t-accent">2025.08</text><text y="-34" text-anchor="middle" class="t-dim">Debian 13 riscv64</text><text y="-18" text-anchor="middle" class="t-faint">Official arch, RV64GC base</text></g>
+        <g transform="translate(690,125)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2025.10</text><text y="54" text-anchor="middle" class="t-dim">Ubuntu 25.10</text><text y="70" text-anchor="middle" class="t-faint">Baseline raised to RVA23</text></g>
+        <g transform="translate(795,125)"><circle r="11" class="f-accent pulse"/><text y="-54" text-anchor="middle" class="t-accent">2026</text><text y="-34" text-anchor="middle" class="t-dim">RVA23 SoCs ship</text><text y="-18" text-anchor="middle" class="t-faint">SpacemiT K3 · Linux 7.0</text></g>
+      </svg></div>
+      <figcaption><b>Figure 23-5.</b> Timeline of the profile specifications and the ecosystem. Specification dates follow the front matter of the docs.riscv.org documents; distribution and hardware entries follow each project’s announcements (for details and caveats, see the <a href="#ecosystem">ecosystem status</a> section at the end of this chapter).</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rva23">
+    <h2>A Closer Look at RVA23</h2>
+    <p>RVA23 is the biggest leap of any profile so far. The specification spells out its goal clearly: to let binary software ecosystems rely on a <b>large set of guaranteed extensions</b> and a <b>small number of coarse-grain options</b>. It states that “providing maximal hardware flexibility by keeping features minimal and allowing many fine-grained extensions is explicitly not a goal.”</p>
+
+    <h3>What Became Mandatory in RVA23U64</h3>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Description</th><th>In this book</th></tr></thead>
+      <tbody>
+        <tr><td><code>V</code></td><td>Vector extension. Optional in RVA22U64</td><td><a href="vector.html">Chapter 15</a></td></tr>
+        <tr><td><code>Zvfhmin</code></td><td>Minimal vector half-precision (FP16) support — mostly conversions</td><td><a href="vector.html">Chapter 15</a></td></tr>
+        <tr><td><code>Zvbb</code> · <code>Zvkt</code></td><td>Vector basic bit manipulation · vector data-independent execution latency</td><td><a href="bit-manipulation.html">Chapter 14</a></td></tr>
+        <tr><td><code>Zihintntl</code></td><td>Non-temporal locality hints</td><td><a href="small-extensions.html">Chapter 16</a></td></tr>
+        <tr><td><code>Zicond</code></td><td>Integer conditional operations <code>czero.eqz</code> · <code>czero.nez</code></td><td><a href="small-extensions.html">Chapter 16</a></td></tr>
+        <tr><td><code>Zimop</code> · <code>Zcmop</code></td><td>May-be-operations: instructions reserved for future extensions that are harmless today</td><td><a href="small-extensions.html">Chapter 16</a></td></tr>
+        <tr><td><code>Zcb</code></td><td>Additional compressed instructions</td><td><a href="compressed.html">Chapter 13</a></td></tr>
+        <tr><td><code>Zfa</code></td><td>Additional floating-point instructions</td><td><a href="floating-point.html">Chapter 12</a></td></tr>
+        <tr><td><code>Zawrs</code></td><td>Wait-on-reservation-set instructions</td><td><a href="atomic.html">Chapter 10</a></td></tr>
+        <tr><td><code>Supm</code></td><td>Pointer masking — the execution environment must provide a way to select at least PMLEN=0 and PMLEN=7</td><td><a href="memory-protection.html">Chapter 20</a></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>RVA23S64: The Hypervisor Is Mandatory</h3>
+    <p>RVA23S64 is based on version 1.13 of the privileged specification (<code>Ss1p13</code>) and adds <code>Zifencei</code> and the following privileged extensions on top of all the mandatory extensions of RVA23U64. Carried over from RVA22S64 are <code>Svbare</code>, <code>Sv39</code>, <code>Svade</code>, <code>Ssccptr</code>, <code>Sstvecd</code>, <code>Sstvala</code>, <code>Sscounterenw</code>, <code>Svpbmt</code>, and <code>Svinval</code>; the newly mandatory ones are the following.</p>
+    <ul>
+      <li><code>Svnapot</code> (<a href="virtual-memory.html">Chapter 19</a>), <code>Sstc</code> (S-mode timer, <a href="trap.html">Chapter 18</a>), <code>Sscofpmf</code> (counter overflow and mode-based filtering), <code>Ssu64xl</code> (UXLEN=64 support) — all of these were options in RVA22S64.</li>
+      <li><code>Ssnpm</code> — S-mode control of pointer masking (<code>senvcfg.PME</code> and <code>henvcfg.PME</code> support at least PMLEN=0 and 7).</li>
+      <li><code>Sha</code> — the “augmented hypervisor” extension. A profile-defined extension that bundles under one name <code>H</code> (<a href="hypervisor.html">Chapter 21</a>) together with the extensions that must accompany it: <code>Ssstateen</code>, <code>Shcounterenw</code>, <code>Shvstvala</code>, <code>Shtvala</code>, <code>Shvstvecd</code>, <code>Shvsatpa</code>, and <code>Shgatpa</code>.</li>
+    </ul>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“The RVA23 profiles are intended to align implementations of RISC-V 64-bit application processors to allow binary software ecosystems to rely on a large set of guaranteed extensions and a small number of discoverable coarse-grain options.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/rva23/v1.0/rva23-profiles.html" target="_blank" rel="noopener">RVA23 Profile v1.0, RVA23 Profiles</a> — “a broad mandatory set, few coarse options” sums up the design of RVA23 in one line.</p></div>
+    <div class="callout deep"><strong>Ssstrict and guest virtual machines</strong><p>RVA23S64’s expansion option <code>Ssstrict</code> is the name given to the property that “any access to an unimplemented opcode or CSR in the standard or reserved encoding space must raise an illegal-instruction exception to S mode” (custom encoding space is excluded). The specification also makes clear that the RVA23 mandates and options <b>do not apply to guest VMs</b> running on a hypervisor. An RVA23 hypervisor may provide RVA23-compatible guests, or guests without H, or guests at the RVA20 level.</p></div>
+
+    <h3>RVB23: The Same Skeleton, More Options</h3>
+    <p>RVB23 was ratified on the same day as RVA23, but with a different goal. RVA aims to run the same binary kernels and applications on chips from many vendors, whereas for RVB, “providing a single standard interface that supports a variety of binary distributions is explicitly not a goal.” Costly features are therefore moved to options.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 330" role="img" aria-label="The RVB23U64 mandatory set contained within the RVA23U64 mandatory set">
+        <rect x="20" y="20" width="560" height="290" rx="18" class="f-accent-soft"/>
+        <text x="40" y="48" class="t-accent" style="font-size:16px">RVA23U64 mandatory</text>
+        <rect x="40" y="64" width="300" height="230" rx="14" class="f-teal-soft"/>
+        <text x="60" y="92" class="t-teal" style="font-size:16px">RVB23U64 mandatory</text>
+        <text x="60" y="120" class="t-mono" style="font-size:12.5px">RV64I M A F D C B</text>
+        <text x="60" y="142" class="t-mono" style="font-size:12.5px">Zicsr Zicntr Zihpm</text>
+        <text x="60" y="164" class="t-mono" style="font-size:12.5px">Ziccif Ziccrse Ziccamoa</text>
+        <text x="60" y="186" class="t-mono" style="font-size:12.5px">Zicclsm Za64rs Zihintpause</text>
+        <text x="60" y="208" class="t-mono" style="font-size:12.5px">Zic64b Zicbom Zicbop Zicboz Zkt</text>
+        <text x="60" y="230" class="t-mono" style="font-size:12.5px">Zihintntl Zicond Zimop Zcmop</text>
+        <text x="60" y="252" class="t-mono" style="font-size:12.5px">Zcb Zfa Zawrs</text>
+        <text x="60" y="278" class="t-faint">A subset of RVA23U64</text>
+        <text x="460" y="96" text-anchor="middle" class="t t-bold">Mandatory only in RVA23</text>
+        <text x="460" y="116" text-anchor="middle" class="t-faint">(expansion options in RVB23)</text>
+        <g class="t-mono">
+          <rect x="370" y="134" width="84" height="30" rx="8" class="f-gold-soft blink-highlight"/><text x="412" y="154" text-anchor="middle" class="t-mono">V</text>
+          <rect x="466" y="134" width="96" height="30" rx="8" class="f-gold-soft"/><text x="514" y="154" text-anchor="middle" class="t-mono">Zfhmin</text>
+          <rect x="370" y="174" width="96" height="30" rx="8" class="f-gold-soft"/><text x="418" y="194" text-anchor="middle" class="t-mono">Zvfhmin</text>
+          <rect x="476" y="174" width="86" height="30" rx="8" class="f-gold-soft"/><text x="519" y="194" text-anchor="middle" class="t-mono">Zvbb</text>
+          <rect x="370" y="214" width="96" height="30" rx="8" class="f-gold-soft"/><text x="418" y="234" text-anchor="middle" class="t-mono">Zvkt</text>
+          <rect x="476" y="214" width="86" height="30" rx="8" class="f-gold-soft"/><text x="519" y="234" text-anchor="middle" class="t-mono">Supm</text>
+        </g>
+        <text x="460" y="276" text-anchor="middle" class="t-faint">S64: Ssnpm, Sha(H) optional in RVB</text>
+        <!-- RVB-only options -->
+        <rect x="600" y="20" width="224" height="290" rx="18" fill="none" stroke="var(--teal)" stroke-width="1.6" stroke-dasharray="6 5"/>
+        <text x="712" y="48" text-anchor="middle" class="t-teal">Options only in RVB23</text>
+        <text x="712" y="70" text-anchor="middle" class="t-faint">Localized options</text>
+        <text x="712" y="104" text-anchor="middle" class="t-mono">Zvkg</text>
+        <text x="712" y="130" text-anchor="middle" class="t-mono">Zvknc · Zvksc</text>
+        <text x="712" y="156" text-anchor="middle" class="t-mono">Zkn · Zks</text>
+        <text x="712" y="196" text-anchor="middle" class="t-faint">Vector is optional, so</text>
+        <text x="712" y="214" text-anchor="middle" class="t-faint">scalar crypto remains,</text>
+        <text x="712" y="232" text-anchor="middle" class="t-faint">and cheaper carry-less</text>
+        <text x="712" y="250" text-anchor="middle" class="t-faint">vector crypto is allowed</text>
+      </svg></div>
+      <figcaption><b>Figure 23-6.</b> RVB23U64 versus RVA23U64. The mandatory set of RVB23U64 is the RVA23U64 mandatory set minus four vector extensions (<code>V</code>, <code>Zvfhmin</code>, <code>Zvbb</code>, <code>Zvkt</code>), scalar <code>Zfhmin</code>, and pointer masking <code>Supm</code>. Those become expansion options in RVB23. In S mode, cheap features such as <code>Svnapot</code> are mandatory in RVB23S64 as well, but <code>Sha</code> (the hypervisor) and <code>Ssnpm</code> are optional.</figcaption>
+    </figure>
+    <div class="callout warn"><strong>RVA22U64 ⊄ RVB23U64</strong><p>RVB23U64 is a subset of RVA23U64, but it does not contain RVA22U64, because <code>Zfhmin</code>, which was mandatory in RVA22U64, is only optional in RVB23U64. A bigger number in the name does not always mean a superset; the superset relationship holds only within the same family (A with A).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="checker">
+    <h2>Which Profiles Does My CPU Satisfy?</h2>
+    <p>In the checker below, click extensions to turn on or off what your CPU supports, and it immediately shows, for each of six profiles, how many of the mandatory extensions you have and which ones are missing. The verdict uses the same mandatory lists from the specifications as the table above. The preset buttons load representative hardware levels.</p>
+
+    <div class="sim" id="checker-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Profile Compatibility Checker</h3></div>
+      <div class="sim-controls" style="border-top:0;border-bottom:1px solid var(--border)">
+        <div class="control"><span>Presets</span><div class="button-row" id="checker-presets">
+          <button class="button" data-preset="rv32imc">Microcontroller RV32IMC</button>
+          <button class="button" data-preset="rv64gc">RV64GC only</button>
+          <button class="button" data-preset="rva20">RVA20-class Linux board</button>
+          <button class="button" data-preset="rva22">RVA22-class</button>
+          <button class="button primary" data-preset="rva23">RVA23-class</button>
+          <button class="button" data-preset="none">Clear all</button>
+        </div></div>
+        <div class="control"><span>Base</span><div class="segmented" id="checker-base"><button data-value="RV32I">RV32I</button><button data-value="RV64I" class="on">RV64I</button></div></div>
+      </div>
+      <div class="checker-layout">
+        <div class="extension-groups" id="checker-groups"></div>
+        <div class="profile-results" id="checker-results"></div>
+      </div>
+      <div class="isa-string" id="checker-isa-string">rv64i</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Extensions enabled</span><span class="value" id="checker-count">0</span></div>
+        <div class="stat"><span class="key">Profiles satisfied</span><span class="value" id="checker-satisfied">—</span></div>
+      </div>
+      <div class="sim-note">Click “RV64GC only” and you will see it does not even satisfy RVA20U64. What is missing is <code>Zicntr</code> and the memory-attribute names. Most real RV64GC Linux boards already have these properties; when the specification created RVA20, it merely gave them names. Next, from “RVA22-class,” turn on just <code>V</code> and count what else you need to reach RVA23U64. A dashed border marks an item that is satisfied automatically by another extension (turning on <code>Za64rs</code> also satisfies the looser <code>Za128rs</code>).</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="runtime">
+    <h2>Discovering Features at Run Time</h2>
+    <p>A profile only sets a floor: “at least this much is present.” To use optional extensions, a program must find out <b>at run time</b> what the hardware actually provides. On RISC-V, this information flows along the following path.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 340" role="img" aria-label="The path by which hardware feature information is passed to firmware, the kernel, and user programs">
+        <defs>
+          <marker id="probe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="probe-path-up-one" d="M150 262 V 196"/>
+          <path id="probe-path-up-two" d="M150 142 V 96"/>
+          <path id="probe-path-call" d="M420 70 H 500"/>
+          <path id="probe-path-return" d="M500 100 H 420"/>
+        </defs>
+        <!-- Hardware -->
+        <rect x="20" y="266" width="260" height="62" rx="12" class="f-accent"/>
+        <text x="150" y="292" text-anchor="middle" class="t-on-accent">Hart (hardware)</text>
+        <text x="150" y="314" text-anchor="middle" class="t-on-accent" style="font-size:12px;font-weight:400">misa · mvendorid · marchid</text>
+        <!-- Firmware -->
+        <rect x="20" y="146" width="260" height="48" rx="12" class="f-surface"/>
+        <text x="150" y="168" text-anchor="middle" class="t t-bold">M-mode firmware · bootloader</text>
+        <text x="150" y="186" text-anchor="middle" class="t-faint">DT riscv,isa-extensions / ACPI RHCT</text>
+        <use href="#probe-path-up-one" class="s-accent flow-dash" marker-end="url(#probe-arrow)"/>
+        <!-- Kernel -->
+        <rect x="20" y="40" width="260" height="54" rx="12" class="f-violet-soft"/>
+        <text x="150" y="64" text-anchor="middle" class="t t-bold">Linux kernel (S mode)</text>
+        <text x="150" y="83" text-anchor="middle" class="t-faint">Builds per-hart extension bitmaps</text>
+        <use href="#probe-path-up-two" class="s-accent flow-dash" marker-end="url(#probe-arrow)"/>
+        <!-- User-space interfaces -->
+        <path d="M282 60 H 410" class="s-line"/>
+        <rect x="300" y="18" width="110" height="24" rx="6" class="f-elev"/><text x="355" y="35" text-anchor="middle" class="t-mono" style="font-size:12px">/proc/cpuinfo</text>
+        <rect x="300" y="72" width="110" height="24" rx="6" class="f-elev"/><text x="355" y="89" text-anchor="middle" class="t-mono" style="font-size:12px">riscv_hwprobe</text>
+        <!-- User program -->
+        <rect x="500" y="20" width="340" height="300" rx="14" class="f-elev"/>
+        <text x="670" y="46" text-anchor="middle" class="t t-bold">User program (U mode)</text>
+        <rect x="520" y="60" width="300" height="50" rx="10" class="f-gold-soft"/>
+        <text x="670" y="82" text-anchor="middle" class="t t-bold">IFUNC resolver (FMV)</text>
+        <text x="670" y="100" text-anchor="middle" class="t-faint">“Is the V bit set?”</text>
+        <use href="#probe-path-call" class="s-gold flow-dash"/>
+        <use href="#probe-path-return" class="s-accent flow-dash" marker-end="url(#probe-arrow)"/>
+        <text x="460" y="62" text-anchor="middle" class="t-faint" style="font-size:11px">query</text>
+        <text x="460" y="116" text-anchor="middle" class="t-faint" style="font-size:11px">bitmask</text>
+        <path d="M600 112 L 580 160" class="s-line"/>
+        <path d="M740 112 L 760 160" class="s-line"/>
+        <rect x="520" y="162" width="130" height="64" rx="10" class="f-surface"/>
+        <text x="585" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">foo_default</text>
+        <text x="585" y="208" text-anchor="middle" class="t-faint">RV64GC path</text>
+        <rect x="690" y="162" width="130" height="64" rx="10" class="f-ok-soft"/>
+        <text x="755" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">foo_arch_v</text>
+        <text x="755" y="208" text-anchor="middle" class="t-faint">Vector path</text>
+        <rect x="690" y="162" width="130" height="64" rx="10" fill="none" stroke="var(--ok)" stroke-width="3" class="pulse"/>
+        <text x="670" y="262" text-anchor="middle" class="t-dim">Chosen once at program start;</text>
+        <text x="670" y="282" text-anchor="middle" class="t-dim">later calls go straight to it</text>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.5s" begin="-0.2s" repeatCount="indefinite"><mpath href="#probe-path-up-one"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.5s" begin="-0.9s" repeatCount="indefinite"><mpath href="#probe-path-up-two"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.2s" begin="-0.5s" repeatCount="indefinite"><mpath href="#probe-path-call"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.2s" begin="-1.1s" repeatCount="indefinite"><mpath href="#probe-path-return"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 23-7.</b> How extension information flows. The firmware tells the kernel through the device tree (<code>riscv,isa-extensions</code>) or ACPI tables, and the kernel exports it to user space through <code>/proc/cpuinfo</code> and the <code>riscv_hwprobe</code> system call. A program built with function multi-versioning (FMV) looks at these values at startup and picks one version of each function.</figcaption>
+    </figure>
+
+    <h3>Why misa Alone Is Not Enough</h3>
+    <p>The <code>misa</code> CSR (<a href="privilege.html">Chapter 17</a>) has one bit for each single-letter extension from A to Z, so it cannot represent the many Z extensions such as <code>Zba</code> or <code>Zicond</code>. On top of that, <code>misa</code> is an M-mode CSR, so an S-mode kernel or a U-mode program cannot read it directly. That is why the list of extensions is instead written by firmware into the device tree or ACPI (RISC-V’s RHCT table) and handed to the kernel.</p>
+
+    <h3>Linux: /proc/cpuinfo and hwprobe</h3>
+    <div class="codebox" data-title="One hart in /proc/cpuinfo (example — varies with kernel version and hardware)">processor	: 0
+hart		: 0
+isa		: rv64imafdcv_zicbom_zicboz_zicntr_zicond_zicsr_zifencei_zihintpause_zihpm_zba_zbb_zbs
+mmu		: sv39</div>
+    <p>This is pleasant for humans to read, but parsing strings is slow and error-prone. So since Linux 6.4 there has been the <code>riscv_hwprobe</code> system call. You pass an array of key-value pairs and the kernel fills in the values. For example, the value for the key <code>RISCV_HWPROBE_KEY_IMA_EXT_0</code> is a bitmask made of bits such as <code>RISCV_HWPROBE_IMA_FD</code>, <code>RISCV_HWPROBE_IMA_C</code>, <code>RISCV_HWPROBE_IMA_V</code>, <code>RISCV_HWPROBE_EXT_ZBA</code>, and so on. When you query several CPUs, Boolean-like keys are answered with the logical AND across all of them. This is so that, even on a chip that mixes heterogeneous cores, software relies only on “what every core has.”</p>
+    <div class="codebox" data-title="hwprobe.c — asking whether the vector extension is present"><span class="comment">// Uses the structures and constants from &lt;asm/hwprobe.h&gt;</span>
+<span class="keyword">struct</span> riscv_hwprobe pairs[] = {
+    { .key = RISCV_HWPROBE_KEY_IMA_EXT_0 },
+};
+<span class="comment">// cpusetsize = 0 and cpus = NULL mean "all online CPUs"</span>
+<span class="keyword">long</span> result = syscall(__NR_riscv_hwprobe, pairs, <span class="number">1</span>, <span class="number">0</span>, NULL, <span class="number">0</span>);
+<span class="keyword">if</span> (result == <span class="number">0</span> &amp;&amp; (pairs[<span class="number">0</span>].value &amp; RISCV_HWPROBE_IMA_V)) {
+    <span class="comment">// Choose the vector path</span>
+}</div>
+
+    <h3>Function Multi-Versioning (FMV)</h3>
+    <p>Writing code like this by hand every time is tedious. The RISC-V C API specification defines the <code>target_clones</code> and <code>target_version</code> attributes; a compiler that supports them compiles one function into several versions and has an IFUNC resolver pick the right one at run time (via hwprobe on Linux). A <code>default</code> version is required, so the program still runs on a chip that has only the baseline profile (e.g., RVA20).</p>
+    <div class="codebox" data-title="fmv.c — target_clones example from the RISC-V C API"><span class="keyword">__attribute__</span>((target_clones(<span class="number">"default"</span>, <span class="number">"arch=+v"</span>)))
+<span class="keyword">void</span> add_arrays(<span class="keyword">float</span> *destination, <span class="keyword">const float</span> *source, size_t count)
+{
+    <span class="keyword">for</span> (size_t index = <span class="number">0</span>; index &lt; count; index++)
+        destination[index] += source[index];   <span class="comment">// the "arch=+v" version is auto-vectorized</span>
+}</div>
+
+    <div class="sim" id="portability-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Binary Portability: Where It Runs and Where It Dies</h3></div>
+      <div class="sim-view"><canvas id="portability-canvas"></canvas></div>
+      <div class="step-description" id="portability-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Compile target</span><div class="segmented" id="portability-target"><button data-value="rva20">-march=rva20u64</button><button data-value="rva22">-march=rva22u64</button><button data-value="rva23" class="on">-march=rva23u64</button><button data-value="fmv">RVA20 + FMV</button></div></div>
+        <div class="control"><span>Playback</span><div class="button-row"><button class="button primary" id="portability-play">Pause</button><button class="button" id="portability-restart">Restart</button></div></div>
+        <label class="control"><span>Speed <output id="portability-speed-output"></output></span><input type="range" id="portability-speed" min="1" max="6" value="3"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">RVA23 CPU</span><span class="value" id="portability-status-0">—</span></div>
+        <div class="stat"><span class="key">RVA22 CPU</span><span class="value" id="portability-status-1">—</span></div>
+        <div class="stat"><span class="key">RV64GC CPU</span><span class="value" id="portability-status-2">—</span></div>
+      </div>
+      <div class="sim-note">Switch the compile target and compare the results on the three CPUs. A binary built for <code>rva23u64</code> hits an illegal-instruction exception on the RVA22 CPU the moment it reaches <code>czero.eqz</code> (<code>Zicond</code>), and Linux sends the process <code>SIGILL</code>. The FMV build compiles the common code for RVA20 and keeps multiple versions only of the hot functions, so it runs on every CPU yet still takes the vector path on the RVA23 CPU.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="ecosystem">
+    <h2>Distributions and Hardware Today</h2>
+    <p>For profiles to mean anything, operating system distributions have to declare, “we build against this profile.” The table below summarizes the public sources we checked as of October 2026. This area changes quickly, so read the entries together with their dates, and check each project’s official announcements again before relying on them.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Project</th><th>RISC-V baseline</th><th>Source and timing</th></tr></thead>
+      <tbody>
+        <tr><td><b>Debian</b></td><td>RV64GC, <code>lp64d</code> ABI</td><td>With Debian 13 “trixie” (released 2025-08-09), riscv64 became an official architecture for the first time. The Debian wiki states the hardware baseline as RV64GC.</td></tr>
+        <tr><td><b>Ubuntu 24.04 LTS</b></td><td>RVA20</td><td>Canonical blog: 24.04 LTS, which requires the RVA20 profile, will continue to be provided for early RISC-V users.</td></tr>
+        <tr><td><b>Ubuntu 25.10 and later</b></td><td>RVA23 (RVA23U64 for user space)</td><td>According to the 2025 plan announcement and the bug tracker, RVA23 is required starting with 25.10, and the upgrade tool blocks upgrades beyond 24.04 on hardware that does not support RVA23U64. In February 2026 it was announced that 26.04 LTS would be provided for the SpacemiT K3.</td></tr>
+        <tr><td><b>Fedora</b></td><td>RV64GC (move to RVA23 under discussion)</td><td>According to public announcements and discussions, the current baseline is RV64GC, and the project has signaled its intent to move once RVA23 hardware becomes widely available. We could not find an official decision document.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>Hardware arrives later than software</strong><p>In mid-2025, when Ubuntu announced its RVA23 baseline, there were practically no commercial chips that satisfied RVA23. In 2026 the SpacemiT K3 entered mass production as “one of the first commercial SoCs to support RVA23,” initial mainline support landed in Linux 7.0, and boards using it went on sale starting in May 2026. Claims of being “first” rest mainly on manufacturer statements and press coverage, so take them with caution. In the meantime, users with RVA22-class boards (including ones with Vector 1.0) have to stay on 24.04 LTS or on distributions with an RV64GC baseline.</p></div>
+    <div class="callout history"><strong>Why skip RVA22?</strong><p>Once a distribution raises its baseline, it has to keep it for years. In RVA22, vector and hypervisor support are optional, so even with RVA22 as the baseline, high-performance code would still need detection and branching. RVA23 made both mandatory and thus became a baseline “worth raising to once.” As the rationale section of the RVA specification puts it, binary distribution ecosystems tend to pick the lowest common denominator observed in actually shipped devices, and RISC-V International’s role is to steer hardware vendors toward the same feature set in each generation.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>Profiles do not create new instructions. They designate which ratified extensions are <b>mandatory</b> and which are <b>optional</b>, collapsing the combinatorial explosion into a single name.</li>
+      <li>A name is <code>RV</code> + family (I, A, B) + year (based on the ratification year of the underlying specifications) + highest privilege mode (U, S) + XLEN. Example: <code>RVA23U64</code>.</li>
+      <li>RVA23 options fall into four kinds: <b>localized</b> (cryptography), <b>development</b> (mandatory next time), <b>expansion</b> (costly and discoverable), and <b>transitory</b> (may be dropped).</li>
+      <li>RVA20U64 is RV64GC-class (+Zicntr and the memory-attribute names); RVA22U64 added B (Zba, Zbb, Zbs), CMO, Zfhmin, Zkt, and more; RVA23U64 made <b>V</b>, Zicond, Zfa, Zcb, Zawrs, Supm, and others mandatory. RVA23S64 mandates <b>H</b> (via Sha).</li>
+      <li>RVB23 is a profile for customized application processors that uses the same skeleton but moves vector, hypervisor, and other features to options.</li>
+      <li>Options are discovered at run time. Linux reports them through <code>/proc/cpuinfo</code> and <code>riscv_hwprobe</code>, and FMV uses these to choose function versions. In 2025–2026 Ubuntu raised its baseline to RVA23, while Debian and Fedora stay on an RV64GC baseline.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which best describes what a profile does?</p><div class="options">
+        <button class="option">It defines new instructions and encodings</button>
+        <button class="option" data-correct>It specifies which already-ratified extensions must be present and which may be present</button>
+        <button class="option">It assigns performance grades to chips</button>
+        <button class="option">It defines the boot process and firmware calling conventions</button>
+      </div><div class="quiz-explanation">Every component of a profile must be a ratified extension. The execution environment as a whole, such as booting and firmware, is the job of platform specifications.</div></div>
+      <div class="quiz-question"><p>What does the “20” in <code>RVA20U64</code> mean?</p><div class="options">
+        <button class="option">The profile document was published in 2020</button>
+        <button class="option">There are 20 mandatory extensions</button>
+        <button class="option" data-correct>It is based on specifications ratified in 2019 and named after the following year (20 years after 2000)</button>
+        <button class="option">Privileged specification version 1.20</button>
+      </div><div class="quiz-explanation">The specification gives the example that “a profile based on specifications ratified in 2019 is 20.” The document that defines RVI20, RVA20, and RVA22 is itself dated April 2023.</div></div>
+      <div class="quiz-question"><p>Which extension was optional in RVA22U64 and became mandatory in RVA23U64?</p><div class="options">
+        <button class="option">Zba</button>
+        <button class="option" data-correct>V</button>
+        <button class="option">Zkn</button>
+        <button class="option">Zfh</button>
+      </div><div class="quiz-explanation">V was an option in RVA22U64 and became mandatory in RVA23U64. Zba has been mandatory since RVA22U64, Zkn was dropped even from the options in RVA23, and Zfh is still an expansion option.</div></div>
+      <div class="quiz-question"><p>Under what name does the profile specification record that the hypervisor extension H is mandatory in RVA23S64?</p><div class="options">
+        <button class="option">Ss1p13</button>
+        <button class="option">Ssstrict</button>
+        <button class="option" data-correct>Sha (augmented hypervisor)</button>
+        <button class="option">Svvptc</button>
+      </div><div class="quiz-explanation">Sha is a profile-defined extension that bundles H together with its accompanying Ssstateen, Shcounterenw, Shvstvala, Shtvala, Shvstvecd, Shvsatpa, and Shgatpa.</div></div>
+      <div class="quiz-question"><p>Which kind of option means “expected to become mandatory in the next generation of RVA”?</p><div class="options">
+        <button class="option">Localized option</button>
+        <button class="option" data-correct>Development option</button>
+        <button class="option">Expansion option</button>
+        <button class="option">Transitory option</button>
+      </div><div class="quiz-explanation">The development options of RVA23U64 are Zabha, Zacas, Ziccamoc, Zvbc, and Zama16b.</div></div>
+      <div class="quiz-question"><p>Which statement correctly describes the relationship between RVB23U64 and RVA23U64?</p><div class="options">
+        <button class="option">RVB23U64 is a superset of RVA23U64</button>
+        <button class="option" data-correct>The RVB23U64 mandatory set is a subset of the RVA23U64 mandatory set, and V and others are optional in RVB</button>
+        <button class="option">The two share almost no extensions</button>
+        <button class="option">RVB23 is 32-bit only</button>
+      </div><div class="quiz-explanation">RVB23U64 moved V, Zvfhmin, Zvbb, Zvkt, Zfhmin, and Supm to expansion options. The remaining mandatory extensions are the same as in RVA23U64.</div></div>
+      <div class="quiz-question"><p>Which is <b>not</b> a valid way for a user program to find out whether Zba is supported?</p><div class="options">
+        <button class="option">Check the IMA_EXT_0 bitmask from the Linux <code>riscv_hwprobe</code> system call</button>
+        <button class="option">Read the isa line of /proc/cpuinfo</button>
+        <button class="option" data-correct>Read the <code>misa</code> CSR in U mode and check its Zba bit</button>
+        <button class="option">Compile with FMV and let the IFUNC resolver handle it</button>
+      </div><div class="quiz-explanation">misa is an M-mode CSR, and it only has bits for single-letter extensions, so it carries no information about Z extensions.</div></div>
+      <div class="quiz-question"><p>What happens if you run a binary built for RVA23U64 on a CPU that only satisfies RVA22U64?</p><div class="options">
+        <button class="option">It automatically switches to a slower path and runs fine</button>
+        <button class="option" data-correct>It raises an illegal-instruction exception when it reaches an instruction newly mandated in RVA23 (e.g., czero.eqz or a vector instruction)</button>
+        <button class="option">The system will not even boot</button>
+        <button class="option">The compiler prevents it before execution</button>
+      </div><div class="quiz-explanation">The moment a new instruction executes, an illegal-instruction exception occurs and Linux terminates the process with SIGILL. That is why Ubuntu checks the hardware in advance during the upgrade step.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/index.html" target="_blank" rel="noopener">RISC-V Profiles v1.0 (2023-04-02)</a> — <a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/components.html" target="_blank" rel="noopener">Components of a Profile</a>, <a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/rvi20.html" target="_blank" rel="noopener">RVI20</a>, <a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/rva20.html" target="_blank" rel="noopener">RVA20</a>, <a href="https://docs.riscv.org/reference/rva20-rvi20-rva22/v1.0/rva22.html" target="_blank" rel="noopener">RVA22</a> (source of this chapter’s RVI20, RVA20, and RVA22 lists)</li>
+      <li><a href="https://docs.riscv.org/reference/rva23/v1.0/index.html" target="_blank" rel="noopener">RVA23 Profile v1.0 (2024-10-17)</a> — <a href="https://docs.riscv.org/reference/rva23/v1.0/rva-profile-overview-body.html" target="_blank" rel="noopener">RVA Profiles Rationale</a> (the four kinds of options), <a href="https://docs.riscv.org/reference/rva23/v1.0/rva23-profiles.html" target="_blank" rel="noopener">RVA23 Profiles</a> (source of the RVA23U64/S64 lists)</li>
+      <li><a href="https://docs.riscv.org/reference/rvb23/v1.0/index.html" target="_blank" rel="noopener">RVB23 Profiles v1.0 (2024-10-17)</a> — <a href="https://docs.riscv.org/reference/rvb23/v1.0/intro.html" target="_blank" rel="noopener">Introduction</a>, <a href="https://docs.riscv.org/reference/rvb23/v1.0/rvb23.html" target="_blank" rel="noopener">RVB23 Profiles</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html" target="_blank" rel="noopener">ISA Manual Vol. I — ISA Extension Naming Conventions</a> (v20260120)</li>
+      <li><a href="https://docs.kernel.org/arch/riscv/hwprobe.html" target="_blank" rel="noopener">Linux kernel documentation — RISC-V Hardware Probing Interface</a></li>
+      <li><a href="https://github.com/riscv-non-isa/riscv-c-api-doc" target="_blank" rel="noopener">RISC-V C API Specification</a> — <code>target_clones</code> / <code>target_version</code> function multi-versioning</li>
+      <li><a href="https://ubuntu.com/blog/risc-v-profiles-why-is-rva23-significant" target="_blank" rel="noopener">Canonical, “RISC-V profiles – why is RVA23 significant?”</a>, <a href="https://www.phoronix.com/news/Ubuntu-25.10-To-Require-RVA23" target="_blank" rel="noopener">Phoronix, Ubuntu 25.10 plans to require RVA23</a></li>
+      <li><a href="https://www.debian.org/News/2025/20250809.en.html" target="_blank" rel="noopener">Debian 13 “trixie” release announcement (2025-08-09)</a>, <a href="https://wiki.debian.org/RISC-V" target="_blank" rel="noopener">Debian Wiki: RISC-V</a></li>
+      <li><a href="https://www.phoronix.com/news/Linux-7.0-SoC-Pulls" target="_blank" rel="noopener">Phoronix, SpacemiT K3 mainline support in Linux 7.0</a>, <a href="https://www.phoronix.com/news/Ubuntu-SpacemiT-K3" target="_blank" rel="noopener">Ubuntu support for the SpacemiT K3</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Profile data, shared by the checker and the superset explorer.
+   Every list is taken from the original text of RISC-V Profiles v1.0, RVA23 v1.0,
+   and RVB23 v1.0 on docs.riscv.org. B is split into Zba·Zbb·Zbs; Sha is one item.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const RVA20U64_MANDATORY = ["M", "A", "F", "D", "C", "Zicsr", "Zicntr", "Ziccif", "Ziccrse", "Ziccamoa", "Za128rs", "Zicclsm"];
+  const RVA22U64_MANDATORY = ["M", "A", "F", "D", "C", "Zicsr", "Zicntr", "Zihpm", "Ziccif", "Ziccrse", "Ziccamoa", "Zicclsm", "Za64rs",
+    "Zihintpause", "Zba", "Zbb", "Zbs", "Zic64b", "Zicbom", "Zicbop", "Zicboz", "Zfhmin", "Zkt"];
+  const RVA23U64_NEW = ["V", "Zvfhmin", "Zvbb", "Zvkt", "Zihintntl", "Zicond", "Zimop", "Zcmop", "Zcb", "Zfa", "Zawrs", "Supm"];
+  const RVA23U64_MANDATORY = RVA22U64_MANDATORY.concat(RVA23U64_NEW);
+  const RVA23S64_PRIVILEGED = ["Zifencei", "Ss1p13", "Svbare", "Sv39", "Svade", "Ssccptr", "Sstvecd", "Sstvala", "Sscounterenw", "Svpbmt", "Svinval",
+    "Svnapot", "Sstc", "Sscofpmf", "Ssnpm", "Ssu64xl", "Sha"];
+  const RVA22S64_PRIVILEGED = ["Zifencei", "Svbare", "Sv39", "Svade", "Ssccptr", "Sstvecd", "Sstvala", "Sscounterenw", "Svpbmt", "Svinval"];
+  const RVB23U64_MANDATORY = ["M", "A", "F", "D", "C", "Zba", "Zbb", "Zbs", "Zicsr", "Zicntr", "Zihpm", "Ziccif", "Ziccrse", "Ziccamoa", "Zicclsm",
+    "Za64rs", "Zihintpause", "Zic64b", "Zicbom", "Zicbop", "Zicboz", "Zkt", "Zihintntl", "Zicond", "Zimop", "Zcmop", "Zcb", "Zfa", "Zawrs"];
+
+  window.RiscvProfileData = Object.freeze({
+    PROFILES: [
+      { name: "RVI20U64", base: "RV64I", mandatory: [], note: "only the base is mandatory" },
+      { name: "RVA20U64", base: "RV64I", mandatory: RVA20U64_MANDATORY },
+      { name: "RVA22U64", base: "RV64I", mandatory: RVA22U64_MANDATORY },
+      { name: "RVA23U64", base: "RV64I", mandatory: RVA23U64_MANDATORY },
+      { name: "RVA23S64", base: "RV64I", mandatory: RVA23U64_MANDATORY.concat(RVA23S64_PRIVILEGED) },
+      { name: "RVB23U64", base: "RV64I", mandatory: RVB23U64_MANDATORY },
+    ],
+    // Extension chip groups for the checker. description is the tooltip shown on hover.
+    EXTENSION_GROUPS: [
+      { title: "G · C (general-purpose set)", items: [["M", "Integer multiply/divide"], ["A", "Atomic operations"], ["F", "Single-precision floating point"], ["D", "Double-precision floating point"], ["C", "Compressed instructions"], ["Zicsr", "CSR instructions"], ["Zifencei", "Instruction-fetch fence"]] },
+      { title: "Counters · hints · integer", items: [["Zicntr", "Base counters and timers"], ["Zihpm", "Performance counters"], ["Zihintpause", "Pause hint"], ["Zihintntl", "Non-temporal locality hints"], ["Zicond", "Integer conditional operations"], ["Zimop", "May-be-operations"], ["Zcmop", "Compressed may-be-operations"], ["Zcb", "Additional compressed instructions"], ["Zawrs", "Wait on reservation set"]] },
+      { title: "Bit manipulation · floating point · crypto", items: [["Zba", "Address generation"], ["Zbb", "Basic bit manipulation"], ["Zbs", "Single-bit operations"], ["Zfhmin", "Minimal half precision"], ["Zfa", "Additional floating-point instructions"], ["Zkt", "Data-independent execution latency"]] },
+      { title: "Cache-block operations", items: [["Zicbom", "Cache-block management"], ["Zicbop", "Cache-block prefetch"], ["Zicboz", "Cache-block zero"], ["Zic64b", "64-byte cache blocks"]] },
+      { title: "Memory attributes (profile-defined names)", items: [["Ziccif", "Instruction fetch and atomicity in main memory"], ["Ziccrse", "LR/SC forward-progress guarantee (RsrvEventual)"], ["Ziccamoa", "All AMOs in main memory"], ["Zicclsm", "Misaligned loads/stores supported"], ["Za128rs", "Reservation sets at most 128 bytes"], ["Za64rs", "Reservation sets at most 64 bytes"]] },
+      { title: "Vector · pointer masking", items: [["V", "Vector extension"], ["Zvfhmin", "Minimal vector half precision"], ["Zvbb", "Vector basic bit manipulation"], ["Zvkt", "Vector data-independent execution latency"], ["Supm", "U-mode pointer masking"], ["Ssnpm", "S-mode pointer-masking control"]] },
+      { title: "Privileged (S mode)", items: [["Ss1p13", "Privileged spec 1.13"], ["Svbare", "satp Bare mode"], ["Sv39", "39-bit virtual memory"], ["Svade", "A/D bits → page fault"], ["Ssccptr", "Hardware page-table reads"], ["Sstvecd", "stvec Direct mode"], ["Sstvala", "stval written with required values"], ["Sscounterenw", "Writable scounteren"], ["Svpbmt", "Page-based memory types"], ["Svinval", "Fine-grained TLB invalidation"], ["Svnapot", "NAPOT translation contiguity"], ["Sstc", "S-mode timer interrupts"], ["Sscofpmf", "Counter overflow and filtering"], ["Ssu64xl", "UXLEN=64 support"], ["Sha", "Augmented hypervisor (includes H)"]] },
+    ],
+    // Extensions satisfied automatically by another one: Za64rs is a stricter condition than Za128rs
+    IMPLICATIONS: { Za128rs: ["Za64rs"] },
+    PRESETS: {
+      none: { base: "RV64I", extensions: [] },
+      rv32imc: { base: "RV32I", extensions: ["M", "C", "Zicsr"] },
+      rv64gc: { base: "RV64I", extensions: ["M", "A", "F", "D", "C", "Zicsr", "Zifencei"] },
+      rva20: { base: "RV64I", extensions: RVA20U64_MANDATORY.concat(["Zifencei", "Svbare", "Sv39", "Svade", "Ssccptr", "Sstvecd", "Sstvala"]) },
+      rva22: { base: "RV64I", extensions: RVA22U64_MANDATORY.concat(RVA22S64_PRIVILEGED) },
+      rva23: { base: "RV64I", extensions: RVA23U64_MANDATORY.concat(RVA23S64_PRIVILEGED) },
+    },
+    // Superset explorer: what became mandatory at each step, and that step's options
+    STEPS: [
+      { name: "RVI20U64", mandatory: [], added: ["RV64I (incl. fence.tso)"], options: ["M", "A", "F", "D", "C", "Zifencei", "Zicntr", "Zihpm"],
+        description: "The generic unprivileged profile. It is the lowest common denominator a toolchain can target: only the base RV64I is mandatory. Misaligned loads and stores may not be supported." },
+      { name: "RVA20U64", mandatory: RVA20U64_MANDATORY, added: RVA20U64_MANDATORY, options: ["Zihpm"],
+        description: "The first application-processor profile. It essentially describes an RV64GC Linux board as-is, but gives names to memory properties those boards already had (Ziccif and others) and lists them as mandatory." },
+      { name: "RVA22U64", mandatory: RVA22U64_MANDATORY, added: ["Zihpm", "Za64rs", "Zihintpause", "Zba", "Zbb", "Zbs", "Zic64b", "Zicbom", "Zicbop", "Zicboz", "Zfhmin", "Zkt"], options: ["Zfh", "V", "Zkn", "Zks"],
+        description: "Bit manipulation (the B family), cache-block operations (CMO), half-precision conversions, and data-independent execution latency became mandatory. The reservation-set size requirement was tightened from 128 bytes to 64 bytes (Za64rs)." },
+      { name: "RVA23U64", mandatory: RVA23U64_MANDATORY, added: RVA23U64_NEW, options: ["Zvkng", "Zvksg", "Zabha", "Zacas", "Ziccamoc", "Zvbc", "Zama16b", "Zfh", "Zbc", "Zicfilp", "Zicfiss", "Zvfh", "Zfbfmin", "Zvfbfmin", "Zvfbfwma"],
+        description: "Vector (V) became mandatory, along with conditional operations, additional floating-point and compressed instructions, and pointer masking. Scalar crypto (Zkn, Zks) was dropped even from the options, and vector crypto became a localized option." },
+    ],
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Profile compatibility checker: click chips to toggle extensions; each profile is judged.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const data = window.RiscvProfileData;
+  const groupsElement = document.getElementById("checker-groups");
+  const resultsElement = document.getElementById("checker-results");
+  const isaStringElement = document.getElementById("checker-isa-string");
+  // In the ISA string, Z extensions are ordered by their related single-letter category (IMAFDQLCBKJTPVH)
+  const CATEGORY_ORDER = "IMAFDQLCBKJTPVH";
+  const SINGLE_LETTER_ORDER = "MAFDQCBV";
+  const selected = new Set();
+  let currentBase = "RV64I";
+
+  // Build the chips
+  groupsElement.innerHTML = data.EXTENSION_GROUPS.map((group) =>
+    '<div class="extension-group"><h4>' + group.title + '</h4><div class="chip-row">' +
+    group.items.map(([name, description]) => '<button class="extension-chip" data-extension="' + name + '" title="' + description + '">' + name + "</button>").join("") +
+    "</div></div>").join("");
+
+  // Build the result rows
+  resultsElement.innerHTML = data.PROFILES.map((profile, index) =>
+    '<div class="profile-row" data-index="' + index + '"><div class="row-head"><span class="profile-name">' + profile.name + '</span><span class="pill" data-role="status">—</span></div>' +
+    '<div class="progress-track"><div class="progress-fill" data-role="fill"></div></div><div class="missing-list" data-role="missing"></div></div>').join("");
+
+  function isSatisfied(extension) {
+    if (selected.has(extension)) return true;
+    const strongerExtensions = data.IMPLICATIONS[extension] || [];
+    return strongerExtensions.some((stronger) => selected.has(stronger));
+  }
+
+  function isaString() {
+    const letters = [...selected].filter((name) => name.length === 1).sort((first, second) => SINGLE_LETTER_ORDER.indexOf(first) - SINGLE_LETTER_ORDER.indexOf(second));
+    const zExtensions = [...selected].filter((name) => name.startsWith("Z")).sort((first, second) => {
+      const categoryDifference = CATEGORY_ORDER.indexOf(first[1].toUpperCase()) - CATEGORY_ORDER.indexOf(second[1].toUpperCase());
+      if (categoryDifference !== 0) return categoryDifference;
+      return first.localeCompare(second);
+    });
+    const sExtensions = [...selected].filter((name) => name.startsWith("S")).sort();
+    const prefix = currentBase.toLowerCase() + letters.join("").toLowerCase();
+    return [prefix].concat(zExtensions, sExtensions).map((part) => part.toLowerCase()).join("_");
+  }
+
+  function render() {
+    groupsElement.querySelectorAll(".extension-chip").forEach((chip) => {
+      const name = chip.dataset.extension;
+      chip.classList.toggle("on", selected.has(name));
+      chip.classList.toggle("implied", !selected.has(name) && isSatisfied(name));
+    });
+    const satisfiedNames = [];
+    data.PROFILES.forEach((profile, index) => {
+      const row = resultsElement.querySelector('[data-index="' + index + '"]');
+      const hasBase = currentBase === profile.base;
+      const missing = profile.mandatory.filter((extension) => !isSatisfied(extension));
+      const requiredCount = profile.mandatory.length + 1;
+      const satisfiedCount = requiredCount - missing.length - (hasBase ? 0 : 1);
+      const isCompatible = hasBase && missing.length === 0;
+      const fill = row.querySelector('[data-role="fill"]');
+      fill.style.width = (100 * satisfiedCount / requiredCount).toFixed(1) + "%";
+      fill.classList.toggle("complete", isCompatible);
+      const status = row.querySelector('[data-role="status"]');
+      status.className = "pill " + (isCompatible ? "ok" : "bad");
+      status.textContent = isCompatible ? "Compatible ✓" : (missing.length + (hasBase ? 0 : 1)) + " missing";
+      const missingElement = row.querySelector('[data-role="missing"]');
+      if (isCompatible) {
+        missingElement.textContent = "All " + requiredCount + " mandates met" + (profile.note ? " · " + profile.note : "");
+      } else {
+        const baseText = hasBase ? "" : "<b>base " + profile.base + "</b> ";
+        missingElement.innerHTML = "Missing: " + baseText + missing.map((name) => "<b>" + name + "</b>").join(" ");
+      }
+      if (isCompatible) satisfiedNames.push(profile.name);
+    });
+    isaStringElement.textContent = isaString();
+    document.getElementById("checker-count").textContent = selected.size;
+    document.getElementById("checker-satisfied").textContent = satisfiedNames.length ? satisfiedNames.join(", ") : "None";
+  }
+
+  groupsElement.addEventListener("click", (event) => {
+    const chip = event.target.closest(".extension-chip");
+    if (!chip) return;
+    const name = chip.dataset.extension;
+    if (selected.has(name)) selected.delete(name);
+    else selected.add(name);
+    render();
+  });
+
+  const baseControl = book.segmented("checker-base", (value) => { currentBase = value; render(); });
+
+  function applyPreset(presetName) {
+    const preset = data.PRESETS[presetName];
+    selected.clear();
+    preset.extensions.forEach((extension) => selected.add(extension));
+    baseControl.set(preset.base);
+    document.querySelectorAll("#checker-presets .button").forEach((button) => button.classList.toggle("primary", button.dataset.preset === presetName));
+    render();
+  }
+  document.getElementById("checker-presets").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-preset]");
+    if (button) applyPreset(button.dataset.preset);
+  });
+  applyPreset("rva23");
+})();
+
+/* ---------------------------------------------------------------------------
+   Superset explorer: draws RVI20U64 ⊂ RVA20U64 ⊂ RVA22U64 ⊂ RVA23U64 as nested boxes.
+   Coordinates are in viewBox (520 × 400) units. The outer a box, the later its profile.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const data = window.RiscvProfileData;
+  const svg = document.getElementById("superset-svg");
+  const detail = document.getElementById("superset-detail");
+  const namespace = "http://www.w3.org/2000/svg";
+  const AUTOPLAY_INTERVAL_MILLISECONDS = 2600;
+  const RING_INSET = 44;
+  const RING_STYLES = ["f-surface", "f-teal-soft", "f-violet-soft", "f-accent-soft"];
+  const VIEW_WIDTH = 520;
+  const VIEW_HEIGHT = 400;
+  let currentStep = 0;
+  let autoplayTimer = null;
+
+  // Draw from the outside (last step) inward so the inner boxes end up on top
+  const rings = [];
+  for (let stepIndex = data.STEPS.length - 1; stepIndex >= 0; stepIndex -= 1) {
+    const inset = (data.STEPS.length - 1 - stepIndex) * RING_INSET;
+    const group = document.createElementNS(namespace, "g");
+    const rectangle = document.createElementNS(namespace, "rect");
+    const attributes = { x: 10 + inset, y: 10 + inset, width: VIEW_WIDTH - 20 - inset * 2, height: VIEW_HEIGHT - 20 - inset * 2, rx: 16 };
+    Object.entries(attributes).forEach(([name, value]) => rectangle.setAttribute(name, value));
+    rectangle.setAttribute("class", "ring " + RING_STYLES[stepIndex]);
+    group.appendChild(rectangle);
+    const label = document.createElementNS(namespace, "text");
+    label.setAttribute("x", 26 + inset);
+    label.setAttribute("y", 36 + inset);
+    label.setAttribute("class", "t-mono");
+    label.setAttribute("style", "font-size:15px;font-weight:700");
+    label.textContent = data.STEPS[stepIndex].name;
+    group.appendChild(label);
+    const countLabel = document.createElementNS(namespace, "text");
+    countLabel.setAttribute("x", VIEW_WIDTH - 26 - inset);
+    countLabel.setAttribute("y", 36 + inset);
+    countLabel.setAttribute("text-anchor", "end");
+    countLabel.setAttribute("class", "t-faint");
+    countLabel.textContent = "mandatory " + data.STEPS[stepIndex].mandatory.length;
+    group.appendChild(countLabel);
+    group.addEventListener("click", (event) => { event.stopPropagation(); stopAutoplay(); stepControl.set(stepIndex); });
+    svg.appendChild(group);
+    rings[stepIndex] = rectangle;
+  }
+  // Write the base in the middle of the innermost box
+  const centerLabel = document.createElementNS(namespace, "text");
+  centerLabel.setAttribute("x", VIEW_WIDTH / 2);
+  centerLabel.setAttribute("y", VIEW_HEIGHT / 2 + 12);
+  centerLabel.setAttribute("text-anchor", "middle");
+  centerLabel.setAttribute("class", "t-dim");
+  centerLabel.textContent = "RV64I";
+  svg.appendChild(centerLabel);
+
+  function showStep(stepIndex) {
+    currentStep = stepIndex;
+    const step = data.STEPS[stepIndex];
+    rings.forEach((ring, index) => {
+      ring.classList.toggle("selected", index === stepIndex);
+      // Fade boxes outside the selected step to show they are "not there yet"
+      ring.style.fillOpacity = index > stepIndex ? "0.25" : "1";
+    });
+    const previousCount = stepIndex > 0 ? data.STEPS[stepIndex - 1].mandatory.length : 0;
+    const chipDelaySeconds = 0.05;
+    detail.innerHTML = "<h4>" + step.name + "</h4><p>" + step.description + '</p><div class="label">Newly mandatory at this step</div><div>' +
+      step.added.map((name, index) => '<span class="added-chip" style="animation-delay:' + (index * chipDelaySeconds).toFixed(2) + 's">' + name + "</span>").join("") +
+      '</div><div class="label">Options at this step</div><div>' +
+      step.options.map((name, index) => '<span class="added-chip option" style="animation-delay:' + (0.3 + index * chipDelaySeconds).toFixed(2) + 's">' + name + "</span>").join("") + "</div>";
+    document.getElementById("superset-total").textContent = step.mandatory.length;
+    document.getElementById("superset-added").textContent = "+" + (step.mandatory.length - previousCount);
+  }
+
+  const stepControl = book.segmented("superset-step", (value) => showStep(Number(value)));
+  const playButton = document.getElementById("superset-play");
+  function stopAutoplay() {
+    if (autoplayTimer) clearInterval(autoplayTimer);
+    autoplayTimer = null;
+    playButton.textContent = "Play";
+  }
+  function startAutoplay() {
+    stopAutoplay();
+    autoplayTimer = setInterval(() => stepControl.set((currentStep + 1) % data.STEPS.length), AUTOPLAY_INTERVAL_MILLISECONDS);
+    playButton.textContent = "Stop";
+  }
+  playButton.addEventListener("click", () => { if (autoplayTimer) stopAutoplay(); else startAutoplay(); });
+  document.querySelectorAll("#superset-step button").forEach((button) => button.addEventListener("click", stopAutoplay));
+})();
+
+/* ---------------------------------------------------------------------------
+   Binary portability animation: runs the same binary on three CPUs, one instruction at a time.
+   When a CPU meets an instruction from an extension it lacks, it stops with an illegal-instruction exception.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const canvas = document.getElementById("portability-canvas");
+  const description = document.getElementById("portability-description");
+  const NARROW_LAYOUT_WIDTH = 600;
+  const TRAP_FLASH_SPEED = 6;
+  const BASE_INSTRUCTIONS_PER_SECOND = 0.6;
+
+  // Extensions each CPU supports. The RVA22 CPU is assumed to have the RVA22U64 mandates, the RVA23 CPU the RVA23U64 mandates.
+  const RV64GC_EXTENSIONS = ["I", "M", "A", "F", "D", "C"];
+  const RVA22_EXTENSIONS = RV64GC_EXTENSIONS.concat(["Zba", "Zbb", "Zbs", "Zicboz", "Zfhmin"]);
+  const RVA23_EXTENSIONS = RVA22_EXTENSIONS.concat(["V", "Zicond", "Zfa", "Zcb"]);
+  const CPUS = [
+    { name: "RVA23 CPU", extensions: RVA23_EXTENSIONS },
+    { name: "RVA22 CPU", extensions: RVA22_EXTENSIONS },
+    { name: "RV64GC CPU", extensions: RV64GC_EXTENSIONS },
+  ];
+  // The instruction stream each build produces. extension is the extension the instruction belongs to.
+  const BUILDS = {
+    rva20: { title: "rva20u64 build", instructions: [["ld", "I"], ["mul", "M"], ["amoadd.w", "A"], ["fadd.d", "D"], ["c.addi", "C"], ["bnez", "I"]],
+      summary: "Built for RVA20, it runs on all three CPUs. But the vector unit of the RVA23 CPU sits idle." },
+    rva22: { title: "rva22u64 build", instructions: [["ld", "I"], ["mul", "M"], ["sh2add", "Zba"], ["cpop", "Zbb"], ["cbo.zero", "Zicboz"], ["fadd.d", "D"]],
+      summary: "With the RVA22 build, the RV64GC CPU stops at sh2add from Zba. The RVA23 CPU is a superset of RVA22, so it has no problem." },
+    rva23: { title: "rva23u64 build", instructions: [["ld", "I"], ["mul", "M"], ["sh2add", "Zba"], ["czero.eqz", "Zicond"], ["vsetvli", "V"], ["vle32.v", "V"], ["fadd.d", "D"]],
+      summary: "The RVA23 build raises an illegal-instruction exception the moment it reaches czero.eqz (Zicond) on the RVA22 CPU, and sh2add (Zba) on the RV64GC CPU." },
+    fmv: { title: "RVA20 + FMV build", instructions: [["ld", "I"], ["mul", "M"], ["hwprobe", "dispatch"], ["vsetvli | add", "V?"], ["vle32.v | lw", "V?"], ["fadd.d", "D"]],
+      summary: "The common code is compiled for RVA20, and only the hot functions in several versions. At startup, only CPUs where hwprobe reports V choose the vector version; the rest use the default version." },
+  };
+
+  let buildName = "rva23";
+  let progress = 0;
+  let instructionsPerSecond = BASE_INSTRUCTIONS_PER_SECOND * 3;
+  let flashTime = 0;
+
+  function cellOutcome(cpu, instruction) {
+    const [mnemonic, extension] = instruction;
+    if (extension === "dispatch") return { isSupported: true, text: cpu.extensions.includes("V") ? "use V" : "default" };
+    if (extension === "V?") {
+      const parts = mnemonic.split(" | ");
+      const hasVector = cpu.extensions.includes("V");
+      return { isSupported: true, text: hasVector ? parts[0] : parts[1] };
+    }
+    return { isSupported: cpu.extensions.includes(extension), text: mnemonic };
+  }
+  // For each CPU, the index of the first unsupported instruction (-1 if none)
+  function trapIndex(cpu) {
+    const instructions = BUILDS[buildName].instructions;
+    return instructions.findIndex((instruction) => !cellOutcome(cpu, instruction).isSupported);
+  }
+
+  function updateReadout() {
+    const instructions = BUILDS[buildName].instructions;
+    const executedCount = Math.floor(progress);
+    CPUS.forEach((cpu, cpuIndex) => {
+      const firstTrap = trapIndex(cpu);
+      const element = document.getElementById("portability-status-" + cpuIndex);
+      if (firstTrap >= 0 && executedCount > firstTrap) element.textContent = "SIGILL";
+      else if (executedCount >= instructions.length) element.textContent = "Done ✓";
+      else element.textContent = "Running";
+    });
+  }
+
+  function draw(context, width, height, colors) {
+    const build = BUILDS[buildName];
+    const instructions = build.instructions;
+    const isNarrow = width < NARROW_LAYOUT_WIDTH;
+    const executedCount = Math.floor(progress);
+    const fraction = progress - executedCount;
+    const padding = 12;
+    const headerSize = isNarrow ? 92 : 110;
+    // Wide screens: rows = CPUs, columns = instructions. Narrow screens: rows = instructions, columns = CPUs.
+    const rowCount = isNarrow ? instructions.length : CPUS.length;
+    const columnCount = isNarrow ? CPUS.length : instructions.length;
+    const topHeader = isNarrow ? 34 : 46;
+    const cellWidth = (width - padding * 2 - headerSize) / columnCount;
+    const cellHeight = (height - padding * 2 - topHeader) / rowCount;
+    const fontSize = isNarrow ? 11.5 : 12.5;
+
+    book.drawText(context, build.title, padding, padding + 2, { size: 12, bold: true, color: colors.faint, baseline: "top" });
+    // Headers
+    for (let column = 0; column < columnCount; column += 1) {
+      const centerX = padding + headerSize + cellWidth * (column + 0.5);
+      if (isNarrow) {
+        book.drawText(context, CPUS[column].name, centerX, padding + topHeader - 10, { size: 11.5, bold: true, color: colors.text, align: "center" });
+      } else {
+        const [mnemonic, extension] = instructions[column];
+        const isActiveColumn = column === executedCount;
+        book.drawText(context, mnemonic, centerX, padding + topHeader - 24, { size: fontSize, bold: true, mono: true, color: isActiveColumn ? colors.gold : colors.text, align: "center" });
+        book.drawText(context, extension === "dispatch" ? "FMV" : extension, centerX, padding + topHeader - 8, { size: 11, color: colors.faint, align: "center" });
+      }
+    }
+    for (let row = 0; row < rowCount; row += 1) {
+      const centerY = padding + topHeader + cellHeight * (row + 0.5);
+      if (isNarrow) {
+        const [mnemonic, extension] = instructions[row];
+        // On narrow screens, shorten two-way names like "vsetvli | add" so they stay inside the cell
+        const shortMnemonic = mnemonic.replace(" | ", "/");
+        book.drawText(context, shortMnemonic, padding, centerY - 7, { size: fontSize, bold: true, mono: true, color: row === executedCount ? colors.gold : colors.text });
+        book.drawText(context, extension === "dispatch" ? "FMV" : extension, padding, centerY + 9, { size: 10.5, color: colors.faint });
+      } else {
+        book.drawText(context, CPUS[row].name, padding, centerY, { size: 12.5, bold: true, color: colors.text });
+      }
+    }
+    // Cells
+    CPUS.forEach((cpu, cpuIndex) => {
+      const firstTrap = trapIndex(cpu);
+      instructions.forEach((instruction, instructionIndex) => {
+        const row = isNarrow ? instructionIndex : cpuIndex;
+        const column = isNarrow ? cpuIndex : instructionIndex;
+        const x = padding + headerSize + cellWidth * column + 3;
+        const y = padding + topHeader + cellHeight * row + 3;
+        const boxWidth = cellWidth - 6;
+        const boxHeight = cellHeight - 6;
+        const outcome = cellOutcome(cpu, instruction);
+        const isAfterTrap = firstTrap >= 0 && instructionIndex > firstTrap;
+        const isExecuted = instructionIndex < executedCount;
+        const isCurrent = instructionIndex === executedCount;
+        let fill = colors.surface;
+        let textColor = colors.faint;
+        let label = outcome.text;
+        if (isAfterTrap && isExecuted) { fill = colors.surface; textColor = colors.faint; label = "—"; }
+        else if (isExecuted && outcome.isSupported) { fill = colors.okSoft; textColor = colors.ok; label = "✓ " + outcome.text; }
+        else if (isExecuted && !outcome.isSupported) {
+          // Make the cell that trapped blink so it stands out
+          const pulse = 0.55 + 0.45 * Math.abs(Math.sin(flashTime * TRAP_FLASH_SPEED * 0.5));
+          context.globalAlpha = pulse;
+          fill = colors.badSoft; textColor = colors.bad; label = "✗ illegal";
+        }
+        book.roundedRectangle(context, x, y, boxWidth, boxHeight, 7);
+        context.fillStyle = fill;
+        context.fill();
+        if (isExecuted && !outcome.isSupported && !isAfterTrap) {
+          context.strokeStyle = colors.bad; context.lineWidth = 2; context.stroke();
+        }
+        context.globalAlpha = 1;
+        // The cell about to execute: gold border and a filling bar
+        const hasStopped = firstTrap >= 0 && instructionIndex > firstTrap;
+        if (isCurrent && !hasStopped) {
+          context.strokeStyle = colors.gold; context.lineWidth = 2; context.stroke();
+          context.fillStyle = colors.goldSoft;
+          context.fillRect(x + 2, y + boxHeight - 6, (boxWidth - 4) * fraction, 4);
+        }
+        const isCompact = boxWidth < 70;
+        const shownLabel = isCompact && label.length > 9 ? label.slice(0, 8) + "…" : label;
+        book.drawText(context, shownLabel, x + boxWidth / 2, y + boxHeight / 2, { size: isCompact ? 10.5 : 11.5, mono: true, bold: isExecuted, color: textColor, align: "center" });
+      });
+    });
+  }
+
+  const view = book.createCanvas(canvas, draw, { aspectRatio: 0.34, minimumHeight: 320, maximumHeight: 340 });
+
+  function describe() {
+    const build = BUILDS[buildName];
+    const executedCount = Math.floor(progress);
+    if (executedCount >= build.instructions.length) {
+      description.innerHTML = "<b>" + build.title + "</b> — " + build.summary;
+      return;
+    }
+    const [mnemonic, extension] = build.instructions[executedCount];
+    const extensionText = extension === "dispatch" ? "FMV resolver" : extension === "V?" ? "V or default version" : extension + " extension";
+    description.innerHTML = "<b>" + build.title + "</b> · Sending instruction " + (executedCount + 1) + ", <code>" + mnemonic + "</code> (" + extensionText + "), to the three CPUs.";
+  }
+
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    const instructionCount = BUILDS[buildName].instructions.length;
+    const endPause = 1.5;
+    progress += deltaSeconds * instructionsPerSecond;
+    flashTime += deltaSeconds;
+    // After reaching the end, pause briefly and then loop from the start
+    if (progress > instructionCount + endPause) progress = 0;
+    view.redraw();
+    updateReadout();
+    describe();
+  });
+
+  function restart() {
+    progress = 0;
+    flashTime = 0;
+    view.redraw();
+    updateReadout();
+    describe();
+  }
+  book.segmented("portability-target", (value) => { buildName = value; restart(); });
+  book.range("portability-speed", (value) => { instructionsPerSecond = BASE_INSTRUCTIONS_PER_SECOND * value; }, (value) => value + "×");
+  const playButton = document.getElementById("portability-play");
+  function syncPlayButton() { playButton.textContent = loop.isRunning() ? "Pause" : "Play"; }
+  playButton.addEventListener("click", () => {
+    if (loop.isRunning()) loop.stop();
+    else loop.start();
+    syncPlayButton();
+  });
+  document.getElementById("portability-restart").addEventListener("click", restart);
+  syncPlayButton();
+  restart();
+})();
+</script>
+</body>
+</html>

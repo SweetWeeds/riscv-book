@@ -1,0 +1,1269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 Registers and the Programmer's Model · RISC-V Book</title>
+<meta name="description" content="The state a RISC-V programmer sees: x0–x31 and pc, the always-zero x0, why there is no flags register, ABI names, the x1/x5 link registers and return-address-stack hints, a preview of the floating-point, vector, and CSR registers, RV32E, and byte-addressed little-endian memory, explored through figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Register explorer */
+  .register-explorer { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 820px) { .register-explorer { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); } }
+  .register-grid { display: grid; gap: 5px; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
+  .register-button { font: inherit; font-family: var(--mono); text-align: left; border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; cursor: pointer; color: var(--text); background: var(--bg-elev); line-height: 1.3; min-width: 0; transition: opacity 0.2s; }
+  .register-button .number { display: block; font-size: 10.5px; color: var(--text-faint); }
+  .register-button .name { font-weight: 700; font-size: 14px; }
+  .register-button.role-zero { background: var(--surface); }
+  .register-button.role-link { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  .register-button.role-pointer { background: var(--violet-soft); border-color: var(--violet); }
+  .register-button.role-temporary { background: var(--teal-soft); border-color: var(--teal); }
+  .register-button.role-saved { background: var(--ok-soft); border-color: var(--ok); }
+  .register-button.role-argument { background: var(--accent-soft); border-color: var(--accent); }
+  .register-button.is-dimmed { opacity: 0.25; }
+  .register-button.is-absent { opacity: 0.18; text-decoration: line-through; cursor: not-allowed; }
+  .register-button.selected { outline: 3px solid var(--accent-2); outline-offset: 1px; }
+  .register-detail { padding: 16px 18px; border-left: 1px solid var(--border); font-size: 15px; min-width: 0; }
+  @media (max-width: 819px) { .register-detail { border-left: 0; border-top: 1px solid var(--border); } }
+  .register-detail h4 { margin: 0 0 6px; font-size: 19px; font-family: var(--mono); }
+  .register-detail p { margin: 8px 0; color: var(--text-dim); }
+  .register-detail ul { margin: 6px 0 0; padding-left: 1.2em; color: var(--text-dim); font-size: 14px; }
+  .register-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .register-legend span { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); }
+  .register-legend .role-link { background: var(--accent-2-soft); }
+  .register-legend .role-pointer { background: var(--violet-soft); }
+  .register-legend .role-temporary { background: var(--teal-soft); }
+  .register-legend .role-saved { background: var(--ok-soft); }
+  .register-legend .role-argument { background: var(--accent-soft); }
+  .register-legend .role-zero { background: var(--surface); }
+  /* Memory visualization */
+  .memory-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  .memory-byte { border: 1px solid var(--border); border-radius: 8px; padding: 6px 2px; text-align: center; font-family: var(--mono); background: var(--bg-elev); min-width: 0; transition: background 0.3s, border-color 0.3s; }
+  .memory-byte .address { display: block; font-size: 10px; color: var(--text-faint); }
+  .memory-byte .byte-value { display: block; font-size: 15px; font-weight: 700; }
+  .memory-byte .significance { display: block; font-size: 10px; color: var(--accent-2); min-height: 14px; }
+  .memory-byte.is-written { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  .memory-byte.is-read { background: var(--accent-soft); border-color: var(--accent); }
+  .register-bits { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--canvas-bg); border: 1px solid var(--border); }
+  .register-bits .extended { color: var(--accent-2); font-weight: 700; }
+  .register-bits .loaded { color: var(--accent); font-weight: 700; }
+  .control input.hex-input { width: 150px; }
+  /* x0 magic */
+  .pseudo-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pseudo-row .button { font-family: var(--mono); font-size: 13px; padding: 5px 10px; }
+  .pseudo-row .button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .expansion-list { display: grid; gap: 12px; margin-top: 14px; }
+  .expansion-item { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--canvas-bg); min-width: 0; }
+  .expansion-item .assembly { font-family: var(--mono); font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+  .expansion-item .assembly-abi { font-family: var(--mono); font-size: 13px; color: var(--text-dim); }
+  .bitfield .field.zero-register { background: var(--accent-2-soft); box-shadow: inset 0 0 0 2px var(--accent-2); }
+  .expansion-scroll { overflow-x: auto; }
+  .expansion-scroll .bitfield { min-width: 520px; }
+</style>
+</head>
+<body data-chapter="registers">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 03</div>
+    <h1>Registers and the Programmer's Model</h1>
+    <p class="lead">The CPU that an assembly programmer or a compiler sees is surprisingly simple: <strong>32 integer registers, one pc, and byte-addressed memory</strong>. That is all. There are no condition flags, no dedicated stack register, no accumulator. In this chapter we take apart the <b>programmer's model</b> of the RISC-V base ISA piece by piece, and see how its most unusual register, x0, produces a whole family of instructions “for free.”</p>
+    <ul class="objectives">
+      <li>Describe, with a diagram, the unprivileged state made up of x0–x31, pc, and XLEN.</li>
+      <li>Know why x0 is always zero, and the pseudoinstructions it makes possible (nop·mv·neg·j·ret …).</li>
+      <li>Compare the pros and cons of having no condition-flags register against x86 and Arm.</li>
+      <li>Distinguish the ABI names zero·ra·sp·gp·tp·t·s·a and their roles.</li>
+      <li>Read the x1/x5 link-register rules for return-address-stack (RAS) hints.</li>
+      <li>Know when the f and v registers and CSRs appear, and why RV32E keeps only 16 registers.</li>
+      <li>Experiment hands-on with byte addressing, little-endian order, alignment, and address-space wraparound.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Unpriv · RV32I Programmers' Model</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Unpriv · Introduction (Memory)</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Unpriv · RV32E/RV64E</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">psABI · Register Convention</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="programmers-model">
+    <h2>The Programmer-Visible State: x0–x31 and pc</h2>
+    <p>The specification sums up the unprivileged state of the base integer ISA in a single table. <b>Thirty-two integer registers, x0 through x31</b>, are each XLEN bits wide (32 for RV32I, 64 for RV64I). Add <b>a pc that holds the address of the current instruction</b>, and that is everything.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 410" role="img" aria-label="The 32 integer registers x0 through x31 and the pc">
+        <text x="40" y="30" class="t t-bold">Integer register file</text>
+        <text x="40" y="48" class="t-faint" style="font-family:var(--mono)">XLEN-1</text><text x="380" y="48" text-anchor="end" class="t-faint" style="font-family:var(--mono)">0</text>
+        <text x="420" y="48" class="t-faint" style="font-family:var(--mono)">XLEN-1</text><text x="760" y="48" text-anchor="end" class="t-faint" style="font-family:var(--mono)">0</text>
+        <rect x="40" y="56" width="340" height="16" rx="3" class="f-surface"/><text x="48" y="68.5" class="t-mono" style="font-size:11.5px">x0</text><text x="88" y="68.5" class="t-dim" style="font-size:11.5px">zero</text><text x="372" y="68.5" text-anchor="end" class="t-faint" style="font-size:11px;font-family:var(--mono)">0000 … 0000 (fixed)</text>
+        <rect x="40" y="74" width="340" height="16" rx="3" class="f-gold-soft"/><text x="48" y="86.5" class="t-mono" style="font-size:11.5px">x1</text><text x="88" y="86.5" class="t-dim" style="font-size:11.5px">ra</text>
+        <rect x="40" y="92" width="340" height="16" rx="3" class="f-violet-soft"/><text x="48" y="104.5" class="t-mono" style="font-size:11.5px">x2</text><text x="88" y="104.5" class="t-dim" style="font-size:11.5px">sp</text>
+        <rect x="40" y="110" width="340" height="16" rx="3" class="f-violet-soft"/><text x="48" y="122.5" class="t-mono" style="font-size:11.5px">x3</text><text x="88" y="122.5" class="t-dim" style="font-size:11.5px">gp</text>
+        <rect x="40" y="128" width="340" height="16" rx="3" class="f-violet-soft"/><text x="48" y="140.5" class="t-mono" style="font-size:11.5px">x4</text><text x="88" y="140.5" class="t-dim" style="font-size:11.5px">tp</text>
+        <rect x="40" y="146" width="340" height="16" rx="3" class="f-teal-soft"/><text x="48" y="158.5" class="t-mono" style="font-size:11.5px">x5</text><text x="88" y="158.5" class="t-dim" style="font-size:11.5px">t0</text>
+        <rect x="40" y="164" width="340" height="16" rx="3" class="f-teal-soft"/><text x="48" y="176.5" class="t-mono" style="font-size:11.5px">x6</text><text x="88" y="176.5" class="t-dim" style="font-size:11.5px">t1</text>
+        <rect x="40" y="182" width="340" height="16" rx="3" class="f-teal-soft"/><text x="48" y="194.5" class="t-mono" style="font-size:11.5px">x7</text><text x="88" y="194.5" class="t-dim" style="font-size:11.5px">t2</text>
+        <rect x="40" y="200" width="340" height="16" rx="3" class="f-ok-soft"/><text x="48" y="212.5" class="t-mono" style="font-size:11.5px">x8</text><text x="88" y="212.5" class="t-dim" style="font-size:11.5px">s0/fp</text>
+        <rect x="40" y="218" width="340" height="16" rx="3" class="f-ok-soft"/><text x="48" y="230.5" class="t-mono" style="font-size:11.5px">x9</text><text x="88" y="230.5" class="t-dim" style="font-size:11.5px">s1</text>
+        <rect x="40" y="236" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="248.5" class="t-mono" style="font-size:11.5px">x10</text><text x="88" y="248.5" class="t-dim" style="font-size:11.5px">a0</text>
+        <rect x="40" y="254" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="266.5" class="t-mono" style="font-size:11.5px">x11</text><text x="88" y="266.5" class="t-dim" style="font-size:11.5px">a1</text>
+        <rect x="40" y="272" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="284.5" class="t-mono" style="font-size:11.5px">x12</text><text x="88" y="284.5" class="t-dim" style="font-size:11.5px">a2</text>
+        <rect x="40" y="290" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="302.5" class="t-mono" style="font-size:11.5px">x13</text><text x="88" y="302.5" class="t-dim" style="font-size:11.5px">a3</text>
+        <rect x="40" y="308" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="320.5" class="t-mono" style="font-size:11.5px">x14</text><text x="88" y="320.5" class="t-dim" style="font-size:11.5px">a4</text>
+        <rect x="40" y="326" width="340" height="16" rx="3" class="f-accent-soft"/><text x="48" y="338.5" class="t-mono" style="font-size:11.5px">x15</text><text x="88" y="338.5" class="t-dim" style="font-size:11.5px">a5</text>
+        <rect x="420" y="56" width="340" height="16" rx="3" class="f-accent-soft"/><text x="428" y="68.5" class="t-mono" style="font-size:11.5px">x16</text><text x="468" y="68.5" class="t-dim" style="font-size:11.5px">a6</text>
+        <rect x="420" y="74" width="340" height="16" rx="3" class="f-accent-soft"/><text x="428" y="86.5" class="t-mono" style="font-size:11.5px">x17</text><text x="468" y="86.5" class="t-dim" style="font-size:11.5px">a7</text>
+        <rect x="420" y="92" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="104.5" class="t-mono" style="font-size:11.5px">x18</text><text x="468" y="104.5" class="t-dim" style="font-size:11.5px">s2</text>
+        <rect x="420" y="110" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="122.5" class="t-mono" style="font-size:11.5px">x19</text><text x="468" y="122.5" class="t-dim" style="font-size:11.5px">s3</text>
+        <rect x="420" y="128" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="140.5" class="t-mono" style="font-size:11.5px">x20</text><text x="468" y="140.5" class="t-dim" style="font-size:11.5px">s4</text>
+        <rect x="420" y="146" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="158.5" class="t-mono" style="font-size:11.5px">x21</text><text x="468" y="158.5" class="t-dim" style="font-size:11.5px">s5</text>
+        <rect x="420" y="164" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="176.5" class="t-mono" style="font-size:11.5px">x22</text><text x="468" y="176.5" class="t-dim" style="font-size:11.5px">s6</text>
+        <rect x="420" y="182" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="194.5" class="t-mono" style="font-size:11.5px">x23</text><text x="468" y="194.5" class="t-dim" style="font-size:11.5px">s7</text>
+        <rect x="420" y="200" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="212.5" class="t-mono" style="font-size:11.5px">x24</text><text x="468" y="212.5" class="t-dim" style="font-size:11.5px">s8</text>
+        <rect x="420" y="218" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="230.5" class="t-mono" style="font-size:11.5px">x25</text><text x="468" y="230.5" class="t-dim" style="font-size:11.5px">s9</text>
+        <rect x="420" y="236" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="248.5" class="t-mono" style="font-size:11.5px">x26</text><text x="468" y="248.5" class="t-dim" style="font-size:11.5px">s10</text>
+        <rect x="420" y="254" width="340" height="16" rx="3" class="f-ok-soft"/><text x="428" y="266.5" class="t-mono" style="font-size:11.5px">x27</text><text x="468" y="266.5" class="t-dim" style="font-size:11.5px">s11</text>
+        <rect x="420" y="272" width="340" height="16" rx="3" class="f-teal-soft"/><text x="428" y="284.5" class="t-mono" style="font-size:11.5px">x28</text><text x="468" y="284.5" class="t-dim" style="font-size:11.5px">t3</text>
+        <rect x="420" y="290" width="340" height="16" rx="3" class="f-teal-soft"/><text x="428" y="302.5" class="t-mono" style="font-size:11.5px">x29</text><text x="468" y="302.5" class="t-dim" style="font-size:11.5px">t4</text>
+        <rect x="420" y="308" width="340" height="16" rx="3" class="f-teal-soft"/><text x="428" y="320.5" class="t-mono" style="font-size:11.5px">x30</text><text x="468" y="320.5" class="t-dim" style="font-size:11.5px">t5</text>
+        <rect x="420" y="326" width="340" height="16" rx="3" class="f-teal-soft"/><text x="428" y="338.5" class="t-mono" style="font-size:11.5px">x31</text><text x="468" y="338.5" class="t-dim" style="font-size:11.5px">t6</text>
+        <rect x="40" y="356" width="340" height="22" rx="4" class="f-elev"/>
+        <text x="48" y="372" class="t-mono t-bold" style="font-size:12px">pc</text>
+        <text x="88" y="372" class="t-dim" style="font-size:12px">Address of the instruction now executing</text>
+        <g transform="translate(420,352)" style="font-size:12px">
+          <rect width="12" height="12" class="f-accent-soft"/><text x="17" y="10" class="t-dim" style="font-size:12px">Arg/return</text>
+          <rect x="86" width="12" height="12" class="f-ok-soft"/><text x="103" y="10" class="t-dim" style="font-size:12px">Saved (s)</text>
+          <rect x="160" width="12" height="12" class="f-teal-soft"/><text x="177" y="10" class="t-dim" style="font-size:12px">Temp (t)</text>
+          <rect x="236" width="12" height="12" class="f-violet-soft"/><text x="253" y="10" class="t-dim" style="font-size:12px">Pointer</text>
+          <rect x="0" y="22" width="12" height="12" class="f-gold-soft"/><text x="17" y="32" class="t-dim" style="font-size:12px">Ret. addr.</text>
+          <rect x="86" y="22" width="12" height="12" class="f-surface"/><text x="103" y="32" class="t-dim" style="font-size:12px">Always 0</text>
+          <text x="160" y="32" class="t-faint" style="font-size:12px">Colors: ABI convention, not hardware</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 3-1.</b> The unprivileged state of the base integer ISA. To the hardware, x1–x31 are identical general-purpose registers; only x0 has every bit hardwired to 0. The roles shown in color (ra, sp, a0 …) are an agreement made by the calling convention (ABI), not by the ISA.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“There is no dedicated stack pointer or subroutine return address link register in the Base Integer ISA; the instruction encoding allows any x register to be used for these purposes. However, the standard software calling convention uses register x1 to hold the return address for a call, with register x5 available as an alternate link register.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I — Programmers' Model for Base Integer ISA</a></p></div>
+
+    <h3>Why 32, and why are the 5-bit fields fixed in place?</h3>
+    <p>With 32 registers, a register field is 5 bits wide. The spec's commentary concedes that 16 registers would be enough for compiled integer code, but explains why it chose 32 anyway: a complete ISA with 16 registers cannot be squeezed into 16-bit instructions using a three-address format (rd, rs1, rs2), and the designers wanted to avoid awkward lengths such as 24 bits. Once 32-bit instructions were chosen, supporting 32 registers came easily, and a large register count also helps high-performance code using techniques such as loop unrolling and software pipelining.</p>
+    <p>Even more important is <b>where the fields sit</b>. In every format, rs1, rs2, and rd occupy the same bit positions. That lets the hardware start reading the register file before it has fully decoded what kind of instruction it is looking at. Instruction formats are covered in detail in <a href="encoding.html">Chapter 4</a>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="Diagram showing that the rs1, rs2, and rd fields sit in the same positions in all six instruction formats">
+        <rect x="280" y="50" width="100" height="246" rx="6" fill="none" stroke="var(--teal)" stroke-width="1.6" stroke-dasharray="6 4"/>
+        <rect x="380" y="50" width="100" height="246" rx="6" fill="none" stroke="var(--teal)" stroke-width="1.6" stroke-dasharray="6 4"/>
+        <rect x="540" y="50" width="100" height="246" rx="6" fill="none" stroke="var(--teal)" stroke-width="1.6" stroke-dasharray="6 4"/>
+        <g style="font-family:var(--mono)">
+          <text x="150" y="42" text-anchor="middle" class="t-faint">31</text><text x="290" y="42" text-anchor="middle" class="t-faint">24</text><text x="390" y="42" text-anchor="middle" class="t-faint">19</text><text x="550" y="42" text-anchor="middle" class="t-faint">11</text><text x="630" y="42" text-anchor="middle" class="t-faint">7</text><text x="770" y="42" text-anchor="middle" class="t-faint">0</text>
+        </g>
+        <text x="124" y="78" text-anchor="end" class="t t-bold">R-type</text>
+        <rect x="140" y="58" width="140" height="30" rx="3" class="f-violet-soft"/><text x="210.0" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">funct7</text>
+        <rect x="280" y="58" width="100" height="30" rx="3" class="f-teal-soft"/><text x="330.0" y="78" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs2</text>
+        <rect x="380" y="58" width="100" height="30" rx="3" class="f-teal-soft"/><text x="430.0" y="78" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs1</text>
+        <rect x="480" y="58" width="60" height="30" rx="3" class="f-violet-soft"/><text x="510.0" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+        <rect x="540" y="58" width="100" height="30" rx="3" class="f-teal-soft"/><text x="590.0" y="78" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rd</text>
+        <rect x="640" y="58" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="124" y="118" text-anchor="end" class="t t-bold">I-type</text>
+        <rect x="140" y="98" width="240" height="30" rx="3" class="f-gold-soft"/><text x="260.0" y="118" text-anchor="middle" class="t-mono" style="font-size:12px">imm[11:0]</text>
+        <rect x="380" y="98" width="100" height="30" rx="3" class="f-teal-soft"/><text x="430.0" y="118" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs1</text>
+        <rect x="480" y="98" width="60" height="30" rx="3" class="f-violet-soft"/><text x="510.0" y="118" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+        <rect x="540" y="98" width="100" height="30" rx="3" class="f-teal-soft"/><text x="590.0" y="118" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rd</text>
+        <rect x="640" y="98" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="118" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="124" y="158" text-anchor="end" class="t t-bold">S-type</text>
+        <rect x="140" y="138" width="140" height="30" rx="3" class="f-gold-soft"/><text x="210.0" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">imm[11:5]</text>
+        <rect x="280" y="138" width="100" height="30" rx="3" class="f-teal-soft"/><text x="330.0" y="158" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs2</text>
+        <rect x="380" y="138" width="100" height="30" rx="3" class="f-teal-soft"/><text x="430.0" y="158" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs1</text>
+        <rect x="480" y="138" width="60" height="30" rx="3" class="f-violet-soft"/><text x="510.0" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+        <rect x="540" y="138" width="100" height="30" rx="3" class="f-gold-soft"/><text x="590.0" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">imm[4:0]</text>
+        <rect x="640" y="138" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="158" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="124" y="198" text-anchor="end" class="t t-bold">B-type</text>
+        <rect x="140" y="178" width="140" height="30" rx="3" class="f-gold-soft"/><text x="210.0" y="198" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+        <rect x="280" y="178" width="100" height="30" rx="3" class="f-teal-soft"/><text x="330.0" y="198" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs2</text>
+        <rect x="380" y="178" width="100" height="30" rx="3" class="f-teal-soft"/><text x="430.0" y="198" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rs1</text>
+        <rect x="480" y="178" width="60" height="30" rx="3" class="f-violet-soft"/><text x="510.0" y="198" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+        <rect x="540" y="178" width="100" height="30" rx="3" class="f-gold-soft"/><text x="590.0" y="198" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+        <rect x="640" y="178" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="198" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="124" y="238" text-anchor="end" class="t t-bold">U-type</text>
+        <rect x="140" y="218" width="400" height="30" rx="3" class="f-gold-soft"/><text x="340.0" y="238" text-anchor="middle" class="t-mono" style="font-size:12px">imm[31:12]</text>
+        <rect x="540" y="218" width="100" height="30" rx="3" class="f-teal-soft"/><text x="590.0" y="238" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rd</text>
+        <rect x="640" y="218" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="238" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="124" y="278" text-anchor="end" class="t t-bold">J-type</text>
+        <rect x="140" y="258" width="400" height="30" rx="3" class="f-gold-soft"/><text x="340.0" y="278" text-anchor="middle" class="t-mono" style="font-size:12px">imm[20|10:1|11|19:12]</text>
+        <rect x="540" y="258" width="100" height="30" rx="3" class="f-teal-soft"/><text x="590.0" y="278" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">rd</text>
+        <rect x="640" y="258" width="140" height="30" rx="3" class="f-accent-soft"/><text x="710.0" y="278" text-anchor="middle" class="t-mono" style="font-size:12px">opcode</text>
+        <text x="330" y="318" text-anchor="middle" class="t-teal">rs2 [24:20]</text>
+        <text x="430" y="318" text-anchor="middle" class="t-teal">rs1 [19:15]</text>
+        <text x="590" y="318" text-anchor="middle" class="t-teal">rd [11:7]</text>
+      </svg></div>
+      <figcaption><b>Figure 3-2.</b> The six 32-bit instruction formats. The register fields (teal) inside the dashed columns never move, whatever the format. Being 5 bits wide, they can name x0–x31. In RV32E, the values that would name x16–x31 are reserved.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="x0">
+    <h2>x0: The Register That Is Always Zero</h2>
+    <p>The spec defines it in one line: “Register x0 is hardwired with all bits equal to 0.” Reading x0 always yields 0, and any result written to x0 is simply thrown away. An entire register is dedicated to the constant 0, and in return the ISA gets much smaller. Since x0 can be used wherever a 0 is needed, there is no need for separate “register copy,” “negate,” “unconditional jump,” or “branch if compared with zero” instructions. The assembler just gives these idioms names as <span class="term">pseudoinstructions</span><span class="english">(pseudo-ops)</span>.</p>
+
+    <div class="sim" id="alu-animation-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Data Flow Between the Registers and the ALU</h3></div>
+      <div class="sim-view"><canvas id="alu-canvas" aria-label="Animation of register values flowing into the ALU, being computed, and returning to the destination register"></canvas></div>
+      <div class="step-description" id="alu-description">For each instruction, the source register values flow into the ALU and the result returns to the destination register.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Playback</span><div class="button-row"><button class="button primary" id="alu-play-button">Pause</button><button class="button" id="alu-next-button">Next instruction</button></div></div>
+        <label class="control"><span>Speed <output id="alu-speed-output"></output></span><input type="range" id="alu-speed" min="1" max="4" value="2"></label>
+      </div>
+      <div class="sim-note">Watch the fourth instruction, <code>add zero, a1, a2</code>. The ALU computes 12 and sends it to x0, yet x0 stays 0. That is exactly why you make x0 the destination when you want to discard a result (for example, a jump that does not need a return address).</div>
+    </div>
+
+    <p>The table below lists the most common pseudoinstructions built on x0. All of them are standard expansions found in the spec's instruction descriptions or in the assembly programmer's manual.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Pseudoinstruction</th><th>Actual instruction</th><th>Role of x0</th></tr></thead>
+      <tbody>
+        <tr><td>nop</td><td><code>addi x0, x0, 0</code></td><td>Reads and writes x0 → no effect at all</td></tr>
+        <tr><td>li rd, imm</td><td><code>addi rd, x0, imm</code></td><td>0 + immediate (when it fits in 12 bits)</td></tr>
+        <tr><td>mv rd, rs</td><td><code>addi rd, rs, 0</code></td><td>(uses an immediate 0 instead of x0)</td></tr>
+        <tr><td>neg rd, rs</td><td><code>sub rd, x0, rs</code></td><td>0 − rs</td></tr>
+        <tr><td>snez rd, rs</td><td><code>sltu rd, x0, rs</code></td><td>0 &lt;u rs ⇔ rs ≠ 0</td></tr>
+        <tr><td>beqz rs, L</td><td><code>beq rs, x0, L</code></td><td>Compare with 0</td></tr>
+        <tr><td>bgtz rs, L</td><td><code>blt x0, rs, L</code></td><td>0 &lt; rs</td></tr>
+        <tr><td>j L</td><td><code>jal x0, L</code></td><td>Discards the return address</td></tr>
+        <tr><td>jr rs</td><td><code>jalr x0, 0(rs)</code></td><td>Discards the return address</td></tr>
+        <tr><td>ret</td><td><code>jalr x0, 0(x1)</code></td><td>Discards the return address, jumps to ra</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="x0-magic-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>x0 Magic: Expanding Pseudoinstructions</h3></div>
+      <div class="sim-pad">
+        <div class="pseudo-row" id="pseudo-buttons"></div>
+        <div class="control wide" style="margin-top:14px"><span>Type your own (one line the riscv.js assembler understands)</span><input type="text" id="pseudo-input" value="neg a0, a1" spellcheck="false" autocomplete="off" aria-label="One line of assembly"></div>
+        <div class="expansion-list" id="pseudo-expansion"></div>
+      </div>
+      <div class="step-description" id="pseudo-description"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Actual instructions</span><span class="value" id="pseudo-count">—</span></div>
+        <div class="stat"><span class="key">Register fields naming x0</span><span class="value" id="pseudo-zero-count">—</span></div>
+        <div class="stat"><span class="key">Machine code</span><span class="value" id="pseudo-machine">—</span></div>
+      </div>
+      <div class="sim-note">Fields with a gold border hold the value 0, that is, register fields that name x0. Compare <code>li a0, 5</code> with <code>li a0, 0x12345678</code>. A small constant is added to x0 in a single instruction, but for a large constant <code>lui</code> builds the upper bits directly, so x0 is not needed.</div>
+    </div>
+
+    <div class="callout deep"><strong>Instructions with rd = x0 become HINT space</strong><p>An instruction that writes x0 discards its result, so it does not change architectural state. Apart from the canonical <code>nop</code> (<code>addi x0, x0, 0</code>), the spec designates many of these encodings as <b>HINTs</b>, reserved for performance hints. For example, Zihintpause's <code>pause</code> uses a <code>fence</code> encoding with an empty successor set (succ=0), and Zicbop's prefetches use rd=x0 variants of <code>ori</code>. On older cores that do not know a hint, it simply behaves like a nop, so compatibility is preserved.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="no-flags">
+    <h2>There Is No Flags Register</h2>
+    <p>x86 and Arm have a <span class="term">condition code</span> register that records properties of a comparison or arithmetic result: whether it was zero, negative, produced a carry, or overflowed. Branch instructions read those flags. RISC-V has <b>no</b> such register. Instead, a branch instruction compares two registers directly.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="How x86, Arm, and RISC-V compare and branch">
+        <defs><marker id="flags-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <!-- x86 -->
+        <g transform="translate(10,10)">
+          <rect width="270" height="280" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t t-bold">x86-64</text>
+          <rect x="20" y="46" width="230" height="34" rx="8" class="f-surface"/><text x="135" y="68" text-anchor="middle" class="t-mono">cmp  eax, ebx</text>
+          <path d="M135 82 V112" class="s-accent flow-dash" marker-end="url(#flags-arrow)"/>
+          <rect x="20" y="116" width="230" height="56" rx="8" class="f-warn-soft"/>
+          <text x="135" y="138" text-anchor="middle" class="t-warn">EFLAGS (hidden state)</text>
+          <text x="135" y="160" text-anchor="middle" class="t-mono" style="font-size:12px">CF · ZF · SF · OF · …</text>
+          <path d="M135 174 V204" class="s-accent flow-dash" marker-end="url(#flags-arrow)"/>
+          <rect x="20" y="208" width="230" height="34" rx="8" class="f-surface"/><text x="135" y="230" text-anchor="middle" class="t-mono">jl   label</text>
+          <text x="135" y="266" text-anchor="middle" class="t-faint">Most arithmetic ops also set flags</text>
+        </g>
+        <!-- Arm -->
+        <g transform="translate(295,10)">
+          <rect width="270" height="280" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t t-bold">Arm A64</text>
+          <rect x="20" y="46" width="230" height="34" rx="8" class="f-surface"/><text x="135" y="68" text-anchor="middle" class="t-mono">cmp  x0, x1</text>
+          <path d="M135 82 V112" class="s-accent flow-dash" marker-end="url(#flags-arrow)"/>
+          <rect x="20" y="116" width="230" height="56" rx="8" class="f-warn-soft"/>
+          <text x="135" y="138" text-anchor="middle" class="t-warn">NZCV (hidden state)</text>
+          <text x="135" y="160" text-anchor="middle" class="t-mono" style="font-size:12px">N · Z · C · V</text>
+          <path d="M135 174 V204" class="s-accent flow-dash" marker-end="url(#flags-arrow)"/>
+          <rect x="20" y="208" width="230" height="34" rx="8" class="f-surface"/><text x="135" y="230" text-anchor="middle" class="t-mono">b.lt label</text>
+          <text x="135" y="266" text-anchor="middle" class="t-faint">Only s-suffixed ops (adds) set flags</text>
+        </g>
+        <!-- RISC-V -->
+        <g transform="translate(580,10)">
+          <rect width="270" height="280" rx="14" class="f-accent-soft"/>
+          <text x="135" y="28" text-anchor="middle" class="t t-bold">RISC-V</text>
+          <rect x="20" y="46" width="230" height="56" rx="8" class="f-elev"/>
+          <text x="135" y="68" text-anchor="middle" class="t-mono">blt  a0, a1, label</text>
+          <text x="135" y="90" text-anchor="middle" class="t-faint">Compare and branch in one</text>
+          <rect x="20" y="116" width="230" height="56" rx="8" fill="none" stroke="var(--text-faint)" stroke-dasharray="5 4"/>
+          <text x="135" y="140" text-anchor="middle" class="t-dim">No flags</text>
+          <text x="135" y="160" text-anchor="middle" class="t-faint">No hidden state</text>
+          <rect x="20" y="186" width="230" height="56" rx="8" class="f-elev"/>
+          <text x="135" y="208" text-anchor="middle" class="t-mono">slt  t0, a0, a1</text>
+          <text x="135" y="230" text-anchor="middle" class="t-faint">Need the result? Put it in a register</text>
+          <text x="135" y="266" text-anchor="middle" class="t-faint">Results live in visible registers</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 3-3.</b> Compare and branch. x86 and Arm leave the comparison result in a hidden flags register, which the following branch reads (the moving dashed line). RISC-V fuses compare and branch into one instruction; when the comparison result itself is needed, <code>slt</code> writes a 0 or 1 into an ordinary register.</figcaption>
+    </figure>
+
+    <p>The spec's commentary gives several reasons for this decision. A combined compare-and-branch instruction fits a regular pipeline, <b>needs no extra condition-code state or temporary register</b>, and reduces both static code size and instruction-fetch traffic. Because the branch shows up early in the instruction stream, it can also be predicted early. Flags are especially troublesome in out-of-order cores: if nearly every instruction writes the flags, the flags must be renamed just like registers.</p>
+    <p>There is a price. Finding out about a carry or an overflow takes extra instructions. The spec argues the cost is small and gives examples of its own.</p>
+    <div class="codebox" data-title="Overflow-check examples from the spec (Volume I, Integer Computational Instructions)" id="overflow-code"></div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“This design was motivated by the observation that a combined compare-and-branch instruction fits into a regular pipeline, avoids additional condition code state or use of a temporary register, and reduces static code size and dynamic instruction fetch traffic.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I — Conditional Branches</a></p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="abi-names">
+    <h2>ABI Names and Roles</h2>
+    <p>To the hardware, x10 and x18 are the same kind of register. But for separately compiled functions to call one another, they must agree on “where do the arguments go, and which registers must still hold their values after a call?” That agreement is the <b>calling convention</b>, defined by the RISC-V psABI specification. In assembly we usually write <b>ABI names</b>, which reveal a register's role, rather than its number. The detailed rules and stack frames are covered in <a href="abi.html">Chapter 7</a>.</p>
+
+    <div class="sim" id="register-explorer-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Register File Explorer</h3></div>
+      <div class="register-explorer">
+        <div class="sim-pad">
+          <div class="register-grid" id="register-grid"></div>
+          <div class="register-legend">
+            <span class="role-zero">Always 0</span><span class="role-link">Return address</span><span class="role-pointer">Pointer</span><span class="role-argument">Argument/return</span><span class="role-temporary">Temporary (caller-saved)</span><span class="role-saved">Saved (callee-saved)</span>
+          </div>
+        </div>
+        <div class="register-detail" id="register-detail"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Show</span><div class="segmented" id="register-filter"><button data-value="all" class="on">All</button><button data-value="argument">Argument/return</button><button data-value="caller">Not preserved across calls</button><button data-value="callee">Preserved across calls</button><button data-value="compressed">C's 3-bit fields</button></div></div>
+        <div class="control"><span>Base</span><div class="segmented" id="register-base"><button data-value="i" class="on">RV32I / RV64I</button><button data-value="e">RV32E / RV64E</button></div></div>
+      </div>
+      <div class="sim-note">Click a register to read about its role and quirks. Choosing “C's 3-bit fields” leaves only the eight registers (x8–x15) that the short register fields of compressed instructions can name. It is no accident that the frequently used s0, s1, and a0–a5 are gathered in this range. Switch to RV32E and x16–x31 disappear.</div>
+    </div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Register</th><th>ABI name</th><th>Meaning (psABI)</th><th>Preserved across calls?</th></tr></thead>
+      <tbody>
+        <tr><td><code>x0</code></td><td>zero</td><td>Always zero</td><td>— (never changes)</td></tr>
+        <tr><td><code>x1</code></td><td>ra</td><td>Return address</td><td>No</td></tr>
+        <tr><td><code>x2</code></td><td>sp</td><td>Stack pointer</td><td>Yes</td></tr>
+        <tr><td><code>x3</code></td><td>gp</td><td>Global pointer</td><td>— (unallocatable)</td></tr>
+        <tr><td><code>x4</code></td><td>tp</td><td>Thread pointer</td><td>— (unallocatable)</td></tr>
+        <tr><td><code>x5–x7</code></td><td>t0–t2</td><td>Temporaries</td><td>No</td></tr>
+        <tr><td><code>x8–x9</code></td><td>s0–s1</td><td>Callee-saved (s0 = frame pointer fp)</td><td>Yes</td></tr>
+        <tr><td><code>x10–x17</code></td><td>a0–a7</td><td>Arguments (a0 and a1 also return values)</td><td>No</td></tr>
+        <tr><td><code>x18–x27</code></td><td>s2–s11</td><td>Callee-saved</td><td>Yes</td></tr>
+        <tr><td><code>x28–x31</code></td><td>t3–t6</td><td>Temporaries</td><td>No</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Leave gp and tp alone</strong><p>The psABI states: “In the standard ABI, procedures should not modify the integer registers tp and gp, because signal handlers may rely upon their values.” gp is used by the linker to shorten accesses to global variables (linker relaxation, Chapter 7), and tp points to thread-local storage (TLS).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="link-registers">
+    <h2>The x1/x5 Link Registers and Return-Address-Stack Hints</h2>
+    <p>The base ISA has no separate “call” or “return” instruction. <code>jal</code> and <code>jalr</code> can leave the return address (pc+4) in any register. High-performance cores, however, have a <span class="term">return-address stack</span><span class="english">(RAS)</span> that predicts return addresses ahead of time, and to do so they must know which jumps are calls and which are returns. Instead of dedicated hint bits, RISC-V conveys that meaning through <b>register numbers</b>. The reference points are the two link registers, <b>x1 (ra) and x5 (t0)</b>.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>rd is x1/x5?</th><th>rs1 is x1/x5?</th><th>rd = rs1?</th><th>RAS action (JALR)</th><th>Typical example</th></tr></thead>
+      <tbody>
+        <tr><td>No</td><td>No</td><td>—</td><td>None</td><td><code>jr a5</code> (switch jump table)</td></tr>
+        <tr><td>No</td><td>Yes</td><td>—</td><td><b>Pop</b></td><td><code>ret</code> = <code>jalr x0, 0(ra)</code></td></tr>
+        <tr><td>Yes</td><td>No</td><td>—</td><td><b>Push</b></td><td><code>jalr ra, 0(a5)</code> (call through a function pointer)</td></tr>
+        <tr><td>Yes</td><td>Yes</td><td>No</td><td><b>Pop, then push</b></td><td><code>jalr x5, 0(x1)</code> (coroutine switch)</td></tr>
+        <tr><td>Yes</td><td>Yes</td><td>Yes</td><td><b>Push</b></td><td><code>auipc ra, …; jalr ra, …(ra)</code></td></tr>
+      </tbody>
+    </table></div>
+    <p><code>jal</code> pushes onto the RAS only when rd is x1 or x5. The rule in the last row is an interesting one. When rs1 and rd are the same link register, the core pushes without popping; this lets a two-instruction far call such as <code>auipc ra, imm20; jalr ra, imm12(ra)</code> be handled as one fused operation (macro-op fusion). The spec also explains why x5 was picked as the alternate link register: it is a temporary in the calling convention, so it is free to use, and its encoding differs from x1 in a single bit (00001 ↔ 00101). It is used to preserve ra when calling “millicode” routines that save and restore registers in compressed code.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 320" role="img" aria-label="Animation of the return-address stack being pushed and popped as functions are called and return">
+        <text x="30" y="30" class="t t-bold">Execution flow</text>
+        <text x="560" y="30" class="t t-bold">Return-address stack (predictor)</text>
+        <!-- Code lines -->
+        <rect x="30" y="50" width="440" height="40" rx="8" class="f-gold-soft" opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;1;1;0;0" keyTimes="0;0.05;0.22;0.25;1"/>
+        </rect>
+        <rect x="30" y="100" width="440" height="40" rx="8" class="f-gold-soft" opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.25;0.3;0.47;0.5;1"/>
+        </rect>
+        <rect x="30" y="150" width="440" height="40" rx="8" class="f-gold-soft" opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.5;0.55;0.72;0.75;1"/>
+        </rect>
+        <rect x="30" y="200" width="440" height="40" rx="8" class="f-gold-soft" opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0" keyTimes="0;0.75;0.8;0.97;1"/>
+        </rect>
+        <g style="font-family:var(--mono)">
+          <text x="44" y="76" class="t-faint">0x1000</text><text x="120" y="76" class="t-mono">main: jal  ra, f</text><text x="456" y="76" text-anchor="end" class="t-accent" style="font-size:13px">rd=x1 → push</text>
+          <text x="44" y="126" class="t-faint">0x2008</text><text x="120" y="126" class="t-mono">f:    jal  ra, g</text><text x="456" y="126" text-anchor="end" class="t-accent" style="font-size:13px">rd=x1 → push</text>
+          <text x="44" y="176" class="t-faint">0x3010</text><text x="120" y="176" class="t-mono">g:    ret</text><text x="456" y="176" text-anchor="end" class="t-ok" style="font-size:13px">rs1=x1, rd=x0 → pop</text>
+          <text x="44" y="226" class="t-faint">0x2010</text><text x="120" y="226" class="t-mono">f:    ret</text><text x="456" y="226" text-anchor="end" class="t-ok" style="font-size:13px">rs1=x1, rd=x0 → pop</text>
+        </g>
+        <text x="30" y="276" class="t-faint">(Assume f saves ra to stack memory before calling g, then restores it — Chapter 7)</text>
+        <!-- Stack -->
+        <path d="M560 60 V240 H760 V60" fill="none" stroke="var(--text-faint)" stroke-width="2"/>
+        <g opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.04;0.08;0.8;0.84;1"/>
+          <rect x="572" y="186" width="176" height="44" rx="8" class="f-accent-soft"/>
+          <text x="660" y="213" text-anchor="middle" class="t-mono t-bold">0x1004</text>
+        </g>
+        <g opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.29;0.33;0.55;0.59;1"/>
+          <rect x="572" y="134" width="176" height="44" rx="8" class="f-accent-soft"/>
+          <text x="660" y="161" text-anchor="middle" class="t-mono t-bold">0x200c</text>
+        </g>
+        <!-- Prediction result -->
+        <g opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.55;0.58;0.72;0.75;1"/>
+          <text x="660" y="276" text-anchor="middle" class="t-ok">Predict: return to 0x200c</text>
+        </g>
+        <g opacity="0">
+          <animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0" keyTimes="0;0.8;0.83;0.97;1"/>
+          <text x="660" y="276" text-anchor="middle" class="t-ok">Predict: return to 0x1004</text>
+        </g>
+        <text x="660" y="300" text-anchor="middle" class="t-faint">Top = predicted target of next ret</text>
+      </svg></div>
+      <figcaption><b>Figure 3-4.</b> Call and return hints conveyed by register numbers. <code>jal ra, …</code> pushes the return address (pc+4) onto the RAS, and <code>ret</code> (rs1 = x1, rd = x0) pops it to predict the target ahead of time. It is only a hint, so a wrong prediction never produces a wrong result: the actual target is always the value in the ra register.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="other-register-files">
+    <h2>Registers Added by Extensions: f, v, and CSRs</h2>
+    <p>The base ISA's state is just the x registers and pc, but adding extensions adds state. Each is covered in detail in a later chapter, so here we only sketch the map.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 320" role="img" aria-label="Floating-point registers, vector registers, and the CSR address space">
+        <!-- f registers -->
+        <g transform="translate(10,10)">
+          <rect width="270" height="300" rx="14" class="f-teal-soft"/>
+          <text x="135" y="30" text-anchor="middle" class="t t-bold">f0–f31 (F·D·Q)</text>
+          <text x="135" y="50" text-anchor="middle" class="t-dim">Width FLEN: F=32 · D=64 · Q=128</text>
+          <g transform="translate(40,66)" class="f-teal-soft">
+            <rect width="190" height="10" rx="2"/><rect y="14" width="190" height="10" rx="2"/><rect y="28" width="190" height="10" rx="2"/><rect y="42" width="190" height="10" rx="2"/><rect y="56" width="190" height="10" rx="2"/><rect y="70" width="190" height="10" rx="2"/>
+          </g>
+          <text x="135" y="168" text-anchor="middle" class="t-faint">… 32 in all</text>
+          <rect x="40" y="186" width="190" height="34" rx="8" class="f-elev"/>
+          <text x="135" y="208" text-anchor="middle" class="t-mono">fcsr = frm | fflags</text>
+          <text x="135" y="244" text-anchor="middle" class="t-faint">Rounding mode and exception flags</text>
+          <text x="135" y="264" text-anchor="middle" class="t-faint">(fcsr is CSR 0x003)</text>
+          <text x="135" y="288" text-anchor="middle" class="t-accent" style="font-size:13px">Chapter 12</text>
+        </g>
+        <!-- v registers -->
+        <g transform="translate(295,10)">
+          <rect width="270" height="300" rx="14" class="f-violet-soft"/>
+          <text x="135" y="30" text-anchor="middle" class="t t-bold">v0–v31 (V)</text>
+          <text x="135" y="50" text-anchor="middle" class="t-dim">Width VLEN: impl.-defined (V: ≥ 128)</text>
+          <g transform="translate(20,66)">
+            <rect width="230" height="14" rx="2" class="f-violet-soft"/><rect y="20" width="230" height="14" rx="2" class="f-violet-soft"/><rect y="40" width="230" height="14" rx="2" class="f-violet-soft"/><rect y="60" width="230" height="14" rx="2" class="f-violet-soft"/>
+            <line x1="57.5" y1="0" x2="57.5" y2="74" stroke="var(--violet)" stroke-dasharray="2 3"/><line x1="115" y1="0" x2="115" y2="74" stroke="var(--violet)" stroke-dasharray="2 3"/><line x1="172.5" y1="0" x2="172.5" y2="74" stroke="var(--violet)" stroke-dasharray="2 3"/>
+          </g>
+          <text x="135" y="168" text-anchor="middle" class="t-faint">… 32, split into elements</text>
+          <rect x="30" y="186" width="210" height="34" rx="8" class="f-elev"/>
+          <text x="135" y="208" text-anchor="middle" class="t-mono">vl · vtype · vstart …</text>
+          <text x="135" y="244" text-anchor="middle" class="t-faint">CSRs for length and element width</text>
+          <text x="135" y="264" text-anchor="middle" class="t-faint">psABI: not preserved across calls</text>
+          <text x="135" y="288" text-anchor="middle" class="t-accent" style="font-size:13px">Chapter 15</text>
+        </g>
+        <!-- CSR -->
+        <g transform="translate(580,10)">
+          <rect width="270" height="300" rx="14" class="f-gold-soft"/>
+          <text x="135" y="30" text-anchor="middle" class="t t-bold">CSR (Zicsr)</text>
+          <text x="135" y="50" text-anchor="middle" class="t-dim">12-bit address → 4096 slots</text>
+          <rect x="20" y="66" width="230" height="96" rx="8" class="f-elev"/>
+          <text x="32" y="88" class="t-mono" style="font-size:11px">0x001–0x003 fflags·frm·fcsr</text>
+          <text x="32" y="110" class="t-mono" style="font-size:11px">0xC00–0xC02 cycle·time·instret</text>
+          <text x="32" y="132" class="t-mono" style="font-size:11px">0x300 mstatus · 0x301 misa</text>
+          <text x="32" y="154" class="t-mono" style="font-size:11px">… hundreds, per privilege mode</text>
+          <text x="135" y="196" text-anchor="middle" class="t-faint">A space separate from x registers</text>
+          <text x="135" y="216" text-anchor="middle" class="t-faint">Only via csrrw · csrrs · csrrc</text>
+          <text x="135" y="264" text-anchor="middle" class="t-faint">Address bits encode access rights</text>
+          <text x="135" y="288" text-anchor="middle" class="t-accent" style="font-size:13px">Chapters 16 · 17</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 3-5.</b> State added by extensions. Adding F brings 32 floating-point registers and <code>fcsr</code>; adding V brings 32 vector registers of VLEN bits each, plus configuration CSRs. The CSRs form a 4096-entry address space entirely separate from the x registers, read and written only by Zicsr's dedicated instructions.</figcaption>
+    </figure>
+    <div class="callout tip"><strong>Floating point without f registers</strong><p>The Zfinx family of extensions performs floating-point arithmetic in the x registers, with no f registers at all. Saving an entire register file benefits small cores and lowers context-switch cost. The trade-off is that it is not software-compatible with F (<a href="floating-point.html">Chapter 12</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rv32e">
+    <h2>RV32E: Cutting the Registers to 16</h2>
+    <p>RV32E and RV64E differ from RV32I and RV64I in <b>exactly one</b> way: the number of integer registers is reduced to 16 (x0–x15). The instruction encoding is unchanged, and encodings that name x16–x31 are reserved. Why would such a variant be needed? The spec's commentary answers with numbers.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 220" role="img" aria-label="Share of a small RV32I core's area taken by the upper 16 registers">
+        <text x="30" y="34" class="t t-bold">A small RV32I core (area excluding memory)</text>
+        <rect x="30" y="52" width="570" height="54" rx="8" class="f-accent-soft"/>
+        <text x="315" y="84" text-anchor="middle" class="t">Other logic + x0–x15 (about 3/4)</text>
+        <rect x="600" y="52" width="190" height="54" rx="8" class="f-gold-soft"/>
+        <text x="695" y="76" text-anchor="middle" class="t t-bold">x16–x31</text>
+        <text x="695" y="96" text-anchor="middle" class="t-dim">about 1/4</text>
+        <text x="30" y="148" class="t t-bold">RV32E core</text>
+        <rect x="30" y="160" width="570" height="40" rx="8" class="f-accent-soft"/>
+        <text x="315" y="186" text-anchor="middle" class="t">Same function · about 25% less area and power</text>
+        <rect x="600" y="160" width="190" height="40" rx="8" fill="none" stroke="var(--text-faint)" stroke-dasharray="6 4"/>
+        <text x="695" y="186" text-anchor="middle" class="t-faint">Gone</text>
+      </svg></div>
+      <figcaption><b>Figure 3-6.</b> From the spec's commentary: “In small RV32I core implementations, the upper 16 registers consume around one quarter of the total area of the core excluding memories, thus their removal saves around 25% core area with a corresponding core power reduction.” A register file is a mass of flip-flops, so it carries a lot of weight in a small core.</figcaption>
+    </figure>
+    <p>With only 16 registers, the calling convention has to change too. The psABI's <b>ILP32E</b> calling convention uses just six argument registers (a0–a5), two callee-saved registers (s0–s1), and three temporaries (t0–t2), and it relaxes stack alignment from 16 bytes to 4 bytes (in psABI 1.0, ILP32E's status is Draft). Click “RV32E” in the explorer above to see what remains.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="memory">
+    <h2>Memory: Byte Addressing, Little-Endian, and Alignment</h2>
+    <p>A hart sees a single address space of <b>2<sup>XLEN</sup> bytes</b>. Each address names one byte. The spec defines a word as 32 bits (4 bytes); a halfword is 16 bits, a doubleword 64 bits, and a quadword 128 bits. Note that this differs from x86, where a “word” is 16 bits.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 340" role="img" aria-label="A circular address space: the address after the highest one is address 0">
+        <defs><marker id="wrap-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <path id="wrap-path" d="M 228.8 46.7 A 140 140 0 0 1 263.5 63.1"/></defs>
+        <g transform="translate(40,0)">
+        <circle cx="190" cy="180" r="140" fill="none" stroke="var(--border)" stroke-width="18"/>
+        <circle cx="190" cy="180" r="140" fill="none" class="s-accent flow-dash"/>
+        <!-- Tick marks -->
+        <line x1="190" y1="30" x2="190" y2="58" stroke="var(--text)" stroke-width="2"/>
+        <text x="200" y="22" class="t-mono t-bold">0x00000000</text>
+        <text x="180" y="22" text-anchor="end" class="t-mono t-bold">0xFFFFFFFF</text>
+        <line x1="330" y1="180" x2="350" y2="180" stroke="var(--text-faint)"/><text x="356" y="185" class="t-mono" style="font-size:12px">0x40000000</text>
+        <line x1="190" y1="320" x2="190" y2="338" stroke="var(--text-faint)"/><text x="200" y="334" class="t-mono" style="font-size:12px">0x80000000</text>
+        <line x1="30" y1="180" x2="50" y2="180" stroke="var(--text-faint)"/><text x="24" y="166" text-anchor="end" class="t-mono" style="font-size:12px">0xC000</text><text x="24" y="182" text-anchor="end" class="t-mono" style="font-size:12px">0000</text>
+        <!-- Access that wraps around -->
+        <path d="M 151.2 46.7 A 140 140 0 0 1 228.8 46.7" fill="none" stroke="var(--accent-2)" stroke-width="5" marker-end="url(#wrap-arrow)"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-0.3s" repeatCount="indefinite" path="M 151.2 46.7 A 140 140 0 0 1 228.8 46.7"/></circle>
+        <text x="190" y="110" text-anchor="middle" class="t-gold">0xFFFFFFFE + 4</text>
+        <text x="190" y="130" text-anchor="middle" class="t-gold">= 0x00000002</text>
+        <text x="190" y="190" text-anchor="middle" class="t-dim">RV32: 2³² bytes</text>
+        </g>
+        <!-- Explanation -->
+        <rect x="470" y="50" width="340" height="240" rx="12" class="f-elev"/>
+        <text x="488" y="80" class="t t-bold">Address arithmetic ignores overflow</text>
+        <text x="488" y="112" class="t-mono">a1 = 0xFFFFFFFE</text>
+        <text x="488" y="136" class="t-mono">lw  a0, 4(a1)</text>
+        <text x="488" y="168" class="t-dim">Address = (a1 + 4) mod 2³²</text>
+        <text x="488" y="190" class="t-dim">        = 0x00000002</text>
+        <text x="488" y="226" class="t-faint">Whether that address can actually be</text>
+        <text x="488" y="246" class="t-faint">accessed is up to the execution environment</text>
+        <text x="488" y="266" class="t-faint">(EEI). An inaccessible address usually traps.</text>
+      </svg></div>
+      <figcaption><b>Figure 3-7.</b> A circular address space. The spec states that “the memory address space is circular, so that the byte at address 2<sup>XLEN</sup>−1 is adjacent to the byte at address zero.” Hardware address computations ignore overflow and wrap around modulo 2<sup>XLEN</sup>.</figcaption>
+    </figure>
+
+    <h3>Little-Endian</h3>
+    <p>When a multi-byte value is placed in memory, putting the least-significant byte at the lowest address is called <span class="term">little-endian</span>; the opposite is <span class="term">big-endian</span><span class="english">(BE)</span>. RISC-V started out little-endian. The spec's commentary gives two reasons: little-endian dominates commercially (all of x86, plus iOS, Android, and Windows on Arm), and it is more natural for hardware designers.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="0x12345678 stored in little-endian and big-endian order">
+        <text x="30" y="34" class="t t-bold">Storing 0x12345678 at address 0x100 with sw</text>
+        <g style="font-family:var(--mono)">
+          <text x="250" y="70" text-anchor="middle" class="t-faint">0x100</text><text x="370" y="70" text-anchor="middle" class="t-faint">0x101</text><text x="490" y="70" text-anchor="middle" class="t-faint">0x102</text><text x="610" y="70" text-anchor="middle" class="t-faint">0x103</text>
+        </g>
+        <text x="30" y="110" class="t t-bold">Little-endian</text><text x="30" y="128" class="t-faint">RISC-V default</text>
+        <rect x="195" y="82" width="110" height="46" rx="8" class="f-accent"/><text x="250" y="112" text-anchor="middle" class="t-on-accent" style="font-family:var(--mono);font-size:17px">78</text>
+        <rect x="315" y="82" width="110" height="46" rx="8" class="f-accent-soft"/><text x="370" y="112" text-anchor="middle" class="t-mono" style="font-size:17px">56</text>
+        <rect x="435" y="82" width="110" height="46" rx="8" class="f-accent-soft"/><text x="490" y="112" text-anchor="middle" class="t-mono" style="font-size:17px">34</text>
+        <rect x="555" y="82" width="110" height="46" rx="8" class="f-accent-soft"/><text x="610" y="112" text-anchor="middle" class="t-mono" style="font-size:17px">12</text>
+        <text x="690" y="104" class="t-dim">Low-order byte</text><text x="690" y="122" class="t-dim">at low address</text>
+        <text x="30" y="184" class="t t-bold">Big-endian</text><text x="30" y="202" class="t-faint">Optional (priv. spec)</text>
+        <rect x="195" y="156" width="110" height="46" rx="8" class="f-gold-soft"/><text x="250" y="186" text-anchor="middle" class="t-mono" style="font-size:17px">12</text>
+        <rect x="315" y="156" width="110" height="46" rx="8" class="f-gold-soft"/><text x="370" y="186" text-anchor="middle" class="t-mono" style="font-size:17px">34</text>
+        <rect x="435" y="156" width="110" height="46" rx="8" class="f-gold-soft"/><text x="490" y="186" text-anchor="middle" class="t-mono" style="font-size:17px">56</text>
+        <rect x="555" y="156" width="110" height="46" rx="8" class="f-gold"/><text x="610" y="186" text-anchor="middle" class="t-mono" style="font-size:17px;fill:var(--bg)">78</text>
+        <text x="690" y="178" class="t-dim">High-order byte</text><text x="690" y="196" class="t-dim">at low address</text>
+        <text x="410" y="236" text-anchor="middle" class="t-faint">lbu a0, 0x100 → little: 0x78 / big: 0x12</text>
+      </svg></div>
+      <figcaption><b>Figure 3-8.</b> The same word, different byte orders. The dark cell is the least-significant byte (0x78). Reading a single byte exposes the difference immediately.</figcaption>
+    </figure>
+    <p>Strictly speaking, the spec says that “the memory system of the RISC-V base ISA is either little-endian or big-endian, and the privileged architecture further defines bi-endian operation.” The privileged spec's <code>mstatus</code> has <b>MBE, SBE, and UBE</b> bits that choose the data endianness for each mode (bits 37, 36, and 6 of RV64 <code>mstatus</code>; on RV32, MBE and SBE are bits 5 and 4 of <code>mstatush</code>). However, the RVI20 and RVA profiles require little-endian, and the psABI does not yet define a big-endian calling convention, so nearly all real-world RISC-V software is little-endian. <b>Instructions</b> are always stored as 16-bit little-endian parcels, regardless of memory endianness (<a href="modular.html">Chapter 2</a>).</p>
+
+    <h3>Aligned and Misaligned Accesses</h3>
+    <p>An access of N bytes is <b>naturally aligned</b> if its address is a multiple of N. The spec guarantees that “regardless of EEI, loads and stores whose effective addresses are naturally aligned shall not raise an address-misaligned exception.” What happens with misaligned accesses depends on the execution environment (EEI).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>The EEI's choice</th><th>Misaligned loads and stores…</th></tr></thead>
+      <tbody>
+        <tr><td>Guarantees full support</td><td>…are handled by hardware, or by software via an invisible trap. The program never sees an exception, though the access may be slow.</td></tr>
+        <tr><td>No guarantee</td><td>…may succeed or may raise an <b>address-misaligned</b> exception. Where the access must not be emulated, such as a region with side effects, an <b>access-fault</b> exception may be raised instead.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Even when a misaligned access succeeds, <b>atomicity</b> is not guaranteed; only naturally aligned accesses are guaranteed to execute atomically. For reference, the application-processor profiles from RVA20U64 onward require support for misaligned loads and stores to main memory (Zicclsm), but add that they “may execute extremely slowly” and should be relied on only for correctness.</p>
+
+    <div class="sim" id="memory-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Endianness and Sign-Extension Lab (RV32)</h3></div>
+      <div class="sim-pad">
+        <div class="memory-row" id="memory-row"></div>
+        <div class="register-bits" id="memory-register-bits">a0 = —</div>
+      </div>
+      <div class="step-description" id="memory-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Value to store (a1)</span><input type="text" class="hex-input" id="memory-value" value="0x8badf00d" spellcheck="false" autocomplete="off"></label>
+        <div class="control"><span>Store instruction</span><div class="segmented" id="memory-store-width"><button data-value="4" class="on">sw</button><button data-value="2">sh</button><button data-value="1">sb</button></div></div>
+        <div class="control"><span>Endianness</span><div class="segmented" id="memory-endianness"><button data-value="little" class="on">Little</button><button data-value="big">Big</button></div></div>
+        <label class="control"><span>Address <output id="memory-offset-output"></output></span><input type="range" id="memory-offset" min="0" max="7" value="0"></label>
+        <div class="control"><span>Load instruction</span><div class="segmented" id="memory-load-kind"><button data-value="lw" class="on">lw</button><button data-value="lh">lh</button><button data-value="lhu">lhu</button><button data-value="lb">lb</button><button data-value="lbu">lbu</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="memory-store-button">Store</button><button class="button" id="memory-load-button">Load → a0</button><button class="button" id="memory-clear-button">Clear memory</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Effective address</span><span class="value" id="memory-address">—</span></div>
+        <div class="stat"><span class="key">Alignment</span><span class="value" id="memory-alignment">—</span></div>
+        <div class="stat"><span class="key">a0 (hex)</span><span class="value" id="memory-hex">—</span></div>
+        <div class="stat"><span class="key">a0 (signed decimal)</span><span class="value" id="memory-decimal">—</span></div>
+      </div>
+      <div class="sim-note">Store <code>0x8badf00d</code> at 0x1000 with <code>sw</code>, then run <code>lb</code> and <code>lbu</code> in turn at the same address. The lowest byte, 0x0d, is positive, so both give the same result. But move the address to 0x1003 and read 0x8b, and <code>lb</code> fills the upper 24 bits with 1s (gold). Switch the endianness to big and store again, and the byte order flips.</div>
+    </div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>The unprivileged state of the base integer ISA is just XLEN-bit <b>x0–x31</b> and the <b>pc</b>. The hardware has no dedicated stack pointer or link register; the ABI assigns those roles.</li>
+      <li>Register fields (rs1, rs2, rd) are 5 bits wide and sit in the same position in every format, so registers can be read before decoding finishes.</li>
+      <li><b>x0 is always zero</b>, and writes to it are discarded. That gives rise to pseudoinstructions such as nop, li, neg, j, jr, ret, and beqz without any new encodings.</li>
+      <li>RISC-V has <b>no condition flags</b>. Branches compare two registers directly, and when a comparison result is needed, slt leaves it in a register.</li>
+      <li>ABI names: zero, ra, sp, gp, tp, t0–t6, s0–s11, a0–a7. sp and the s registers are preserved across calls; ra, t, and a are not.</li>
+      <li>x1 and x5 are link registers: the rd and rs1 numbers of jal/jalr act as push/pop hints for the return-address stack.</li>
+      <li>F adds f0–f31 and fcsr; V adds v0–v31 and the vector CSRs. CSRs live in a separate 12-bit address space. RV32E cuts the registers to 16, saving about 25% of core area.</li>
+      <li>Memory is a byte-addressed, circular space of 2<sup>XLEN</sup> bytes, and in practice little-endian. Naturally aligned accesses never raise a misaligned exception.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>What happens when <code>add x0, a1, a2</code> executes?</p><div class="options">
+        <button class="option">An illegal-instruction exception is raised</button>
+        <button class="option">x0 becomes a1+a2, then returns to 0 on the next instruction</button>
+        <button class="option" data-correct>The result is discarded and x0 stays 0</button>
+        <button class="option">The result goes into a1</button>
+      </div><div class="quiz-explanation">Writing x0 is legal, and the result is discarded. Many such encodings are reserved as HINTs.</div></div>
+      <div class="quiz-question"><p>What is the actual encoding of the <code>ret</code> pseudoinstruction?</p><div class="options">
+        <button class="option">jal x0, 0</button>
+        <button class="option" data-correct>jalr x0, 0(x1)</button>
+        <button class="option">jalr x1, 0(x0)</button>
+        <button class="option">A dedicated RET opcode</button>
+      </div><div class="quiz-explanation">It jumps to ra (x1), and since no new return address is needed, it discards it with rd = x0. Because rs1 is a link register and rd is not, it also acts as a hint to pop the RAS.</div></div>
+      <div class="quiz-question"><p>Which of the following is <b>not</b> an advantage of RISC-V having no condition-flags register?</p><div class="options">
+        <button class="option">Out-of-order cores do not need to rename flags</button>
+        <button class="option">Compare-and-branch is one instruction, so code is shorter</button>
+        <button class="option" data-correct>Carry propagation in multiword addition takes a single instruction</button>
+        <button class="option">With no hidden state, dependences between instructions show up only through registers</button>
+      </div><div class="quiz-explanation">Without a carry flag, multiprecision addition needs extra instructions such as sltu to compute the carry. That is the price of a flag-free design.</div></div>
+      <div class="quiz-question"><p>In the psABI, which group of registers must keep its values across a function call?</p><div class="options">
+        <button class="option">a0–a7</button>
+        <button class="option">t0–t6</button>
+        <button class="option" data-correct>sp, s0–s11</button>
+        <button class="option">ra, gp, tp</button>
+      </div><div class="quiz-explanation">sp and the s registers are preserved by the callee. ra, a, and t are not preserved, and gp and tp are not allocatable at all.</div></div>
+      <div class="quiz-question"><p>What hint does <code>jalr x1, 0(x5)</code> give the return-address stack?</p><div class="options">
+        <button class="option">None</button>
+        <button class="option">Pop only</button>
+        <button class="option">Push only</button>
+        <button class="option" data-correct>Pop, then push</button>
+      </div><div class="quiz-explanation">rd and rs1 are both link registers (x1/x5) but different ones, so it is pop then push. This rule exists for coroutine switches.</div></div>
+      <div class="quiz-question"><p>On little-endian RV32, after storing 0x8BADF00D at address 0x1000 with <code>sw</code>, what is a0 after <code>lb a0, 0x1003</code>?</p><div class="options">
+        <button class="option">0x0000008B</button>
+        <button class="option" data-correct>0xFFFFFF8B</button>
+        <button class="option">0x0000000D</button>
+        <button class="option">0xFFFFFF0D</button>
+      </div><div class="quiz-explanation">In little-endian order, address 0x1003 holds the most-significant byte, 0x8B. lb sign-extends, so the top bit 1 is copied upward, giving 0xFFFFFF8B.</div></div>
+      <div class="quiz-question"><p>How does RV32E differ from RV32I?</p><div class="options">
+        <button class="option">Its instruction encoding is 16 bits</button>
+        <button class="option" data-correct>It has only 16 integer registers, x0–x15</button>
+        <button class="option">Multiply instructions are included by default</button>
+        <button class="option">XLEN is 16</button>
+      </div><div class="quiz-explanation">The spec says “the only change is to reduce the number of integer registers to 16.” The encoding is the same, and encodings that name x16–x31 are reserved.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I — RV32I Base Integer Instruction Set, Version 2.1</a> (programmer's model, the JAL/JALR RAS hint table, loads/stores and misalignment)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I — Introduction: Memory, Base Instruction-Length Encoding</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Volume I — RV32E and RV64E Base Integer Instruction Sets</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II — Machine-Level ISA: MBE, SBE, and UBE in mstatus</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V ABIs Specification v1.0 — Register Convention, ILP32E</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Render the spec's overflow-check examples into the code box.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const SOURCE = [
+    "# Unsigned addition carry (overflow): one extra branch",
+    "        add  t0, t1, t2",
+    "        bltu t0, t1, overflow",
+    "# Signed addition when one operand's sign is known (+imm)",
+    "        addi t0, t1, 100",
+    "        blt  t0, t1, overflow",
+    "# General signed addition: three extra instructions",
+    "        add  t0, t1, t2",
+    "        slti t3, t2, 0",
+    "        slt  t4, t0, t1",
+    "        bne  t3, t4, overflow",
+  ].join("\n");
+  document.getElementById("overflow-code").innerHTML = window.Riscv.highlightAssembly(SOURCE);
+})();
+
+/* ---------------------------------------------------------------------------
+   Register/ALU animation: source values flow to the ALU, the result to the destination register.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const REGISTER_NAMES = ["zero", "a0", "a1", "a2", "a3", "t0"];
+  const INITIAL_VALUES = { zero: 0, a0: 0, a1: 7, a2: 5, a3: 0, t0: 0 };
+  // Duration of each phase in seconds. The speed slider divides these times.
+  const PHASE_DURATIONS = [0.5, 0.8, 0.45, 0.8, 0.8];
+  const PROGRAM = [
+    { text: "add  a0, a1, a2", sources: ["a1", "a2"], destination: "a0", compute: (first, second) => first + second, note: "Writes a1 + a2 = 12 to a0." },
+    { text: "addi t0, zero, 42   # li t0, 42", sources: ["zero"], immediate: 42, destination: "t0", compute: (first, second) => first + second, note: "Adds the immediate 42 to x0 (= 0). That is all li really is." },
+    { text: "sub  a3, zero, a1   # neg a3, a1", sources: ["zero", "a1"], destination: "a3", compute: (first, second) => first - second, note: "0 − a1 = −7. No separate negate instruction is needed." },
+    { text: "add  zero, a1, a2", sources: ["a1", "a2"], destination: "zero", compute: (first, second) => first + second, note: "The result 12 goes to x0 but is discarded. x0 is still 0." },
+    { text: "addi a0, a1, 0      # mv a0, a1", sources: ["a1"], immediate: 0, destination: "a0", compute: (first, second) => first + second, note: "Copies by adding an immediate 0. That is all mv really is." },
+  ];
+  const MINIMUM_FONT_SIZE = 11;
+  const MAXIMUM_ROW_HEIGHT = 52;
+  const FONT_SCALE = 0.019;
+  const ANIMATION_ASPECT_RATIO = 0.5;
+
+  const canvas = document.getElementById("alu-canvas");
+  const description = document.getElementById("alu-description");
+  const playButton = document.getElementById("alu-play-button");
+  let values = Object.assign({}, INITIAL_VALUES);
+  let instructionIndex = 0;
+  let phaseIndex = 0;
+  let phaseTime = 0;
+  let speedMultiplier = 1;
+  let pendingResult = null;
+
+  function layout(width, height) {
+    const rowHeight = Math.min(MAXIMUM_ROW_HEIGHT, (height - 80) / REGISTER_NAMES.length);
+    const registerLeft = 16;
+    const registerWidth = Math.max(120, width * 0.3);
+    const top = 56;
+    const aluCenterX = width * 0.66;
+    const aluCenterY = top + rowHeight * REGISTER_NAMES.length / 2;
+    const aluHalfHeight = Math.min(70, height * 0.24);
+    const aluWidth = Math.max(70, width * 0.13);
+    return { rowHeight, registerLeft, registerWidth, top, aluCenterX, aluCenterY, aluHalfHeight, aluWidth };
+  }
+  function registerAnchor(geometry, name) {
+    const index = REGISTER_NAMES.indexOf(name);
+    return { x: geometry.registerLeft + geometry.registerWidth, y: geometry.top + index * geometry.rowHeight + geometry.rowHeight / 2 };
+  }
+  function aluInputs(geometry) {
+    const left = geometry.aluCenterX - geometry.aluWidth / 2;
+    return [
+      { x: left, y: geometry.aluCenterY - geometry.aluHalfHeight * 0.5 },
+      { x: left, y: geometry.aluCenterY + geometry.aluHalfHeight * 0.5 },
+    ];
+  }
+  function aluOutput(geometry) {
+    return { x: geometry.aluCenterX + geometry.aluWidth / 2, y: geometry.aluCenterY };
+  }
+
+  function draw(context, width, height, colors) {
+    const geometry = layout(width, height);
+    const fontSize = Math.max(MINIMUM_FONT_SIZE, Math.round(width * FONT_SCALE));
+    const instruction = PROGRAM[instructionIndex];
+    const phaseFraction = book.clamp(phaseTime / (PHASE_DURATIONS[phaseIndex] / speedMultiplier), 0, 1);
+    book.drawText(context, instruction.text, 16, 26, { size: fontSize + 3, bold: true, mono: true, color: colors.text });
+
+    // Register file
+    REGISTER_NAMES.forEach((name, index) => {
+      const y = geometry.top + index * geometry.rowHeight;
+      const isSource = instruction.sources.includes(name) && phaseIndex <= 1;
+      const isDestination = name === instruction.destination && phaseIndex >= 3;
+      book.roundedRectangle(context, geometry.registerLeft, y + 3, geometry.registerWidth, geometry.rowHeight - 6, 7);
+      let fill = colors.elevated;
+      if (name === "zero") fill = colors.surface;
+      if (isSource) fill = colors.accentSoft;
+      if (isDestination) fill = colors.goldSoft;
+      context.fillStyle = fill;
+      context.fill();
+      context.strokeStyle = isSource ? colors.accent : (isDestination ? colors.gold : colors.border);
+      context.lineWidth = isSource || isDestination ? 2 : 1;
+      context.stroke();
+      const middleY = y + geometry.rowHeight / 2;
+      book.drawText(context, name, geometry.registerLeft + 10, middleY, { size: fontSize, mono: true, bold: true, color: colors.text });
+      book.drawText(context, String(values[name]), geometry.registerLeft + geometry.registerWidth - 10, middleY, { size: fontSize, mono: true, align: "right", color: name === "zero" ? colors.dim : colors.text });
+    });
+
+    // ALU trapezoid
+    const left = geometry.aluCenterX - geometry.aluWidth / 2;
+    const right = geometry.aluCenterX + geometry.aluWidth / 2;
+    context.beginPath();
+    context.moveTo(left, geometry.aluCenterY - geometry.aluHalfHeight);
+    context.lineTo(right, geometry.aluCenterY - geometry.aluHalfHeight * 0.45);
+    context.lineTo(right, geometry.aluCenterY + geometry.aluHalfHeight * 0.45);
+    context.lineTo(left, geometry.aluCenterY + geometry.aluHalfHeight);
+    context.closePath();
+    const isComputing = phaseIndex === 2;
+    context.fillStyle = isComputing ? colors.goldSoft : colors.accentSoft;
+    context.fill();
+    context.strokeStyle = isComputing ? colors.gold : colors.accent;
+    context.lineWidth = 2;
+    context.stroke();
+    book.drawText(context, "ALU", geometry.aluCenterX, geometry.aluCenterY, { size: fontSize + 2, bold: true, align: "center", color: colors.text });
+
+    // Immediate box
+    const inputs = aluInputs(geometry);
+    if (instruction.immediate !== undefined) {
+      const boxX = geometry.aluCenterX - geometry.aluWidth * 0.4;
+      const boxY = geometry.aluCenterY + geometry.aluHalfHeight + 14;
+      book.roundedRectangle(context, boxX, boxY, geometry.aluWidth * 0.8, fontSize * 2, 6);
+      context.fillStyle = colors.goldSoft;
+      context.fill();
+      book.drawText(context, "imm " + instruction.immediate, boxX + geometry.aluWidth * 0.4, boxY + fontSize, { size: fontSize, mono: true, align: "center", color: colors.text });
+    }
+
+    // Connecting lines
+    const output = aluOutput(geometry);
+    instruction.sources.forEach((name, index) => {
+      const from = registerAnchor(geometry, name);
+      book.drawArrow(context, from.x + 4, from.y, inputs[index].x - 2, inputs[index].y, { color: colors.border, width: 1.5, headSize: 7, dash: [4, 4] });
+    });
+    const destinationAnchor = registerAnchor(geometry, instruction.destination);
+    const returnX = Math.min(width - 14, output.x + 30);
+    context.save();
+    context.strokeStyle = colors.border;
+    context.setLineDash([4, 4]);
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.moveTo(output.x, output.y);
+    context.lineTo(returnX, output.y);
+    context.lineTo(returnX, geometry.top - 10);
+    context.lineTo(destinationAnchor.x + 24, geometry.top - 10);
+    context.lineTo(destinationAnchor.x + 24, destinationAnchor.y);
+    context.lineTo(destinationAnchor.x + 4, destinationAnchor.y);
+    context.stroke();
+    context.restore();
+
+    // Moving values
+    if (phaseIndex === 1) {
+      const eased = book.easeInOut(phaseFraction);
+      instruction.sources.forEach((name, index) => {
+        const from = registerAnchor(geometry, name);
+        drawToken(context, book.linearInterpolate(from.x, inputs[index].x, eased), book.linearInterpolate(from.y, inputs[index].y, eased), values[name], colors, fontSize);
+      });
+      if (instruction.immediate !== undefined) {
+        const immediateStartX = geometry.aluCenterX;
+        const immediateStartY = geometry.aluCenterY + geometry.aluHalfHeight + 14 + fontSize;
+        drawToken(context, book.linearInterpolate(immediateStartX, inputs[1].x, eased), book.linearInterpolate(immediateStartY, inputs[1].y, eased), instruction.immediate, colors, fontSize);
+      }
+    }
+    if (phaseIndex === 3 && pendingResult !== null) {
+      const points = [
+        { x: output.x, y: output.y }, { x: returnX, y: output.y }, { x: returnX, y: geometry.top - 10 },
+        { x: destinationAnchor.x + 24, y: geometry.top - 10 }, { x: destinationAnchor.x + 24, y: destinationAnchor.y }, { x: destinationAnchor.x + 4, y: destinationAnchor.y },
+      ];
+      const position = pointAlongPolyline(points, book.easeInOut(phaseFraction));
+      drawToken(context, position.x, position.y, pendingResult, colors, fontSize);
+    }
+    if (phaseIndex === 4 && instruction.destination === "zero") {
+      const anchor = registerAnchor(geometry, "zero");
+      book.drawText(context, "✕ discarded", anchor.x + 34, anchor.y, { size: fontSize, bold: true, color: colors.bad });
+    }
+  }
+
+  function drawToken(context, x, y, value, colors, fontSize) {
+    const radius = fontSize * 1.2;
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fillStyle = colors.gold;
+    context.fill();
+    book.drawText(context, String(value), x, y, { size: fontSize - 1, bold: true, mono: true, align: "center", color: colors.onAccent });
+  }
+  function pointAlongPolyline(points, fraction) {
+    const lengths = [];
+    let total = 0;
+    for (let index = 1; index < points.length; index += 1) {
+      const length = Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
+      lengths.push(length);
+      total += length;
+    }
+    let remaining = fraction * total;
+    for (let index = 1; index < points.length; index += 1) {
+      const length = lengths[index - 1];
+      if (remaining <= length || index === points.length - 1) {
+        const segmentFraction = length === 0 ? 0 : remaining / length;
+        return { x: book.linearInterpolate(points[index - 1].x, points[index].x, segmentFraction), y: book.linearInterpolate(points[index - 1].y, points[index].y, segmentFraction) };
+      }
+      remaining -= length;
+    }
+    return points[points.length - 1];
+  }
+
+  function enterPhase(nextPhase) {
+    phaseIndex = nextPhase;
+    phaseTime = 0;
+    const instruction = PROGRAM[instructionIndex];
+    if (phaseIndex === 2) {
+      const first = values[instruction.sources[0]];
+      const second = instruction.immediate !== undefined ? instruction.immediate : values[instruction.sources[1]];
+      pendingResult = instruction.compute(first, second);
+    }
+    if (phaseIndex === 4 && instruction.destination !== "zero") {
+      values[instruction.destination] = pendingResult;
+    }
+    if (phaseIndex === 0 || phaseIndex === 4) description.innerHTML = "<code>" + instruction.text.split("#")[0].trim() + "</code> — " + instruction.note;
+  }
+  function nextInstruction() {
+    instructionIndex = (instructionIndex + 1) % PROGRAM.length;
+    if (instructionIndex === 0) values = Object.assign({}, INITIAL_VALUES);
+    pendingResult = null;
+    enterPhase(0);
+  }
+
+  enterPhase(0);
+  const view = book.createCanvas(canvas, draw, { aspectRatio: ANIMATION_ASPECT_RATIO, minimumHeight: 300, maximumHeight: 420 });
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    phaseTime += deltaSeconds;
+    if (phaseTime >= PHASE_DURATIONS[phaseIndex] / speedMultiplier) {
+      if (phaseIndex === PHASE_DURATIONS.length - 1) nextInstruction();
+      else enterPhase(phaseIndex + 1);
+    }
+    view.redraw();
+  });
+  function updatePlayLabel() {
+    playButton.textContent = loop.isRunning() ? "Pause" : "Play";
+  }
+  playButton.addEventListener("click", () => {
+    if (loop.isRunning()) loop.stop();
+    else loop.start();
+    updatePlayLabel();
+  });
+  document.getElementById("alu-next-button").addEventListener("click", () => {
+    // Apply the current instruction to completion, then move to the next one
+    if (phaseIndex < 2) enterPhase(2);
+    if (phaseIndex < 4) enterPhase(4);
+    nextInstruction();
+    view.redraw();
+  });
+  book.range("alu-speed", (value) => { speedMultiplier = value / 2; }, (value) => "×" + (value / 2));
+  updatePlayLabel();
+})();
+
+/* ---------------------------------------------------------------------------
+   x0 magic: expand pseudoinstructions with the riscv.js assembler and show their bit fields.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const book = window.RiscvBook;
+  const PRESETS = [
+    { source: "nop", note: "An addi that reads and writes x0. This is the canonical NOP encoding defined by the spec." },
+    { source: "li a0, 5", note: "0 + 5. A constant that fits in 12 bits is built in one instruction by adding it to x0." },
+    { source: "li a0, 0x12345678", note: "For a large constant, lui builds the upper 20 bits directly and addi adds the lower 12 bits. No x0 needed." },
+    { source: "mv a0, a1", note: "An addi that adds an immediate 0. Here an immediate 0 is used instead of x0." },
+    { source: "neg a0, a1", note: "0 − a1. x0 goes in the rs1 field." },
+    { source: "snez a0, a1", note: "1 if 0 <u a1, that is, 1 if a1 is not zero." },
+    { source: "seqz a0, a1", note: "1 if a1 <u 1, that is, 1 if a1 = 0. This one uses an immediate 1 instead of x0." },
+    { source: "beqz a0, 16", note: "Branch 16 bytes forward if a0 = x0. The rs2 field is x0." },
+    { source: "bgtz a0, 16", note: "Branch if x0 < a0. Swapping the operands lets a single blt do the job." },
+    { source: "j 64", note: "Sets jal's rd to x0 to discard the return address." },
+    { source: "jr a5", note: "Sets jalr's rd to x0 to discard the return address." },
+    { source: "ret", note: "jalr x0, 0(x1). With rd = x0 and rs1 = x1, it is a RAS pop hint." },
+  ];
+  const ZERO_REGISTER = 0;
+  const buttonRow = document.getElementById("pseudo-buttons");
+  const input = document.getElementById("pseudo-input");
+  const expansion = document.getElementById("pseudo-expansion");
+  const description = document.getElementById("pseudo-description");
+
+  PRESETS.forEach((preset) => {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.textContent = preset.source;
+    button.addEventListener("click", () => {
+      input.value = preset.source;
+      render();
+    });
+    buttonRow.appendChild(button);
+  });
+
+  function fieldHtml(field) {
+    const width = field.high - field.low + 1;
+    const isZeroRegister = field.kind === "register" && field.value === ZERO_REGISTER && field.name !== "rs1/uimm";
+    let valueText = book.toBinary(field.value, width);
+    if (field.kind === "register") valueText = "x" + field.value;
+    return '<div class="field ' + field.kind + (isZeroRegister ? " zero-register" : "") + '" style="flex-grow:' + width + '">' +
+      '<div class="range"><span>' + field.high + "</span><span>" + (width > 1 ? field.low : "") + '</span></div><div class="name">' + field.name + '</div><div class="value">' + valueText + "</div></div>";
+  }
+
+  function render() {
+    const source = input.value.trim();
+    buttonRow.querySelectorAll(".button").forEach((button) => button.classList.toggle("on", button.textContent === source));
+    const preset = PRESETS.find((item) => item.source === source);
+    const program = Riscv.assemble(source);
+    if (program.errors.length || !program.words.length) {
+      expansion.innerHTML = "";
+      const message = program.errors.length ? program.errors[0].message : "No instruction.";
+      description.innerHTML = "⚠️ " + message;
+      ["pseudo-count", "pseudo-zero-count", "pseudo-machine"].forEach((id) => { document.getElementById(id).textContent = "—"; });
+      return;
+    }
+    let zeroFieldCount = 0;
+    expansion.innerHTML = program.words.map((entry) => {
+      const decoded = Riscv.decode(entry.word);
+      decoded.fields.forEach((field) => {
+        if (field.kind === "register" && field.value === ZERO_REGISTER) zeroFieldCount += 1;
+      });
+      const plainText = Riscv.disassemble(entry.word, { useAbiNames: false });
+      const abiText = Riscv.disassemble(entry.word, { useAbiNames: true });
+      return '<div class="expansion-item"><div class="assembly">' + plainText + '</div><div class="assembly-abi">With ABI names: ' + abiText + " · " + book.toHex(entry.word) + '</div><div class="expansion-scroll"><div class="bitfield">' + decoded.fields.map(fieldHtml).join("") + "</div></div></div>";
+    }).join("");
+    document.getElementById("pseudo-count").textContent = program.words.length;
+    document.getElementById("pseudo-zero-count").textContent = zeroFieldCount;
+    document.getElementById("pseudo-machine").textContent = program.words.map((entry) => book.toHex(entry.word)).join(" ");
+    description.innerHTML = "<code>" + source + "</code> → " + (preset ? preset.note : "This is what the assembler expanded it to. Gold fields name x0.");
+  }
+  input.addEventListener("input", render);
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Register file explorer
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const REGISTER_COUNT = 32;
+  const EMBEDDED_REGISTER_COUNT = 16;
+  const COMPRESSED_FIRST = 8;
+  const COMPRESSED_LAST = 15;
+  const INITIAL_SELECTION = 1;
+  const ROLE_OF = (number) => {
+    if (number === 0) return "zero";
+    if (number === 1) return "link";
+    if (number >= 2 && number <= 4) return "pointer";
+    if ((number >= 5 && number <= 7) || number >= 28) return "temporary";
+    if (number === 8 || number === 9 || (number >= 18 && number <= 27)) return "saved";
+    return "argument";
+  };
+  const ROLE_LABELS = { zero: "Always 0", link: "Return address", pointer: "Pointer", temporary: "Temporary", saved: "Callee-saved", argument: "Argument/return" };
+  const PRESERVATION = (number) => {
+    if (number === 0) return "— (never changes)";
+    if (number === 3 || number === 4) return "— (unallocatable)";
+    if (number === 2 || ROLE_OF(number) === "saved") return "Yes (preserved by the callee)";
+    return "No (the caller saves it if needed)";
+  };
+  const NOTES = {
+    0: ["Every bit is hardwired to 0. Writes are ignored.", "The raw material for pseudoinstructions such as nop, li, neg, j, and ret.", "Many encodings with rd=x0 are reserved as HINTs."],
+    1: ["If the rd of jal/jalr is x1, it is a return-address-stack push hint.", "A jalr with rs1 = x1 (ret) is a pop hint.", "The C extension's c.jalr and c.jal (RV32) write the return address to x1."],
+    2: ["Always 16-byte aligned in the standard ABI (4 bytes in ILP32E).", "The C extension has dedicated sp-relative loads and stores (c.lwsp and others).", "The stack grows downward (toward lower addresses)."],
+    3: ["The linker sets up __global_pointer$ so that globals within ±2 KiB can be accessed in one instruction.", "Procedures must not modify it."],
+    4: ["Base address of thread-local storage (TLS).", "Procedures must not modify it."],
+    5: ["Alternate link register: its encoding differs from x1 in just one bit (00101).", "Used to call millicode (save/restore routines); its RAS hints match x1's."],
+    8: ["If a frame pointer (fp) is used, it must live in s0.", "Can be named by C's 3-bit register fields."],
+    10: ["First argument and first return value.", "System-call argument in educational emulators."],
+    11: ["Second argument and second return value (e.g., the upper half of a 2×XLEN value)."],
+    17: ["Eighth argument. On Linux it holds the system-call number."],
+  };
+  const grid = document.getElementById("register-grid");
+  const detail = document.getElementById("register-detail");
+  let filter = "all";
+  let base = "i";
+  let selectedNumber = INITIAL_SELECTION;
+  const buttons = [];
+
+  for (let number = 0; number < REGISTER_COUNT; number += 1) {
+    const button = document.createElement("button");
+    button.className = "register-button role-" + ROLE_OF(number);
+    button.innerHTML = '<span class="number">x' + number + '</span><span class="name">' + Riscv.ABI_NAMES[number] + "</span>";
+    button.addEventListener("click", () => {
+      if (isAbsent(number)) return;
+      selectedNumber = number;
+      render();
+    });
+    grid.appendChild(button);
+    buttons.push(button);
+  }
+
+  function isAbsent(number) {
+    return base === "e" && number >= EMBEDDED_REGISTER_COUNT;
+  }
+  function matchesFilter(number) {
+    if (filter === "all") return true;
+    if (filter === "argument") return number >= 10 && number <= 17;
+    if (filter === "caller") return number === 1 || ROLE_OF(number) === "temporary" || ROLE_OF(number) === "argument";
+    if (filter === "callee") return number === 2 || ROLE_OF(number) === "saved";
+    if (filter === "compressed") return number >= COMPRESSED_FIRST && number <= COMPRESSED_LAST;
+    return true;
+  }
+
+  function render() {
+    if (isAbsent(selectedNumber)) selectedNumber = INITIAL_SELECTION;
+    buttons.forEach((button, number) => {
+      button.classList.toggle("is-absent", isAbsent(number));
+      button.classList.toggle("is-dimmed", !isAbsent(number) && !matchesFilter(number));
+      button.classList.toggle("selected", number === selectedNumber);
+    });
+    const number = selectedNumber;
+    const role = ROLE_OF(number);
+    const abiName = number === 8 ? "s0 / fp" : Riscv.ABI_NAMES[number];
+    const notes = (NOTES[number] || []).slice();
+    if (number >= COMPRESSED_FIRST && number <= COMPRESSED_LAST && number !== 8) notes.push("Can be named by C's 3-bit register fields (x8–x15).");
+    if (base === "e") {
+      if (number >= 10 && number <= 15) notes.push("Still an argument register (a0–a5) in ILP32E.");
+      if (number === 8 || number === 9) notes.push("ILP32E has only two callee-saved registers, s0 and s1.");
+    }
+    detail.innerHTML = "<h4>x" + number + " · " + abiName + "</h4>" +
+      '<span class="pill">' + ROLE_LABELS[role] + "</span>" +
+      "<p>" + Riscv.REGISTER_DESCRIPTIONS[number] + "</p>" +
+      "<p>Preserved across calls: <b>" + PRESERVATION(number) + "</b></p>" +
+      "<p>5-bit encoding: <code>" + number.toString(2).padStart(5, "0") + "</code></p>" +
+      (notes.length ? "<ul>" + notes.map((note) => "<li>" + note + "</li>").join("") + "</ul>" : "");
+  }
+  window.RiscvBook.segmented("register-filter", (value) => { filter = value; render(); });
+  window.RiscvBook.segmented("register-base", (value) => { base = value; render(); });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Endianness and sign-extension lab: store into 8 bytes of memory and read it back.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const BASE_ADDRESS = 0x1000;
+  const MEMORY_SIZE = 8;
+  const BITS_PER_BYTE = 8;
+  const XLEN = 32;
+  const LOAD_KINDS = {
+    lw: { size: 4, isSigned: true }, lh: { size: 2, isSigned: true }, lhu: { size: 2, isSigned: false },
+    lb: { size: 1, isSigned: true }, lbu: { size: 1, isSigned: false },
+  };
+  const STORE_NAMES = { 4: "sw", 2: "sh", 1: "sb" };
+  const memory = new Uint8Array(MEMORY_SIZE);
+  let storeWidth = 4;
+  let isLittleEndian = true;
+  let offset = 0;
+  let loadKind = "lw";
+  let highlightedBytes = [];
+  let highlightKind = "";
+  let lastLoad = null;
+
+  const row = document.getElementById("memory-row");
+  const description = document.getElementById("memory-description");
+  const bitsBox = document.getElementById("memory-register-bits");
+
+  function parseValue() {
+    const text = document.getElementById("memory-value").value.trim().replace(/_/g, "");
+    const isHex = /^0x[0-9a-f]+$/i.test(text);
+    const isDecimal = /^-?[0-9]+$/.test(text);
+    if (!isHex && !isDecimal) return null;
+    return Number(BigInt.asUintN(XLEN, BigInt(text)));
+  }
+  // Given the endianness, which byte of the value (0 = least significant) the i-th address of the access holds
+  function significanceAt(index, size) {
+    return isLittleEndian ? index : size - 1 - index;
+  }
+  function isAligned(size) {
+    return (BASE_ADDRESS + offset) % size === 0;
+  }
+  function alignmentText(size) {
+    return isAligned(size) ? "aligned" : "misaligned";
+  }
+  function fitsInView(size) {
+    return offset + size <= MEMORY_SIZE;
+  }
+
+  function store() {
+    const value = parseValue();
+    if (value === null) {
+      description.innerHTML = "⚠️ Enter the value in hex starting with 0x, or in decimal.";
+      return;
+    }
+    if (!fitsInView(storeWidth)) {
+      description.innerHTML = "⚠️ This access goes past the 8 bytes shown. Lower the address.";
+      return;
+    }
+    highlightedBytes = [];
+    for (let index = 0; index < storeWidth; index += 1) {
+      const significance = significanceAt(index, storeWidth);
+      memory[offset + index] = (value >>> (significance * BITS_PER_BYTE)) & 0xff;
+      highlightedBytes.push(offset + index);
+    }
+    highlightKind = "is-written";
+    const valueText = book.toHex(value & (storeWidth === 4 ? 0xffffffff : (1 << (storeWidth * BITS_PER_BYTE)) - 1), storeWidth * BITS_PER_BYTE);
+    let text = "<code>" + STORE_NAMES[storeWidth] + " a1, " + book.toHex(BASE_ADDRESS + offset, 16) + "</code>: placed the low " + storeWidth + " byte(s) of a1, " + valueText + ", in order " + (isLittleEndian ? "starting from the least-significant byte" : "starting from the most-significant byte") + ".";
+    if (!isAligned(storeWidth)) text += " This is a <b>misaligned store</b>. Depending on the execution environment, it may be handled as is or raise an exception.";
+    description.innerHTML = text;
+    render();
+  }
+
+  function load() {
+    const kind = LOAD_KINDS[loadKind];
+    if (!fitsInView(kind.size)) {
+      description.innerHTML = "⚠️ This access goes past the 8 bytes shown. Lower the address.";
+      return;
+    }
+    let raw = 0;
+    highlightedBytes = [];
+    for (let index = 0; index < kind.size; index += 1) {
+      const significance = significanceAt(index, kind.size);
+      raw += memory[offset + index] * Math.pow(2, significance * BITS_PER_BYTE);
+      highlightedBytes.push(offset + index);
+    }
+    highlightKind = "is-read";
+    const loadedBits = kind.size * BITS_PER_BYTE;
+    const signBit = Math.floor(raw / Math.pow(2, loadedBits - 1)) % 2;
+    let result = raw;
+    if (kind.isSigned && signBit === 1 && loadedBits < XLEN) result = raw + (Math.pow(2, XLEN) - Math.pow(2, loadedBits));
+    lastLoad = { result: result >>> 0, loadedBits, isSigned: kind.isSigned, signBit };
+    let text = "<code>" + loadKind + " a0, " + book.toHex(BASE_ADDRESS + offset, 16) + "</code>: read " + kind.size + " byte(s) and got " + book.toHex(raw, loadedBits) + ". ";
+    if (loadedBits < XLEN) {
+      if (kind.isSigned) text += "The top bit is " + signBit + ", so the upper " + (XLEN - loadedBits) + " bits are filled with " + signBit + " (sign extension).";
+      else text += "The upper " + (XLEN - loadedBits) + " bits are filled with 0 (zero extension).";
+    }
+    if (!isAligned(kind.size)) text += " This is a <b>misaligned load</b>.";
+    description.innerHTML = text;
+    render();
+  }
+
+  function render() {
+    row.innerHTML = Array.from(memory, (byte, index) => {
+      const isHighlighted = highlightedBytes.includes(index);
+      let significanceLabel = "";
+      if (isHighlighted) {
+        const accessSize = highlightedBytes.length;
+        const significance = significanceAt(index - highlightedBytes[0], accessSize);
+        if (significance === 0) significanceLabel = "LSB";
+        if (significance === accessSize - 1 && accessSize > 1) significanceLabel = "MSB";
+      }
+      return '<div class="memory-byte' + (isHighlighted ? " " + highlightKind : "") + '"><span class="address">' + (BASE_ADDRESS + index).toString(16) + '</span><span class="byte-value">' + byte.toString(16).padStart(2, "0") + '</span><span class="significance">' + significanceLabel + "</span></div>";
+    }).join("");
+    const kind = LOAD_KINDS[loadKind];
+    document.getElementById("memory-address").textContent = book.toHex(BASE_ADDRESS + offset, 16);
+    document.getElementById("memory-alignment").textContent = "store " + alignmentText(storeWidth) + " · load " + alignmentText(kind.size);
+    if (lastLoad) {
+      const binary = book.toBinary(lastLoad.result, XLEN);
+      const extendedLength = XLEN - lastLoad.loadedBits;
+      const extendedPart = binary.slice(0, extendedLength);
+      const loadedPart = binary.slice(extendedLength);
+      bitsBox.innerHTML = "a0 = " + (extendedLength ? '<span class="extended">' + extendedPart + "</span>" : "") + '<span class="loaded">' + loadedPart + "</span>" + '<br><span style="color:var(--text-faint)">gold = bits filled by ' + (lastLoad.isSigned ? "sign extension" : "zero extension") + " · blue = bits read from memory</span>";
+      document.getElementById("memory-hex").textContent = book.toHex(lastLoad.result);
+      document.getElementById("memory-decimal").textContent = String(lastLoad.result | 0);
+    }
+  }
+
+  book.segmented("memory-store-width", (value) => { storeWidth = Number(value); render(); });
+  book.segmented("memory-endianness", (value) => { isLittleEndian = value === "little"; render(); });
+  book.segmented("memory-load-kind", (value) => { loadKind = value; render(); });
+  book.range("memory-offset", (value) => { offset = value; render(); }, (value) => book.toHex(BASE_ADDRESS + value, 16));
+  document.getElementById("memory-store-button").addEventListener("click", store);
+  document.getElementById("memory-load-button").addEventListener("click", load);
+  document.getElementById("memory-clear-button").addEventListener("click", () => {
+    memory.fill(0);
+    highlightedBytes = [];
+    lastLoad = null;
+    bitsBox.textContent = "a0 = —";
+    ["memory-hex", "memory-decimal"].forEach((id) => { document.getElementById(id).textContent = "—"; });
+    description.innerHTML = "Cleared memory to 0.";
+    render();
+  });
+  store();
+})();
+</script>
+</body>
+</html>

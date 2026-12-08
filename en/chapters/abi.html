@@ -1,0 +1,1374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 Calling Convention and ABI · RISC-V Book</title>
+<meta name="description" content="The function-call rules set by the RISC-V psABI: register usage, caller- and callee-saved registers, 16-byte-aligned stack frames, argument and return-value passing, data models such as ilp32 and lp64d, %hi/%lo/%pcrel relocations, linker relaxation, PIC with GOT and PLT, and TLS, all explored through figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Recursive function and stack frames */
+  .frame-emulator { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 780px) { .frame-emulator { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .program-listing { font-family: var(--mono); font-size: 12.5px; line-height: 1.45; padding: 10px 0; border-right: 1px solid var(--border); background: var(--canvas-bg); overflow-x: auto; max-height: 560px; overflow-y: auto; }
+  @media (max-width: 779px) { .program-listing { border-right: 0; border-bottom: 1px solid var(--border); max-height: 300px; } }
+  .program-listing .row { display: grid; grid-template-columns: 34px 1fr; gap: 8px; padding: 1px 12px; white-space: nowrap; }
+  .program-listing .row .address { color: var(--text-faint); }
+  .program-listing .row .source { color: var(--text-faint); }
+  .program-listing .row.current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .stack-panel { padding: 12px; min-width: 0; }
+  .stack-panel h4 { margin: 0 0 8px; font-size: 14px; color: var(--text-dim); }
+  .stack-table { display: grid; gap: 2px; font-family: var(--mono); font-size: 12.5px; }
+  .stack-row { display: grid; grid-template-columns: 58px 92px minmax(0, 1fr) 46px; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 6px; border-left: 4px solid transparent; background: var(--bg-elev); min-width: 0; }
+  .stack-row .label { color: var(--text-dim); font-family: var(--font); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stack-row .address { color: var(--text-faint); }
+  .stack-row .pointer { color: var(--accent-2); font-weight: 700; text-align: right; }
+  .stack-row.depth-1 { border-left-color: var(--accent); }
+  .stack-row.depth-2 { border-left-color: var(--teal); }
+  .stack-row.depth-3 { border-left-color: var(--violet); }
+  .stack-row.depth-4 { border-left-color: var(--ok); }
+  .stack-row.depth-0 { border-left-color: var(--accent-2); }
+  .stack-row.is-inactive { opacity: 0.4; }
+  .stack-row.changed { background: var(--accent-2-soft); }
+  .stack-row.at-sp { box-shadow: inset 0 0 0 2px var(--accent-2); }
+  .stack-base { font-size: 12px; color: var(--text-faint); padding: 2px 6px 6px; font-family: var(--mono); }
+  .register-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+  /* Relocation relaxation */
+  .relaxation-columns { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 14px; }
+  .relaxation-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--canvas-bg); min-width: 0; }
+  .relaxation-box h4 { margin: 0 0 6px; font-size: 14px; }
+  .relaxation-box .code-line { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  .relaxation-box .code-line .word { color: var(--text-faint); margin-right: 8px; }
+  .relaxation-box .relocation { font-family: var(--mono); font-size: 11.5px; color: var(--violet); padding-left: 12px; }
+  .relaxation-box.is-error { border-color: var(--bad); background: var(--bad-soft); }
+  .relaxation-box.is-best { border-color: var(--ok); background: var(--ok-soft); }
+</style>
+</head>
+<body data-chapter="abi">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 07</div>
+    <h1>Calling Convention and ABI</h1>
+    <p class="lead">An ISA defines what each instruction means, but <strong>it says nothing about how functions talk to each other</strong>. Which registers carry the arguments? Which registers must still hold their values after a call? How is the stack used? How many bytes is a <code>long</code>? This set of agreements is the <b>ABI</b> (Application Binary Interface), and for RISC-V it is defined by the <b>psABI</b> specification. In this chapter you will watch the stack of a recursive function grow and shrink, and then follow how the compiler and linker build addresses and shrink the code that forms them.</p>
+    <ul class="objectives">
+      <li>Distinguish the boundary between the ISA and the ABI, and explain why a separate ABI is needed.</li>
+      <li>Know the caller-saved and callee-saved responsibilities for the a, t, s, ra, and sp registers.</li>
+      <li>Draw a prologue, an epilogue, and a 16-byte-aligned stack frame.</li>
+      <li>Apply the passing rules for scalars, 2×XLEN values, structs, variadic arguments, and floating-point arguments.</li>
+      <li>Tell apart the ilp32, ilp32f, ilp32d, ilp32e, lp64, lp64f, lp64d, and lp64q data models.</li>
+      <li>Follow how <code>call</code> and <code>la</code> turn into auipc pairs with %hi, %lo, and %pcrel relocations, and how linker relaxation shrinks them.</li>
+      <li>Get an overview of the GOT and PLT used by PIC, and of tp-based TLS.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V ABIs Specification v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/abi/v1.0/riscv-cc-procedure-calling-convention.html" target="_blank" rel="noopener">psABI · Procedure Calling Convention</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/abi/v1.0/riscv-elf-linker-relaxation.html" target="_blank" rel="noopener">psABI · Linker Relaxation</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-abi">
+    <h2>The ISA Alone Is Not Enough</h2>
+    <p>As we saw in Chapter 3, to the hardware x10 and x18 are identical. <code>jal</code> can leave its return address in any register, and there is no hardware stack-pointer register. Yet for a <code>main.o</code> compiled by GCC to call <code>sqrt</code> in a <code>libm.so</code> compiled by LLVM, both compilers must keep the same promises. That bundle of promises is the <span class="term">ABI</span><span class="english">(Application Binary Interface)</span>. Because it is tailored to a particular processor architecture, it is called the <b>psABI</b> (processor-specific ABI).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="Two object files connected through the agreement called the ABI, with the ISA underneath">
+        <defs><marker id="why-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="20" y="20" width="230" height="110" rx="12" class="f-elev"/>
+        <text x="135" y="48" text-anchor="middle" class="t t-bold">main.o</text>
+        <text x="135" y="70" text-anchor="middle" class="t-dim">compiled by GCC</text>
+        <text x="135" y="98" text-anchor="middle" class="t-mono">call sqrt</text>
+        <rect x="570" y="20" width="230" height="110" rx="12" class="f-elev"/>
+        <text x="685" y="48" text-anchor="middle" class="t t-bold">libm.so</text>
+        <text x="685" y="70" text-anchor="middle" class="t-dim">compiled by LLVM</text>
+        <text x="685" y="98" text-anchor="middle" class="t-mono">sqrt: … ret</text>
+        <path d="M252 75 H568" class="s-accent flow-dash" marker-end="url(#why-arrow)" marker-start="url(#why-arrow)"/>
+        <text x="410" y="64" text-anchor="middle" class="t-accent">linked blind to each other's internals</text>
+        <rect x="20" y="152" width="780" height="98" rx="12" class="f-gold-soft"/>
+        <text x="410" y="176" text-anchor="middle" class="t-gold">psABI — the agreement both sides keep</text>
+        <g style="font-size:13px">
+          <rect x="40" y="190" width="140" height="44" rx="8" class="f-elev"/><text x="110" y="217" text-anchor="middle" class="t">Register roles</text>
+          <rect x="190" y="190" width="140" height="44" rx="8" class="f-elev"/><text x="260" y="217" text-anchor="middle" class="t">Stack · alignment</text>
+          <rect x="340" y="190" width="140" height="44" rx="8" class="f-elev"/><text x="410" y="217" text-anchor="middle" class="t">Args · returns</text>
+          <rect x="490" y="190" width="140" height="44" rx="8" class="f-elev"/><text x="560" y="217" text-anchor="middle" class="t">Type size · align</text>
+          <rect x="640" y="190" width="140" height="44" rx="8" class="f-elev"/><text x="710" y="217" text-anchor="middle" class="t">ELF · reloc · DWARF</text>
+        </g>
+        <rect x="20" y="268" width="780" height="50" rx="12" class="f-accent"/>
+        <text x="410" y="290" text-anchor="middle" class="t-on-accent" style="font-size:15px">ISA — the meaning of each instruction</text>
+        <text x="410" y="308" text-anchor="middle" class="t-on-accent" style="font-size:12px;font-weight:400">x10 and x18 are the same kind of register; jal can leave its return address in any register</text>
+      </svg></div>
+      <figcaption><b>Figure 7-1.</b> The ABI sits on top of the ISA. If the ISA defines “what can be done,” the ABI defines “how we agreed to do it.” The psABI has three parts: the calling convention, the ELF format, and the DWARF debug information.</figcaption>
+    </figure>
+
+    <p>The RISC-V ABIs Specification 1.0 was ratified in November 2022. Its preface states that the document records what had already been agreed upon and implemented together with the major open-source toolchain and operating-system communities, and that because incompatible changes break the ABI, they will not be made “unless absolutely necessary.” The system-call convention is outside the scope of this document; it is defined by the execution environment, such as the operating-system kernel ABI or the SBI.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>What the ISA defines</th><th>What the ABI defines</th></tr></thead>
+      <tbody>
+        <tr><td><code>jal rd, offset</code> writes pc+4 to rd</td><td>Function calls use rd = x1 (ra)</td></tr>
+        <tr><td>x2 is an ordinary general-purpose register</td><td>x2 (sp) is the stack pointer and is always 16-byte aligned</td></tr>
+        <tr><td><code>lw</code> reads 4 bytes</td><td>A C <code>int</code> is 4 bytes; a <code>long</code> is 4 bytes on RV32 and 8 bytes on RV64</td></tr>
+        <tr><td><code>auipc</code> forms the upper part of a pc-relative address</td><td>The slot the linker must fill is marked with an <code>R_RISCV_PCREL_HI20</code> relocation</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="register-convention">
+    <h2>Register Usage Rules: Who Saves What?</h2>
+    <p>When you call a function, the callee uses registers however it likes. So what happens to the values the caller left in them? The psABI splits the registers into two groups and assigns responsibility. Registers that are <b>preserved across calls</b> must be saved by the callee before it uses them and restored before it returns (<span class="term">callee-saved</span>). Registers that are <b>not</b> preserved may be clobbered freely by the callee, so if the caller still needs a value after the call, the caller must save it beforehand (<span class="term">caller-saved</span>).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Registers that are preserved and not preserved across a call boundary">
+        <defs><marker id="boundary-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <line x1="410" y1="20" x2="410" y2="285" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="6 5"/>
+        <text x="410" y="16" text-anchor="middle" class="t-gold">call ─── call boundary ─── ret</text>
+        <g transform="translate(20,40)">
+          <rect width="370" height="240" rx="14" class="f-ok-soft"/>
+          <text x="185" y="28" text-anchor="middle" class="t t-bold">Unchanged after a call (callee's job)</text>
+          <rect x="20" y="48" width="100" height="38" rx="8" class="f-elev"/><text x="70" y="72" text-anchor="middle" class="t-mono t-bold">sp</text>
+          <rect x="130" y="48" width="220" height="38" rx="8" class="f-elev"/><text x="240" y="72" text-anchor="middle" class="t-mono t-bold">s0–s11</text>
+          <rect x="20" y="96" width="330" height="38" rx="8" class="f-elev"/><text x="185" y="120" text-anchor="middle" class="t-mono">fs0–fs11 (with hardware FP ABI)</text>
+          <rect x="20" y="144" width="160" height="38" rx="8" class="f-surface"/><text x="100" y="168" text-anchor="middle" class="t-mono">gp · tp</text>
+          <text x="190" y="162" class="t-faint">Fixed registers</text><text x="190" y="178" class="t-faint">that nobody changes</text>
+          <text x="185" y="216" text-anchor="middle" class="t-dim">To use: save in prologue, restore in epilogue</text>
+        </g>
+        <g transform="translate(430,40)">
+          <rect width="370" height="240" rx="14" class="f-warn-soft"/>
+          <text x="185" y="28" text-anchor="middle" class="t t-bold">May change across a call (caller's job)</text>
+          <rect x="20" y="48" width="100" height="38" rx="8" class="f-elev"/><text x="70" y="72" text-anchor="middle" class="t-mono t-bold">ra</text>
+          <rect x="130" y="48" width="100" height="38" rx="8" class="f-elev"/><text x="180" y="72" text-anchor="middle" class="t-mono t-bold">t0–t6</text>
+          <rect x="240" y="48" width="110" height="38" rx="8" class="f-elev"/><text x="295" y="72" text-anchor="middle" class="t-mono t-bold">a0–a7</text>
+          <rect x="20" y="96" width="330" height="38" rx="8" class="f-elev"/><text x="185" y="120" text-anchor="middle" class="t-mono">ft0–ft11 · fa0–fa7</text>
+          <rect x="20" y="144" width="330" height="38" rx="8" class="f-elev"/><text x="185" y="168" text-anchor="middle" class="t-mono">v0–v31 · vl · vtype · vxrm · vxsat</text>
+          <text x="185" y="216" text-anchor="middle" class="t-dim">If needed: save before call, restore after</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 7-2.</b> Crossing the call boundary. On the left are the registers the callee must always put back to their original values; on the right are the registers whose values may have changed after the call. The vector registers and the vector configuration CSRs are all unpreserved. The floating-point s registers are preserved only for values no wider than ABI_FLEN.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Name</th><th>ABI name</th><th>Meaning</th><th>Preserved across calls?</th></tr></thead>
+      <tbody>
+        <tr><td><code>x0</code></td><td>zero</td><td>Zero</td><td>— (immutable)</td></tr>
+        <tr><td><code>x1</code></td><td>ra</td><td>Return address</td><td>No</td></tr>
+        <tr><td><code>x2</code></td><td>sp</td><td>Stack pointer</td><td>Yes</td></tr>
+        <tr><td><code>x3</code></td><td>gp</td><td>Global pointer</td><td>— (unallocatable)</td></tr>
+        <tr><td><code>x4</code></td><td>tp</td><td>Thread pointer</td><td>— (unallocatable)</td></tr>
+        <tr><td><code>x5–x7</code></td><td>t0–t2</td><td>Temporary</td><td>No</td></tr>
+        <tr><td><code>x8–x9</code></td><td>s0–s1</td><td>Callee-saved (s0 is fp when a frame pointer is used)</td><td>Yes</td></tr>
+        <tr><td><code>x10–x17</code></td><td>a0–a7</td><td>Argument (a0 and a1 also return values)</td><td>No</td></tr>
+        <tr><td><code>x18–x27</code></td><td>s2–s11</td><td>Callee-saved</td><td>Yes</td></tr>
+        <tr><td><code>x28–x31</code></td><td>t3–t6</td><td>Temporary</td><td>No</td></tr>
+      </tbody>
+    </table></div>
+    <p>Why split them in two? If every register were caller-saved, every live value would have to be saved at every call; if every register were callee-saved, even a leaf function would have to save every register it touches. Mixing the two lets the compiler <b>put values that must survive across calls in s registers</b> and <b>short-lived scratch values in t and a registers</b>, reducing the number of saves and restores. Use the simulator below to see what happens when the rules are broken.</p>
+
+    <div class="sim" id="who-saves-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Who Protects This Register?</h3></div>
+      <div class="sim-view"><canvas id="who-saves-canvas" aria-label="Animation of the caller and callee saving and restoring a register"></canvas></div>
+      <div class="step-description" id="who-saves-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Register</span><div class="segmented" id="who-saves-register"><button data-value="s1" class="on">s1</button><button data-value="t0">t0</button><button data-value="ra">ra</button><button data-value="sp">sp</button><button data-value="a0">a0</button><button data-value="gp">gp</button></div></div>
+        <div class="control"><span>Convention</span><div class="segmented" id="who-saves-promise"><button data-value="kept" class="on">Kept</button><button data-value="broken">Broken</button></div></div>
+        <div class="control"><span>Playback</span><div class="button-row"><button class="button primary" id="who-saves-play">Pause</button><button class="button" id="who-saves-restart">Restart</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Class</span><span class="value" id="who-saves-kind">—</span></div>
+        <div class="stat"><span class="key">Saved by</span><span class="value" id="who-saves-owner">—</span></div>
+        <div class="stat"><span class="key">Value after call</span><span class="value" id="who-saves-result">—</span></div>
+      </div>
+      <div class="sim-note">Pick s1 and press “Broken”: the callee overwrites s1 without saving it. The caller did nothing wrong, yet it loses its value. Switch to t0 and the roles flip: now the <b>caller</b> must do the saving. Break the rule for ra and the function returns into itself, looping forever.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="call-return">
+    <h2>Call and Return: jal, jalr, and ra</h2>
+    <p>A function call is <code>jal ra, f</code> (or <code>auipc</code>+<code>jalr</code> for a distant target). <code>jal</code> leaves the address of the next instruction (pc+4) in ra and jumps to f. The return is <code>ret</code>, which is just <code>jalr x0, 0(ra)</code>. If the callee is going to call yet another function, it must save its own ra on the stack before that call overwrites ra. That is why ra is a register “not preserved across calls.”</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 320" role="img" aria-label="Animation of main calling f, f returning with ret, and the value of ra">
+        <defs>
+          <path id="call-flow-path" d="M300 92 C 400 92, 420 70, 520 70 L 520 210 C 420 210, 400 122, 300 122"/>
+          <marker id="call-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        </defs>
+        <rect x="30" y="40" width="270" height="140" rx="12" class="f-elev"/>
+        <text x="46" y="64" class="t t-bold">main</text>
+        <g style="font-family:var(--mono)">
+          <text x="46" y="96" class="t-faint">0x1000</text><text x="116" y="96" class="t-mono t-bold">jal  ra, f</text>
+          <text x="46" y="126" class="t-faint">0x1004</text><text x="116" y="126" class="t-mono">mv   s0, a0</text>
+          <text x="46" y="156" class="t-faint">0x1008</text><text x="116" y="156" class="t-mono">…</text>
+        </g>
+        <rect x="520" y="40" width="270" height="200" rx="12" class="f-elev"/>
+        <text x="536" y="64" class="t t-bold">f (leaf function)</text>
+        <g style="font-family:var(--mono)">
+          <text x="536" y="96" class="t-faint">0x2000</text><text x="606" y="96" class="t-mono">addi a0, a0, 1</text>
+          <text x="536" y="126" class="t-faint">0x2004</text><text x="606" y="126" class="t-mono">slli a0, a0, 1</text>
+          <text x="536" y="156" class="t-faint">0x2008</text><text x="606" y="156" class="t-mono">…</text>
+          <text x="536" y="214" class="t-faint">0x2010</text><text x="606" y="214" class="t-mono t-bold">ret</text>
+        </g>
+        <use href="#call-flow-path" class="s-accent flow-dash"/>
+        <text x="410" y="58" text-anchor="middle" class="t-accent">① Call: ra ← 0x1004</text>
+        <text x="410" y="240" text-anchor="middle" class="t-ok">② Return: pc ← ra</text>
+        <circle r="7" fill="var(--accent-2)"><animateMotion dur="4s" begin="-0.4s" repeatCount="indefinite"><mpath href="#call-flow-path"/></animateMotion></circle>
+        <rect x="30" y="252" width="270" height="48" rx="10" class="f-gold-soft"/>
+        <text x="46" y="282" class="t-mono t-bold">ra</text>
+        <text x="90" y="282" class="t-mono">= 0x1004</text>
+        <text x="200" y="282" class="t-faint">(set by call)</text>
+        <text x="410" y="292" text-anchor="middle" class="t-faint">A leaf function need not save ra</text>
+      </svg></div>
+      <figcaption><b>Figure 7-3.</b> Call and return. The gold dot is the flow of control. <code>jal ra, f</code> leaves the return address 0x1004 in ra, and f's <code>ret</code> comes back to that address. A leaf function, which calls no other function, never touches ra, so it may not even need a stack frame.</figcaption>
+    </figure>
+    <p>The assembler's <code>call f</code> and <code>tail f</code> pseudoinstructions expand into <b>two instructions</b> to be ready for distant targets. <code>call</code> becomes <code>auipc ra, …; jalr ra, …(ra)</code>, and <code>tail</code>, a tail call that hands off to another function at the very end of a function, becomes <code>auipc t1, …; jalr x0, …(t1)</code> (GNU as uses the temporary register t1). A tail call leaves no return address, so the called function's <code>ret</code> goes straight back to the original caller. We will see how these two-instruction pairs shrink to a single instruction in the linker-relaxation section later on.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="stack-frame">
+    <h2>Stack Frames: Prologue and Epilogue</h2>
+    <p>The psABI's stack rules are short. <b>The stack grows downward (toward lower addresses), and sp must be aligned to a 128-bit (16-byte) boundary on entry to a procedure.</b> In the standard ABI this alignment must be maintained throughout the procedure's execution. The first argument passed on the stack is at sp+0 as of entry. And a procedure must not expect data at addresses below sp to persist. In other words, there is <b>no</b> equivalent of the 128-byte “red zone” of x86-64 System V.</p>
+    <div class="callout spec"><strong>From the psABI text</strong>
+      <blockquote>“The stack grows downwards (towards lower addresses) and the stack pointer shall be aligned to a 128-bit boundary upon procedure entry. … Procedures must not rely upon the persistence of stack-allocated data whose addresses lie below the stack pointer.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-cc-procedure-calling-convention.html" target="_blank" rel="noopener">RISC-V ABIs Specification v1.0 — 2.1 Integer Calling Convention</a></p></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 440" role="img" aria-label="Stack frame layout of an RV32 function">
+        <defs><marker id="frame-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <pattern id="frame-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="var(--text-faint)" stroke-width="1.2"/></pattern></defs>
+        <text x="150" y="30" text-anchor="middle" class="t-faint">High addresses ↑</text>
+        <text x="150" y="430" text-anchor="middle" class="t-faint">Low addresses ↓ (stack grows this way)</text>
+        <rect x="250" y="20" width="300" height="60" rx="6" class="f-surface"/>
+        <text x="400" y="55" text-anchor="middle" class="t-dim">Caller's frame</text>
+        <rect x="250" y="80" width="300" height="60" rx="6" class="f-accent-soft"/>
+        <text x="400" y="105" text-anchor="middle" class="t">Arguments passed on stack</text>
+        <text x="400" y="125" text-anchor="middle" class="t-faint">(when argument registers run out)</text>
+        <!-- Callee frame -->
+        <rect x="250" y="140" width="300" height="40" rx="6" class="f-gold-soft"/><text x="400" y="165" text-anchor="middle" class="t-mono">ra  (sp+12)</text>
+        <rect x="250" y="180" width="300" height="40" rx="6" class="f-ok-soft"/><text x="400" y="205" text-anchor="middle" class="t-mono">s0 / fp  (sp+8)</text>
+        <rect x="250" y="220" width="300" height="60" rx="6" class="f-elev"/><text x="400" y="246" text-anchor="middle" class="t">Locals · other s registers</text><text x="400" y="266" text-anchor="middle" class="t-faint">(sp+0 … sp+7)</text>
+        <rect x="250" y="280" width="300" height="50" rx="6" class="f-elev" stroke-dasharray="5 4"/><text x="400" y="310" text-anchor="middle" class="t-faint">Stack args for next call (if any)</text>
+        <rect x="250" y="330" width="300" height="70" fill="url(#frame-hatch)" opacity="0.5"/>
+        <text x="400" y="362" text-anchor="middle" class="t-dim">Below sp: no guarantees</text>
+        <text x="400" y="382" text-anchor="middle" class="t-faint">(no red zone)</text>
+        <!-- Pointers -->
+        <path d="M640 140 H556" class="s-gold" marker-end="url(#frame-arrow)"/>
+        <text x="650" y="136" class="t-gold">sp on entry</text>
+        <text x="650" y="154" class="t-faint">= 1st stack arg addr</text>
+        <text x="650" y="172" class="t-faint">= fp (s0, if used)</text>
+        <path d="M640 330 H556" class="s-gold" marker-end="url(#frame-arrow)"/>
+        <text x="650" y="326" class="t-gold">Current sp</text>
+        <text x="650" y="344" class="t-faint">stays 16-byte aligned</text>
+        <!-- Frame bracket -->
+        <path d="M236 142 h-10 v186 h10" class="s-line"/>
+        <text x="216" y="230" text-anchor="end" class="t t-bold">This function's frame</text>
+        <text x="216" y="250" text-anchor="end" class="t-faint">size = multiple of 16</text>
+        <text x="216" y="268" text-anchor="end" class="t-faint">(e.g., 16 or 32 bytes)</text>
+      </svg></div>
+      <figcaption><b>Figure 7-4.</b> The stack frame of a single RV32 function (higher addresses at the top). The prologue lowers sp by the frame size and saves ra and any s registers it will use. If a frame pointer is used, s0 holds the sp value from entry. The psABI makes the frame pointer optional but requires that, if used, it live in s0. The exact layout inside the frame (such as putting ra at sp+12) is a compiler convention.</figcaption>
+    </figure>
+
+    <div class="codebox" data-title="Recursive factorial — prologue · body · epilogue" id="factorial-source"></div>
+    <p>Notice why n was placed in s0. n is needed again by <code>mul</code> <b>after</b> the recursive call. Since a0 is clobbered by the call, n is moved into s0, which is preserved across calls. The price of using s0 is that the prologue saves the caller's s0 and the epilogue restores it. The frame actually uses only 8 bytes, but 16 bytes are reserved to keep the 16-byte alignment.</p>
+
+    <div class="sim" id="factorial-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Recursive Calls and Stack Frames (RV32IM Emulator)</h3></div>
+      <div class="frame-emulator">
+        <div class="program-listing" id="factorial-listing"></div>
+        <div class="stack-panel">
+          <h4>Stack memory (high addresses on top, 4-byte slots)</h4>
+          <div class="stack-base" id="factorial-stack-base"></div>
+          <div class="stack-table" id="factorial-stack"></div>
+          <div class="register-strip" id="factorial-registers"></div>
+        </div>
+      </div>
+      <div class="step-description" id="factorial-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>n <output id="factorial-n-output"></output></span><input type="range" id="factorial-n" min="1" max="7" value="4"></label>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="factorial-step">Step</button><button class="button" id="factorial-run">Auto run</button><button class="button" id="factorial-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">pc</span><span class="value" id="factorial-pc">—</span></div>
+        <div class="stat"><span class="key">sp</span><span class="value" id="factorial-sp">—</span></div>
+        <div class="stat"><span class="key">Call depth</span><span class="value" id="factorial-depth">0</span></div>
+        <div class="stat"><span class="key">Output</span><span class="value" id="factorial-output">—</span></div>
+      </div>
+      <div class="sim-note">Press “Step” repeatedly and watch the sp marker (gold outline) move down 16 bytes at each <code>addi sp, sp, -16</code>, while the ra and s0 slots of each frame fill in. Once you reach the deepest point (n = 1), <code>lw</code> instructions bring the values back and sp climbs up again. Also check whether the address in each frame's ra slot leads back to main or to the <code>mul</code> inside fact.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="arguments">
+    <h2>Passing Arguments and Return Values</h2>
+    <p>The base integer calling convention uses eight argument registers, a0–a7, and also uses a0 and a1 for return values. The detailed rules depend on the size of the value.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Kind of argument</th><th>How it is passed (integer calling convention)</th></tr></thead>
+      <tbody>
+        <tr><td>Scalar no wider than XLEN</td><td>One register; if none is left, by value on the stack. Integers narrower than XLEN are widened to 32 bits according to their own signedness, then sign-extended to XLEN</td></tr>
+        <tr><td>2×XLEN scalar (<code>long long</code> on RV32, <code>__int128</code> on RV64)</td><td>Two registers (low half in the lower-numbered one). If only one is left, low half in the register, high half on the stack</td></tr>
+        <tr><td>Scalar wider than 2×XLEN</td><td>By reference (its address is passed instead)</td></tr>
+        <tr><td>Struct no larger than XLEN</td><td>In one register, laid out exactly as in memory</td></tr>
+        <tr><td>Struct no larger than 2×XLEN</td><td>Two registers. If only one is left, the first part goes in the register and the rest on the stack</td></tr>
+        <tr><td>Struct larger than 2×XLEN; C++ object with a nontrivial copy constructor</td><td>By reference (the callee may modify it)</td></tr>
+        <tr><td>Variadic argument with 2×XLEN size and alignment</td><td>In a register pair <b>starting at an even-numbered register</b> (skipping a register if needed)</td></tr>
+        <tr><td>Return value</td><td>Like a first argument of the same type. If it is large enough to be passed by reference, the caller allocates the space and passes its address as a hidden first argument</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 400" role="img" aria-label="Examples of how arguments are placed in registers and on the stack for four function declarations">
+        <!-- Example 1 -->
+        <text x="20" y="30" class="t-mono t-bold">① RV32 · ilp32:  int f(int a, long long b, int c)</text>
+        <g transform="translate(20,42)" style="font-family:var(--mono)">
+          <rect width="90" height="36" rx="7" class="f-accent-soft"/><text x="45" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a0</text><text x="45" y="30" text-anchor="middle" class="t-faint">a</text>
+          <rect x="96" width="90" height="36" rx="7" class="f-gold-soft"/><text x="141" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a1</text><text x="141" y="30" text-anchor="middle" class="t-faint">b low</text>
+          <rect x="192" width="90" height="36" rx="7" class="f-gold-soft"/><text x="237" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a2</text><text x="237" y="30" text-anchor="middle" class="t-faint">b high</text>
+          <rect x="288" width="90" height="36" rx="7" class="f-accent-soft"/><text x="333" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a3</text><text x="333" y="30" text-anchor="middle" class="t-faint">c</text>
+          <text x="400" y="24" class="t-dim" style="font-family:var(--font)">A pair for a named argument may start at an odd register</text>
+        </g>
+        <!-- Example 2 -->
+        <text x="20" y="118" class="t-mono t-bold">② RV32:  void g(struct big s)   // struct big { int x[5]; } = 20 bytes &gt; 2×XLEN</text>
+        <g transform="translate(20,130)">
+          <rect width="90" height="36" rx="7" class="f-accent-soft"/><text x="45" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a0</text><text x="45" y="30" text-anchor="middle" class="t-faint">&amp;copy</text>
+          <path d="M92 18 H150" class="s-accent flow-dash"/>
+          <rect x="152" width="220" height="36" rx="7" class="f-elev"/><text x="262" y="23" text-anchor="middle" class="t-dim">20-byte copy made by caller</text>
+          <text x="400" y="24" class="t-dim">By reference (original safe even if callee writes)</text>
+        </g>
+        <!-- Example 3 -->
+        <text x="20" y="206" class="t-mono t-bold">③ RV32:  int h(int p1, …, int p10)   // 10 integer arguments</text>
+        <g transform="translate(20,218)" style="font-family:var(--mono)">
+          <rect width="56" height="36" rx="7" class="f-accent-soft"/><text x="28" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">a0</text>
+          <rect x="60" width="56" height="36" rx="7" class="f-accent-soft"/><text x="88" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">a1</text>
+          <rect x="120" width="56" height="36" rx="7" class="f-accent-soft"/><text x="148" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">a2</text>
+          <rect x="180" width="56" height="36" rx="7" class="f-accent-soft"/><text x="208" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">…</text>
+          <rect x="240" width="56" height="36" rx="7" class="f-accent-soft"/><text x="268" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">a7</text>
+          <rect x="320" width="110" height="36" rx="7" class="f-violet-soft"/><text x="375" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">p9 → sp+0</text>
+          <rect x="436" width="110" height="36" rx="7" class="f-violet-soft"/><text x="491" y="23" text-anchor="middle" class="t-mono" style="font-size:12px">p10 → sp+4</text>
+          <text x="566" y="24" class="t-dim" style="font-family:var(--font)">Relative to entry sp, upward</text>
+        </g>
+        <!-- Example 4 -->
+        <text x="20" y="294" class="t-mono t-bold">④ RV64 · lp64d:  double k(int i, double d, struct { float f; int n; } s)</text>
+        <g transform="translate(20,306)" style="font-family:var(--mono)">
+          <rect width="90" height="36" rx="7" class="f-accent-soft"/><text x="45" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a0</text><text x="45" y="30" text-anchor="middle" class="t-faint">i</text>
+          <rect x="96" width="90" height="36" rx="7" class="f-teal-soft"/><text x="141" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">fa0</text><text x="141" y="30" text-anchor="middle" class="t-faint">d</text>
+          <rect x="192" width="90" height="36" rx="7" class="f-teal-soft"/><text x="237" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">fa1</text><text x="237" y="30" text-anchor="middle" class="t-faint">s.f</text>
+          <rect x="288" width="90" height="36" rx="7" class="f-accent-soft"/><text x="333" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">a1</text><text x="333" y="30" text-anchor="middle" class="t-faint">s.n</text>
+          <rect x="420" width="120" height="36" rx="7" class="f-teal-soft"/><text x="480" y="16" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">fa0</text><text x="480" y="30" text-anchor="middle" class="t-faint">return double</text>
+          <text x="556" y="24" class="t-dim" style="font-family:var(--font)">FP+int struct: 1 f reg + 1 x reg</text>
+        </g>
+        <text x="430" y="384" text-anchor="middle" class="t-faint">Blue = integer argument registers · Teal = floating-point argument registers · Violet = stack</text>
+      </svg></div>
+      <figcaption><b>Figure 7-5.</b> Four examples of argument placement. In ①, the <code>long long</code> goes into the a1–a2 pair; the rule requiring an even-numbered starting register applies only to <b>variadic arguments</b>. As in ③, once a0–a7 are full the remaining arguments go on the stack. In ④, the hardware floating-point convention (next section) applies, so floating-point values go into fa registers.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="data-models">
+    <h2>The Floating-Point Calling Convention and Data Models</h2>
+    <p>On a chip with F or D, moving floating-point values into integer registers to pass them would be wasteful. So the psABI adds a <b>hardware floating-point calling convention</b> on top of the integer convention. It uses the eight registers fa0–fa7 for arguments and fa0 and fa1 for return values, and preserves fs0–fs11 across calls. The widest value that can be passed in a floating-point register is called <b>ABI_FLEN</b>. The named ABIs differ according to whether only the integer convention is used or ABI_FLEN is 32, 64, or 128, and according to XLEN.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>ABI</th><th>XLEN</th><th>ABI_FLEN</th><th>Required extension</th><th>ELF flag</th><th>Status in psABI 1.0</th></tr></thead>
+      <tbody>
+        <tr><td><code>ilp32</code></td><td>32</td><td>None (integer convention only)</td><td>—</td><td>FLOAT_ABI_SOFT</td><td>Ratified</td></tr>
+        <tr><td><code>ilp32f</code></td><td>32</td><td>32</td><td>F</td><td>FLOAT_ABI_SINGLE</td><td>Ratified</td></tr>
+        <tr><td><code>ilp32d</code></td><td>32</td><td>64</td><td>D</td><td>FLOAT_ABI_DOUBLE</td><td>Ratified</td></tr>
+        <tr><td><code>ilp32e</code></td><td>32</td><td>None</td><td>For RV32E; must not be used with D</td><td>SOFT + RVE</td><td>Draft</td></tr>
+        <tr><td><code>lp64</code></td><td>64</td><td>None</td><td>—</td><td>FLOAT_ABI_SOFT</td><td>Ratified</td></tr>
+        <tr><td><code>lp64f</code></td><td>64</td><td>32</td><td>F</td><td>FLOAT_ABI_SINGLE</td><td>Ratified</td></tr>
+        <tr><td><code>lp64d</code></td><td>64</td><td>64</td><td>D</td><td>FLOAT_ABI_DOUBLE</td><td>Ratified</td></tr>
+        <tr><td><code>lp64q</code></td><td>64</td><td>128</td><td>Q</td><td>FLOAT_ABI_QUAD</td><td>Ratified</td></tr>
+      </tbody>
+    </table></div>
+    <p>The psABI strongly recommends <code>ilp32d</code> as the default ABI for RV32G and <code>lp64d</code> for RV64G. It also says that even RV64GQ chips should use <code>lp64d</code> to stay compatible with standard RV64G software. Chips without f registers, such as those with Zfinx, use the integer-only conventions <code>ilp32</code>, <code>ilp32e</code>, or <code>lp64</code>. The linker reports an error if you try to link objects whose ELF headers carry different floating-point ABI flags.</p>
+    <p>The leading parts of the names, <b>ILP32</b> and <b>LP64</b>, are conventions for C data-type sizes. ILP32 means int, long, and pointers are all 32 bits; LP64 means long and pointers are 64 bits.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 360" role="img" aria-label="Bars comparing C data-type sizes under ILP32 and LP64">
+        <text x="150" y="28" class="t t-bold">ILP32 (RV32)</text>
+        <text x="500" y="28" class="t t-bold">LP64 (RV64)</text>
+        <text x="20" y="28" class="t-faint">bytes →</text>
+        <g style="font-size:13px">
+          <text x="140" y="62" text-anchor="end" class="t-mono">char</text><rect x="150" y="48" width="20" height="20" rx="3" class="f-accent-soft"/><text x="176" y="63" class="t-faint">1</text><rect x="500" y="48" width="20" height="20" rx="3" class="f-accent-soft"/><text x="526" y="63" class="t-faint">1 (unsigned)</text>
+          <text x="140" y="96" text-anchor="end" class="t-mono">short</text><rect x="150" y="82" width="40" height="20" rx="3" class="f-accent-soft"/><text x="196" y="97" class="t-faint">2</text><rect x="500" y="82" width="40" height="20" rx="3" class="f-accent-soft"/><text x="546" y="97" class="t-faint">2</text>
+          <text x="140" y="130" text-anchor="end" class="t-mono">int</text><rect x="150" y="116" width="80" height="20" rx="3" class="f-accent-soft"/><text x="236" y="131" class="t-faint">4</text><rect x="500" y="116" width="80" height="20" rx="3" class="f-accent-soft"/><text x="586" y="131" class="t-faint">4</text>
+          <text x="140" y="164" text-anchor="end" class="t-mono">long</text><rect x="150" y="150" width="80" height="20" rx="3" class="f-gold-soft"/><text x="236" y="165" class="t-faint">4</text><rect x="500" y="150" width="160" height="20" rx="3" class="f-gold-soft"/><text x="666" y="165" class="t-gold">8</text>
+          <text x="140" y="198" text-anchor="end" class="t-mono">long long</text><rect x="150" y="184" width="160" height="20" rx="3" class="f-accent-soft"/><text x="316" y="199" class="t-faint">8</text><rect x="500" y="184" width="160" height="20" rx="3" class="f-accent-soft"/><text x="666" y="199" class="t-faint">8</text>
+          <text x="140" y="232" text-anchor="end" class="t-mono">void *</text><rect x="150" y="218" width="80" height="20" rx="3" class="f-gold-soft"/><text x="236" y="233" class="t-faint">4</text><rect x="500" y="218" width="160" height="20" rx="3" class="f-gold-soft"/><text x="666" y="233" class="t-gold">8</text>
+          <text x="140" y="266" text-anchor="end" class="t-mono">double</text><rect x="150" y="252" width="160" height="20" rx="3" class="f-teal-soft"/><text x="316" y="267" class="t-faint">8</text><rect x="500" y="252" width="160" height="20" rx="3" class="f-teal-soft"/><text x="666" y="267" class="t-faint">8</text>
+          <text x="140" y="300" text-anchor="end" class="t-mono">long double</text><rect x="150" y="286" width="320" height="20" rx="3" class="f-teal-soft"/><text x="476" y="300" class="t-faint" text-anchor="end" dx="-6">16</text><rect x="500" y="286" width="300" height="20" rx="3" class="f-teal-soft"/><text x="794" y="301" class="t-faint" text-anchor="end">16 (quad)</text>
+        </g>
+        <text x="410" y="340" text-anchor="middle" class="t-faint">Gold = types whose size differs between ILP32 and LP64 · max_align_t alignment is 16 in both</text>
+      </svg></div>
+      <figcaption><b>Figure 7-6.</b> C data-type sizes in the psABI. Only <code>long</code> and pointers differ. On RISC-V, <code>char</code> is an <b>unsigned</b> type, and <code>long double</code> is 16 bytes (128-bit quad precision) in both models. As a result, on chips without Q, <code>long double</code> arithmetic is handled by a software library.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="relocations">
+    <h2>Building Addresses: %hi, %lo, %pcrel, and Relocations</h2>
+    <p>A single RISC-V instruction cannot hold a full 32-bit address. So an address is split into the <b>upper 20 bits</b> (lui or auipc) and the <b>lower 12 bits</b> (the immediate of addi, a load, a store, or jalr), and built with two instructions. At compile time the final address is not yet known, so the assembler leaves the field blank and records a <span class="term">relocation</span> entry in the object file. Once the linker settles the addresses, it fills in the field.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Why the upper value is incremented by 1 when building the address 0x12345FFF with lui and addi">
+        <text x="20" y="32" class="t t-bold">Target 0x12345FFF</text>
+        <rect x="200" y="14" width="400" height="30" rx="5" class="f-gold-soft"/><text x="400" y="34" text-anchor="middle" class="t-mono">0001 0010 0011 0100 0101 │ 1111 1111 1111</text>
+        <text x="610" y="34" class="t-dim">upper 20 │ lower 12</text>
+        <text x="20" y="84" class="t-dim">addi reads the lower</text>
+        <text x="20" y="102" class="t-dim">12 bits 0xFFF as −1</text>
+        <rect x="200" y="62" width="400" height="52" rx="8" class="f-bad-soft"/>
+        <text x="400" y="84" text-anchor="middle" class="t-mono">lui 0x12345 → 0x12345000, addi −1</text>
+        <text x="400" y="106" text-anchor="middle" class="t-bad">= 0x12344FFF  ✕ wrong</text>
+        <text x="20" y="152" class="t-dim">So %hi is</text>
+        <text x="20" y="170" class="t-dim">(addr + 0x800) &gt;&gt; 12</text>
+        <rect x="200" y="128" width="400" height="52" rx="8" class="f-ok-soft"/>
+        <text x="400" y="150" text-anchor="middle" class="t-mono">lui 0x12346 → 0x12346000, addi −1</text>
+        <text x="400" y="172" text-anchor="middle" class="t-ok">= 0x12345FFF  ✓</text>
+        <rect x="20" y="200" width="780" height="88" rx="10" class="f-elev"/>
+        <text x="40" y="226" class="t-mono">lui a0, %hi(sym)</text><text x="330" y="226" class="t-mono t-violet" style="font-family:var(--mono);font-size:13px">R_RISCV_HI20 (26)</text>
+        <text x="40" y="248" class="t-mono">addi a0, a0, %lo(sym)</text><text x="330" y="248" class="t-mono t-violet" style="font-family:var(--mono);font-size:13px">R_RISCV_LO12_I (27)</text>
+        <text x="40" y="270" class="t-mono">sw a1, %lo(sym)(a0)</text><text x="330" y="270" class="t-mono t-violet" style="font-family:var(--mono);font-size:13px">R_RISCV_LO12_S (28)</text><text x="530" y="270" class="t-faint">stores use the S-type field</text>
+      </svg></div>
+      <figcaption><b>Figure 7-7.</b> Splitting into upper and lower parts. The 12-bit immediate of addi and loads is <b>sign-extended</b>, so when the top bit of the lower 12 bits is 1, the upper value must be incremented by 1 to compensate. That is why <code>%hi</code> adds 0x800 to round. The numbers in parentheses are the psABI relocation numbers.</figcaption>
+    </figure>
+
+    <h3>Code Models</h3>
+    <p>Which instruction sequence is used to build an address is decided by the <b>code model</b>. The psABI defines three.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Code model</th><th>Instructions</th><th>Reach</th><th>Relocations</th></tr></thead>
+      <tbody>
+        <tr><td><b>medlow</b> (medium low)</td><td><code>lui</code> + <code>addi</code>/load/store</td><td>All of RV32; on RV64, about 2 GiB around address 0 (0x0–0x7FFFF7FF, 0xFFFFFFFF7FFFF800–end)</td><td>HI20 + LO12_I/S</td></tr>
+        <tr><td><b>medany</b> (medium any)</td><td><code>auipc</code> + <code>addi</code>/load/store</td><td>±2 GiB from the current pc</td><td>PCREL_HI20 + PCREL_LO12_I/S</td></tr>
+        <tr><td><b>medium PIC</b></td><td>Same as medany for local symbols; non-local symbols go through the GOT</td><td>For shared libraries</td><td>GOT_HI20 + PCREL_LO12</td></tr>
+      </tbody>
+    </table></div>
+    <div class="codebox" data-title="medany code model — expansion of la and call, with relocations" id="relocation-source"></div>
+    <p>The unusual thing about <code>%pcrel_lo</code> is that its operand is not the symbol but <b>the label of the matching auipc</b>. The lower 12 bits are the low bits of “the distance measured from the pc where the auipc sits,” so the linker follows the label to find that auipc's <code>R_RISCV_PCREL_HI20</code> entry and performs the same calculation. Several loads and stores can pair with a single auipc.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>No.</th><th>Relocation</th><th>Field</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td class="number">16</td><td><code>R_RISCV_BRANCH</code></td><td>B-type</td><td>Conditional branch, ±4 KiB</td></tr>
+        <tr><td class="number">17</td><td><code>R_RISCV_JAL</code></td><td>J-type</td><td>jal, −1 MiB to +1 MiB−2</td></tr>
+        <tr><td class="number">18</td><td><code>R_RISCV_CALL</code></td><td>U+I</td><td>Deprecated; use CALL_PLT instead</td></tr>
+        <tr><td class="number">19</td><td><code>R_RISCV_CALL_PLT</code></td><td>U+I</td><td>The auipc+jalr pair of <code>call</code> and <code>tail</code></td></tr>
+        <tr><td class="number">20</td><td><code>R_RISCV_GOT_HI20</code></td><td>U</td><td><code>%got_pcrel_hi</code>, pc-relative distance to the GOT entry</td></tr>
+        <tr><td class="number">23–25</td><td><code>R_RISCV_PCREL_HI20 / LO12_I / LO12_S</code></td><td>U / I / S</td><td><code>%pcrel_hi</code>·<code>%pcrel_lo</code></td></tr>
+        <tr><td class="number">26–28</td><td><code>R_RISCV_HI20 / LO12_I / LO12_S</code></td><td>U / I / S</td><td><code>%hi</code>·<code>%lo</code> absolute addresses</td></tr>
+        <tr><td class="number">29–32</td><td><code>R_RISCV_TPREL_HI20 / LO12_I / LO12_S / ADD</code></td><td>U / I / S / —</td><td>TLS Local Exec</td></tr>
+        <tr><td class="number">51</td><td><code>R_RISCV_RELAX</code></td><td>—</td><td>Marks “this instruction may be relaxed”</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="relaxation">
+    <h2>Linker Relaxation</h2>
+    <p>The compiler does not know how far away a function will be, so it first emits <code>call</code> as 8 bytes (auipc+jalr). Once the program is linked, however, most calls turn out to go somewhere nearby. The linker then replaces the two instructions with one and deletes the leftover bytes. This is <span class="term">linker relaxation</span>, a hallmark of the RISC-V toolchain. The linker relaxes only when an <code>R_RISCV_RELAX</code> sits at the same location as the candidate relocation.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 380" role="img" aria-label="Function-call relaxation and global-pointer relaxation">
+        <defs><marker id="relax-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="20" y="28" class="t t-bold">Function-call relaxation</text>
+        <rect x="20" y="42" width="240" height="78" rx="10" class="f-elev"/>
+        <text x="36" y="66" class="t-mono">auipc ra, 0</text><text x="36" y="88" class="t-mono">jalr  ra, 0(ra)</text><text x="36" y="110" class="t-faint">8 bytes · ±2 GiB</text>
+        <path d="M262 81 H318" class="s-accent flow-dash" marker-end="url(#relax-arrow)"/>
+        <text x="290" y="70" text-anchor="middle" class="t-faint">±1 MiB</text>
+        <rect x="322" y="42" width="220" height="78" rx="10" class="f-accent-soft"/>
+        <text x="338" y="76" class="t-mono">jal ra, sym</text><text x="338" y="104" class="t-faint">4 bytes · R_RISCV_JAL</text>
+        <path d="M544 81 H600" class="s-accent flow-dash" marker-end="url(#relax-arrow)"/>
+        <text x="572" y="70" text-anchor="middle" class="t-faint">±2 KiB</text>
+        <rect x="604" y="42" width="236" height="78" rx="10" class="f-ok-soft"/>
+        <text x="620" y="70" class="t-mono">c.jal sym  (RV32)</text><text x="620" y="92" class="t-mono">c.j   sym  (tail)</text><text x="620" y="112" class="t-faint">2 bytes · needs C</text>
+        <!-- gp relaxation -->
+        <text x="20" y="168" class="t t-bold">Global-pointer relaxation</text>
+        <rect x="20" y="182" width="240" height="78" rx="10" class="f-elev"/>
+        <text x="36" y="208" class="t-mono">lui t0, %hi(x)</text><text x="36" y="230" class="t-mono">lw  t1, %lo(x)(t0)</text><text x="36" y="250" class="t-faint">2 instructions</text>
+        <path d="M262 221 H318" class="s-accent flow-dash" marker-end="url(#relax-arrow)"/>
+        <rect x="322" y="182" width="220" height="78" rx="10" class="f-ok-soft"/>
+        <text x="338" y="216" class="t-mono">lw t1, off(gp)</text><text x="338" y="244" class="t-faint">1 instruction</text>
+        <!-- gp window -->
+        <rect x="580" y="170" width="260" height="190" rx="10" class="f-elev"/>
+        <text x="710" y="192" text-anchor="middle" class="t-dim">Data region</text>
+        <rect x="610" y="206" width="200" height="110" rx="6" class="f-gold-soft"/>
+        <line x1="600" y1="261" x2="820" y2="261" stroke="var(--accent-2)" stroke-width="2"/>
+        <text x="710" y="256" text-anchor="middle" class="t-gold" style="font-size:12.5px">gp = __global_pointer$</text>
+        <text x="710" y="226" text-anchor="middle" class="t-faint">+2 KiB</text>
+        <text x="710" y="304" text-anchor="middle" class="t-faint">−2 KiB</text>
+        <text x="710" y="344" text-anchor="middle" class="t-faint">In this window: 1 gp-relative instr.</text>
+        <text x="20" y="300" class="t-dim">Condition: symbol within ±2 KiB of gp</text>
+        <text x="20" y="322" class="t-dim">gp must be set to __global_pointer$ at program start</text>
+        <text x="20" y="344" class="t-dim">(the setup code itself uses .option norelax)</text>
+      </svg></div>
+      <figcaption><b>Figure 7-8.</b> Two representative relaxations. Top: if the target is within ±1 MiB, auipc+jalr shrinks to a single <code>jal</code>; if it is within ±2 KiB and C is available, it shrinks further to a 16-bit <code>c.jal</code> (RV32 only; on RV64 that encoding is c.addiw) or, for a tail call, <code>c.j</code>. Bottom: if a global variable lies within ±2 KiB of gp, the lui is deleted and the access becomes a single gp-relative instruction. Other relaxations include x0-relative relaxation for addresses near zero, c.lui relaxation, and tp-relative TLS relaxation.</figcaption>
+    </figure>
+    <div class="callout warn"><strong>Relaxation moves code</strong><p>Because relaxation <b>deletes</b> bytes, every code address after that point shifts down. So even distance calculations that are normally finished at assembly time, such as branches within a function, must be left as relocations for the linker to recompute when relaxation is enabled. That is why the psABI states that “when relaxation is enabled, the code generator must always emit relocations.” Alignment directives are likewise left as <code>R_RISCV_ALIGN</code> so that alignment can be restored after relaxation.</p></div>
+
+    <div class="sim" id="relaxation-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Call Relaxation Lab: How Many Bytes at Each Distance?</h3></div>
+      <div class="sim-view"><canvas id="relaxation-canvas" aria-label="Call distance and the reach of each instruction form on a logarithmic scale"></canvas></div>
+      <div class="sim-pad" style="padding-top:6px">
+        <div class="relaxation-columns" id="relaxation-columns"></div>
+      </div>
+      <div class="step-description" id="relaxation-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Distance from call site to target <output id="relaxation-distance-output"></output></span><input type="range" id="relaxation-distance" min="0" max="12" value="5"></label>
+        <div class="control"><span>Direction</span><div class="segmented" id="relaxation-direction"><button data-value="1" class="on">Forward (+)</button><button data-value="-1">Backward (−)</button></div></div>
+        <div class="control"><span>XLEN</span><div class="segmented" id="relaxation-xlen"><button data-value="32" class="on">RV32</button><button data-value="64">RV64</button></div></div>
+        <div class="control"><span>C extension</span><div class="segmented" id="relaxation-compressed"><button data-value="yes" class="on">Yes</button><button data-value="no">No</button></div></div>
+        <div class="control"><span>Pseudoinstruction</span><div class="segmented" id="relaxation-kind"><button data-value="call" class="on">call</button><button data-value="tail">tail</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Before relaxation</span><span class="value" id="relaxation-before">8 B</span></div>
+        <div class="stat"><span class="key">After relaxation</span><span class="value" id="relaxation-after">—</span></div>
+        <div class="stat"><span class="key">Saved</span><span class="value" id="relaxation-saved">—</span></div>
+      </div>
+      <div class="sim-note">Move the distance one step at a time around 2 KiB to cross the c.jal → jal boundary, and around 1 MiB to cross the jal → auipc+jalr boundary. Switch to RV64 and c.jal disappears (because on RV64 that encoding is c.addiw), while c.j for tail calls remains. The machine code comes from the encoder in riscv.js, and c.jal and c.j come from this chapter's CJ-format encoder.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pic-tls">
+    <h2>PIC, GOT, PLT, and TLS</h2>
+    <p>A shared library does not know where in memory it will be loaded. So it is built as <span class="term">position-independent code</span><span class="english">(PIC)</span>, which embeds no absolute addresses. For its own symbols, auipc-based pc-relative addresses are enough, but the addresses of symbols in other modules are settled only at run time. The indirection tables used for this are the <b>GOT</b> (Global Offset Table) and the <b>PLT</b> (Procedure Linkage Table).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="A PLT stub reads a GOT entry and jumps to a shared-library function">
+        <defs><marker id="plt-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="plt-arrow-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <rect x="20" y="30" width="200" height="90" rx="12" class="f-elev"/>
+        <text x="120" y="56" text-anchor="middle" class="t t-bold">main (executable)</text>
+        <text x="120" y="84" text-anchor="middle" class="t-mono">call printf@plt</text>
+        <text x="120" y="106" text-anchor="middle" class="t-faint">R_RISCV_CALL_PLT</text>
+        <path d="M222 75 H268" class="s-accent flow-dash" marker-end="url(#plt-arrow)"/>
+        <rect x="272" y="20" width="290" height="110" rx="12" class="f-accent-soft"/>
+        <text x="417" y="44" text-anchor="middle" class="t t-bold">PLT entry (16 bytes)</text>
+        <text x="288" y="68" class="t-mono" style="font-size:12px">auipc  t3, %pcrel_hi(printf@.got.plt)</text>
+        <text x="288" y="88" class="t-mono" style="font-size:12px">l[w|d] t3, %pcrel_lo(1b)(t3)</text>
+        <text x="288" y="108" class="t-mono" style="font-size:12px">jalr   t1, t3  ;  nop</text>
+        <path d="M417 132 V178" class="s-accent flow-dash" marker-end="url(#plt-arrow)"/>
+        <text x="428" y="160" class="t-faint">load address</text>
+        <rect x="292" y="182" width="250" height="60" rx="12" class="f-gold-soft"/>
+        <text x="417" y="206" text-anchor="middle" class="t t-bold">GOT (.got.plt) slot</text>
+        <text x="417" y="228" text-anchor="middle" class="t-mono" style="font-size:12px">&amp;printf (set by dynamic linker)</text>
+        <path d="M564 75 H630" class="s-accent flow-dash" marker-end="url(#plt-arrow)"/>
+        <text x="597" y="64" text-anchor="middle" class="t-faint">jump</text>
+        <rect x="634" y="30" width="206" height="90" rx="12" class="f-violet-soft"/>
+        <text x="737" y="58" text-anchor="middle" class="t t-bold">libc.so</text>
+        <text x="737" y="84" text-anchor="middle" class="t-mono">printf: …</text>
+        <text x="737" y="106" text-anchor="middle" class="t-mono">ret → main</text>
+        <!-- First call -->
+        <rect x="620" y="182" width="220" height="60" rx="12" class="f-elev"/>
+        <text x="730" y="206" text-anchor="middle" class="t t-bold">_dl_runtime_resolve</text>
+        <text x="730" y="228" text-anchor="middle" class="t-faint">1st call: resolve, write GOT</text>
+        <path d="M544 212 H616" class="s-line s-dashed" marker-end="url(#plt-arrow-faint)"/>
+        <text x="20" y="282" class="t-dim">• Lazy binding: the GOT slot starts at the PLT resolver; the first call writes the real address (LD_BIND_NOW: up front).</text>
+        <text x="20" y="306" class="t-dim">• Another module's global: auipc a0, %got_pcrel_hi(x) ; l[w|d] a0, %pcrel_lo(…)(a0)  — reads the address from the GOT.</text>
+      </svg></div>
+      <figcaption><b>Figure 7-9.</b> A function call through the PLT. The code contains no absolute addresses of other modules; only the GOT, a writable data region, is patched at run time. Thanks to this, the code region can be shared as is by many processes. The PLT stub's <code>jalr t1, t3</code> leaves its own next address in t1 so that the resolver can tell which entry it came from.</figcaption>
+    </figure>
+    <h3>tp and Thread-Local Storage</h3>
+    <p>C <code>__thread</code> and <code>thread_local</code> variables exist separately in each thread. RISC-V follows <b>Variant I</b> of ELF TLS, and <b>the tp register points just past the thread control block (TCB)</b>. TLS variables in a statically linked executable are accessed at a fixed offset from tp (the Local Exec model), using <code>%tprel_hi</code>, <code>%tprel_add</code>, and <code>%tprel_lo</code>. That is why tp must never change across procedures.</p>
+    <div class="codebox" data-title="TLS Local Exec (psABI 8.5.1 example)">        lui  a5, %tprel_hi(i)          # R_RISCV_TPREL_HI20
+        add  a5, a5, tp, %tprel_add(i) # R_RISCV_TPREL_ADD
+        lw   t0, %tprel_lo(i)(a5)      # R_RISCV_TPREL_LO12_I
+        addi t0, t0, 1
+        sw   t0, %tprel_lo(i)(a5)      # R_RISCV_TPREL_LO12_S</div>
+    <p>If the offset is within ±2 KiB of tp, the linker deletes the lui and add and relaxes the sequence to the single instruction <code>lw t0, off(tp)</code> (thread-pointer relaxation). The Initial Exec and Global Dynamic models used for shared libraries go through the GOT.</p>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>The ISA defines what instructions mean; the <b>psABI</b> defines the agreements between functions (register roles, the stack, data types, ELF and relocations). psABI 1.0 was ratified in 2022.</li>
+      <li>Arguments go in a0–a7 and return values in a0–a1. <b>sp and s0–s11 are preserved by the callee</b>, while ra, t, and a registers may change across a call. Nobody changes gp or tp.</li>
+      <li>The stack grows downward, sp is always <b>16-byte aligned</b>, and there is no red zone. A frame pointer is optional; if used, it is s0. ILP32E uses 4-byte alignment and only a0–a5.</li>
+      <li>2×XLEN scalars go in register pairs; larger values and structs larger than 2×XLEN are passed by reference. The even-register-pair rule applies only to variadic arguments.</li>
+      <li>An ABI name combines a data model (ILP32/LP64) with an ABI_FLEN (none, f, d, q). The recommended default is <code>lp64d</code> for RV64G and <code>ilp32d</code> for RV32G.</li>
+      <li>Addresses are split into an upper 20 bits and a lower 12 bits, and <code>%hi</code> adds 0x800 to round. <code>call</code> is an auipc+jalr pair tagged with R_RISCV_CALL_PLT + R_RISCV_RELAX.</li>
+      <li>Linker relaxation shrinks a call to jal (±1 MiB) or c.jal/c.j (±2 KiB), and a global-variable access to a single gp-relative instruction.</li>
+      <li>PIC reaches other modules' addresses indirectly through the GOT and PLT, and TLS is accessed relative to tp (Variant I).</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which register is best for holding a value that is still needed after a recursive call?</p><div class="options">
+        <button class="option">a0</button>
+        <button class="option">t0</button>
+        <button class="option" data-correct>s0</button>
+        <button class="option">ra</button>
+      </div><div class="quiz-explanation">s registers are preserved by the callee, so they survive across calls. In exchange, the function must itself save the caller's s0 in its prologue.</div></div>
+      <div class="quiz-question"><p>What sp alignment does the psABI require on procedure entry?</p><div class="options">
+        <button class="option">4 bytes</button>
+        <button class="option">8 bytes</button>
+        <button class="option" data-correct>16 bytes (128 bits)</button>
+        <button class="option">No alignment rule</button>
+      </div><div class="quiz-explanation">The standard ABI aligns to 16 bytes and maintains that alignment throughout execution. Only ILP32E relaxes it to 4 bytes.</div></div>
+      <div class="quiz-question"><p>Under RV32 ilp32, where does b go in <code>void f(int a, long long b)</code>?</p><div class="options">
+        <button class="option">a2–a3 (starting at an even register)</button>
+        <button class="option" data-correct>a1–a2</button>
+        <button class="option">The stack</button>
+        <button class="option">a1 only</button>
+      </div><div class="quiz-explanation">A 2×XLEN scalar goes into the next register pair. The rule that the pair must start at an even register applies only to variadic arguments.</div></div>
+      <div class="quiz-question"><p>Under LP64, which type is <b>not</b> 8 bytes?</p><div class="options">
+        <button class="option">long</button>
+        <button class="option">void *</button>
+        <button class="option" data-correct>int</button>
+        <button class="option">long long</button>
+      </div><div class="quiz-explanation">LP64 means Long and Pointer are 64 bits. int is still 4 bytes.</div></div>
+      <div class="quiz-question"><p>When building the address 0x00012800 with <code>lui</code>+<code>addi</code>, what is the <code>%hi</code> value?</p><div class="options">
+        <button class="option">0x00012</button>
+        <button class="option" data-correct>0x00013</button>
+        <button class="option">0x00011</button>
+        <button class="option">0x12800</button>
+      </div><div class="quiz-explanation">addi reads the lower 12 bits 0x800 as −2048. So using 0x13, one more in the upper part, gives 0x13000 − 0x800 = 0x12800. (0x12800 + 0x800) &gt;&gt; 12 = 0x13.</div></div>
+      <div class="quiz-question"><p>What does linker relaxation do to a <code>call</code> whose target is 300 KiB away?</p><div class="options">
+        <button class="option">Leaves auipc+jalr as is (8 bytes)</button>
+        <button class="option" data-correct>A single jal (4 bytes)</button>
+        <button class="option">c.jal (2 bytes)</button>
+        <button class="option">Link error</button>
+      </div><div class="quiz-explanation">It is within ±1 MiB, so it shrinks to jal. c.jal requires the target to be within ±2 KiB.</div></div>
+      <div class="quiz-question"><p>Which correctly describes the role of the tp register?</p><div class="options">
+        <button class="option">Used freely as a temporary register</button>
+        <button class="option">A function's second return value</button>
+        <button class="option" data-correct>The base address for thread-local storage; procedures must not change it</button>
+        <button class="option">Used by the linker for global-variable access</button>
+      </div><div class="quiz-explanation">tp is the TLS base (the address just past the TCB). The register used for global-variable relaxation is gp.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V ABIs Specification, Version 1.0 (Ratified)</a> — calling convention, ELF, DWARF</li>
+      <li><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-cc-register-convention.html" target="_blank" rel="noopener">psABI — Register Convention</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-cc-procedure-calling-convention.html" target="_blank" rel="noopener">psABI — Procedure Calling Convention</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-elf-code-models.html" target="_blank" rel="noopener">psABI — Code Models</a> · <a href="https://docs.riscv.org/reference/abi/v1.0/riscv-elf-object-files.html" target="_blank" rel="noopener">ELF Object Files (relocations, TLS)</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-elf-linker-relaxation.html" target="_blank" rel="noopener">psABI — Linker Relaxation</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I — RV32I: JAL, JALR, and the link register</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Fill in the code boxes
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const RELOCATION_SOURCE = [
+    "# la a0, sym  →  two pc-relative instructions",
+    ".L1:   auipc a0, %pcrel_hi(sym)        # R_RISCV_PCREL_HI20",
+    "       addi  a0, a0, %pcrel_lo(.L1)    # R_RISCV_PCREL_LO12_I",
+    "# lw a1, sym  →  points to the label of its auipc",
+    ".L2:   auipc a1, %pcrel_hi(sym)        # R_RISCV_PCREL_HI20",
+    "       lw    a1, %pcrel_lo(.L2)(a1)    # R_RISCV_PCREL_LO12_I",
+    "# call f  →  pair marked as relaxable",
+    "       auipc ra, 0                     # R_RISCV_CALL_PLT (f), R_RISCV_RELAX",
+    "       jalr  ra, 0(ra)",
+  ].join("\n");
+  document.getElementById("relocation-source").innerHTML = Riscv.highlightAssembly(RELOCATION_SOURCE);
+})();
+
+/* ---------------------------------------------------------------------------
+   Recursive factorial and stack frames: actually run on the riscv.js emulator.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const FRAME_SIZE = 16;
+  const WORD_SIZE = 4;
+  const RA_OFFSET = 12;
+  const SAVED_S0_OFFSET = 8;
+  const STACK_POINTER = 2;
+  const MILLISECONDS_PER_STEP = 260;
+  const DEPTH_COLOR_COUNT = 4;
+  const REGISTERS_SHOWN = [10, 8, 1, 2];
+
+  function buildSource(argument) {
+    return [
+      "main:   li   a0, " + argument + "          # n",
+      "        call fact          # ra ← next address",
+      "        li   a7, 1         # print result",
+      "        ecall",
+      "        li   a7, 10        # exit",
+      "        ecall",
+      "fact:   addi sp, sp, -16   # prologue: 16-byte frame",
+      "        sw   ra, 12(sp)    #   save return address",
+      "        sw   s0, 8(sp)     #   save caller's s0",
+      "        mv   s0, a0        # keep n in s0",
+      "        li   t0, 1",
+      "        ble  a0, t0, base  # done if n <= 1",
+      "        addi a0, a0, -1",
+      "        call fact          # fact(n-1)",
+      "        mul  a0, a0, s0    # n * fact(n-1)",
+      "        j    done",
+      "base:   li   a0, 1",
+      "done:   lw   ra, 12(sp)    # epilogue: restore",
+      "        lw   s0, 8(sp)",
+      "        addi sp, sp, 16",
+      "        ret",
+    ].join("\n");
+  }
+
+  const listing = document.getElementById("factorial-listing");
+  const stackTable = document.getElementById("factorial-stack");
+  const stackBase = document.getElementById("factorial-stack-base");
+  const registerStrip = document.getElementById("factorial-registers");
+  const description = document.getElementById("factorial-description");
+  const runButton = document.getElementById("factorial-run");
+  const machine = new Riscv.Machine();
+  let program = null;
+  let argument = 4;
+  let initialStackPointer = 0;
+  let mainReturnAddress = 0;
+  let lastRecord = null;
+  let runTimer = null;
+
+  document.getElementById("factorial-source").innerHTML = Riscv.highlightAssembly(buildSource("n").split("\n").slice(6).join("\n"));
+
+  function load() {
+    stopRunning();
+    program = Riscv.assemble(buildSource(argument));
+    machine.load(program);
+    initialStackPointer = machine.registers[STACK_POINTER] >>> 0;
+    const callEntry = program.words.find((entry) => entry.line === 2);
+    mainReturnAddress = callEntry.address + WORD_SIZE;
+    lastRecord = null;
+    listing.innerHTML = program.words.map((entry) =>
+      '<div class="row" data-address="' + entry.address + '"><span class="address">' + entry.address.toString(16).padStart(3, "0") + "</span><span>" + entry.text + "</span></div>").join("");
+    description.innerHTML = "Press <b>Step</b> to begin. sp starts at " + book.toHex(initialStackPointer, 16) + " (a multiple of 16).";
+    render();
+  }
+
+  function frameDepthOf(address) {
+    return Math.floor((initialStackPointer - 1 - address) / FRAME_SIZE) + 1;
+  }
+  function slotLabel(address, value) {
+    const offsetInFrame = address - (initialStackPointer - frameDepthOf(address) * FRAME_SIZE);
+    if (offsetInFrame === RA_OFFSET) {
+      if (value === 0) return "ra slot";
+      return value === mainReturnAddress ? "ra → back to main" : "ra → mul in fact";
+    }
+    if (offsetInFrame === SAVED_S0_OFFSET) return "caller's s0" + (frameDepthOf(address) > 1 ? " (= outer n)" : "");
+    return "padding for alignment";
+  }
+
+  function render() {
+    const stackPointer = machine.registers[STACK_POINTER] >>> 0;
+    const currentDepth = (initialStackPointer - stackPointer) / FRAME_SIZE;
+    listing.querySelectorAll(".row").forEach((row) => row.classList.toggle("current", Number(row.dataset.address) === machine.pc && !machine.isHalted));
+    const currentRow = listing.querySelector(".row.current");
+    if (currentRow) {
+      const rowTop = currentRow.offsetTop - listing.offsetTop;
+      if (rowTop < listing.scrollTop || rowTop > listing.scrollTop + listing.clientHeight - currentRow.offsetHeight) listing.scrollTop = rowTop - listing.clientHeight / 2;
+    }
+    stackBase.textContent = book.toHex(initialStackPointer, 16) + " and up: stack given to main (stack bottom)" + (stackPointer === initialStackPointer ? "  ← sp" : "");
+    const rows = [];
+    const writtenAddress = lastRecord && lastRecord.memoryWrite ? lastRecord.memoryWrite.address : null;
+    for (let depth = 1; depth <= argument; depth += 1) {
+      for (let offset = FRAME_SIZE - WORD_SIZE; offset >= 0; offset -= WORD_SIZE) {
+        const address = initialStackPointer - depth * FRAME_SIZE + offset;
+        const value = machine.readMemory(address, WORD_SIZE, false);
+        const classNames = ["stack-row", "depth-" + (depth % DEPTH_COLOR_COUNT)];
+        if (depth > currentDepth) classNames.push("is-inactive");
+        if (address === writtenAddress) classNames.push("changed");
+        if (address === stackPointer) classNames.push("at-sp");
+        const label = (offset === FRAME_SIZE - WORD_SIZE ? "fact#" + depth + " · " : "") + slotLabel(address, value);
+        rows.push('<div class="' + classNames.join(" ") + '"><span class="address">' + address.toString(16) + "</span><span>" + book.toHex(value) + '</span><span class="label">' + label + '</span><span class="pointer">' + (address === stackPointer ? "← sp" : "") + "</span></div>");
+      }
+    }
+    stackTable.innerHTML = rows.join("");
+    registerStrip.innerHTML = REGISTERS_SHOWN.map((number) => {
+      const isChanged = lastRecord && lastRecord.registerWrite && lastRecord.registerWrite.number === number;
+      const value = number === STACK_POINTER ? book.toHex(machine.registers[number] >>> 0, 16) : String(machine.registers[number]);
+      return '<div class="cell' + (isChanged ? " changed" : "") + '"><div class="cell-name"><span>' + Riscv.ABI_NAMES[number] + "</span><span>x" + number + '</span></div><div class="cell-value">' + value + "</div></div>";
+    }).join("");
+    document.getElementById("factorial-pc").textContent = book.toHex(machine.pc, 16);
+    document.getElementById("factorial-sp").textContent = book.toHex(stackPointer, 16);
+    document.getElementById("factorial-depth").textContent = currentDepth;
+    document.getElementById("factorial-output").textContent = machine.output || "—";
+  }
+
+  function describe(record) {
+    if (!record || !record.text) return;
+    if (record.error) {
+      description.innerHTML = "⚠️ " + record.error;
+      return;
+    }
+    let text = "<code>" + record.text + "</code> — ";
+    const name = record.decoded ? record.decoded.name : "";
+    if (record.memoryWrite) text += "Stored " + book.toHex(record.memoryWrite.after) + " at " + book.toHex(record.memoryWrite.address, 16) + ". ";
+    if (record.memoryRead) text += "Restored " + book.toHex(record.memoryRead.value >>> 0) + " from " + book.toHex(record.memoryRead.address, 16) + ". ";
+    if (record.registerWrite && record.registerWrite.number === STACK_POINTER) {
+      text += record.registerWrite.after < record.registerWrite.before ? "Lowers sp by 16 to create a new frame. " : "Raises sp by 16 to discard the frame. ";
+    } else if (name === "jal" && record.registerWrite && record.registerWrite.number === 1) {
+      text += "Leaves ra ← " + book.toHex(record.registerWrite.after >>> 0, 16) + " and enters fact. ";
+    } else if (name === "jalr") {
+      text += "ret: returns to " + book.toHex(record.nextPc, 16) + ", where ra points. ";
+    } else if (record.registerWrite && record.registerWrite.number !== 0) {
+      text += Riscv.ABI_NAMES[record.registerWrite.number] + " ← " + record.registerWrite.after + ". ";
+    }
+    if (record.isBranch && name !== "jal" && name !== "jalr") text += record.isBranchTaken ? "Branch taken. " : "Branch not taken. ";
+    if (machine.isHalted) text += "Program finished. Output = " + machine.output;
+    description.innerHTML = text;
+  }
+
+  function step() {
+    if (machine.isHalted) {
+      stopRunning();
+      return;
+    }
+    lastRecord = machine.step();
+    describe(lastRecord);
+    render();
+    if (machine.isHalted) stopRunning();
+  }
+  function stopRunning() {
+    if (runTimer) clearInterval(runTimer);
+    runTimer = null;
+    runButton.textContent = "Auto run";
+  }
+  document.getElementById("factorial-step").addEventListener("click", () => {
+    stopRunning();
+    step();
+  });
+  runButton.addEventListener("click", () => {
+    if (runTimer) {
+      stopRunning();
+      return;
+    }
+    runTimer = setInterval(step, MILLISECONDS_PER_STEP);
+    runButton.textContent = "Pause";
+  });
+  document.getElementById("factorial-reset").addEventListener("click", load);
+  book.range("factorial-n", (value) => {
+    argument = value;
+    load();
+  }, (value) => value + " (" + value + "! = " + factorial(value) + ")");
+  function factorial(value) {
+    let result = 1;
+    for (let factor = 2; factor <= value; factor += 1) result *= factor;
+    return result;
+  }
+})();
+
+/* ---------------------------------------------------------------------------
+   Who protects this register? Animates the save/restore responsibilities.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const STEP_SECONDS = 1.25;
+  const TOKEN_TRAVEL_FRACTION = 0.7;
+  const MINIMUM_FONT_SIZE = 11;
+  const FONT_SCALE = 0.018;
+  const CANVAS_ASPECT_RATIO = 0.44;
+  const MINIMUM_CODE_FONT_SIZE = 8;
+
+  /*
+   * Scenario: the caller's and callee's code lines, plus the list of actions to step through.
+   * Action type: set (write a value) | save (to a stack slot) | restore (from a stack slot) | call | return | none | check
+   */
+  function buildScenario(registerName, isBroken) {
+    if (registerName === "s1") {
+      return {
+        kind: "Callee-saved", owner: "Callee (f)", initial: "?",
+        caller: ["li   s1, 42", "call f", "add  a0, s1, a0   # still uses s1"],
+        callee: ["f: addi sp, sp, -16", isBroken ? "   # sw s1 skipped (violation)" : "   sw   s1, 0(sp)", "   li   s1, 7       # free to use", isBroken ? "   # lw s1 skipped" : "   lw   s1, 0(sp)", "   addi sp, sp, 16", "   ret"],
+        brokenLines: isBroken ? { callee: [1, 3] } : {},
+        steps: [
+          { side: "caller", line: 0, type: "set", value: "42" },
+          { side: "caller", line: 1, type: "call" },
+          { side: "callee", line: 0, type: "none" },
+          { side: "callee", line: 1, type: isBroken ? "none" : "save", slot: "callee" },
+          { side: "callee", line: 2, type: "set", value: "7" },
+          { side: "callee", line: 3, type: isBroken ? "none" : "restore", slot: "callee" },
+          { side: "callee", line: 4, type: "none" },
+          { side: "callee", line: 5, type: "return" },
+          { side: "caller", line: 2, type: "check", expected: "42" },
+        ],
+      };
+    }
+    if (registerName === "t0") {
+      return {
+        kind: "Caller-saved", owner: "Caller (main)", initial: "?",
+        caller: ["li   t0, 42", isBroken ? "# sw t0 skipped (violation)" : "sw   t0, 0(sp)    # save before call", "call f", isBroken ? "# lw t0 skipped" : "lw   t0, 0(sp)    # restore after call", "add  a0, t0, a0"],
+        callee: ["f: li  t0, 7     # free to use t0", "   ret"],
+        brokenLines: isBroken ? { caller: [1, 3] } : {},
+        steps: [
+          { side: "caller", line: 0, type: "set", value: "42" },
+          { side: "caller", line: 1, type: isBroken ? "none" : "save", slot: "caller" },
+          { side: "caller", line: 2, type: "call" },
+          { side: "callee", line: 0, type: "set", value: "7" },
+          { side: "callee", line: 1, type: "return" },
+          { side: "caller", line: 3, type: isBroken ? "none" : "restore", slot: "caller" },
+          { side: "caller", line: 4, type: "check", expected: "42" },
+        ],
+      };
+    }
+    if (registerName === "ra") {
+      return {
+        kind: "Not preserved", owner: "Calling side f (if not a leaf)", initial: "0x1004",
+        callerTitle: "f (called by main)", calleeTitle: "g (called by f)",
+        caller: ["f: addi sp, sp, -16", isBroken ? "   # sw ra skipped (violation)" : "   sw   ra, 12(sp)", "   call g       # ra ← 0x2010", isBroken ? "   # lw ra skipped" : "   lw   ra, 12(sp)", "   addi sp, sp, 16", "   ret          # to main 0x1004?"],
+        callee: ["g: …", "   ret          # to 0x2010"],
+        brokenLines: isBroken ? { caller: [1, 3] } : {},
+        steps: [
+          { side: "caller", line: 0, type: "none" },
+          { side: "caller", line: 1, type: isBroken ? "none" : "save", slot: "caller" },
+          { side: "caller", line: 2, type: "call", value: "0x2010" },
+          { side: "callee", line: 0, type: "none" },
+          { side: "callee", line: 1, type: "return" },
+          { side: "caller", line: 3, type: isBroken ? "none" : "restore", slot: "caller" },
+          { side: "caller", line: 4, type: "none" },
+          { side: "caller", line: 5, type: "check", expected: "0x1004" },
+        ],
+      };
+    }
+    if (registerName === "sp") {
+      return {
+        kind: "Callee-saved", owner: "Callee (f)", initial: "0xfff0",
+        caller: ["# sp = 0xfff0", "call f", "lw   s0, 8(sp)   # reads my frame"],
+        callee: ["f: addi sp, sp, -16", "   …", isBroken ? "   # addi sp, sp, 16 skipped" : "   addi sp, sp, 16", "   ret"],
+        brokenLines: isBroken ? { callee: [2] } : {},
+        steps: [
+          { side: "caller", line: 0, type: "none" },
+          { side: "caller", line: 1, type: "call" },
+          { side: "callee", line: 0, type: "set", value: "0xffe0" },
+          { side: "callee", line: 1, type: "none" },
+          { side: "callee", line: 2, type: isBroken ? "none" : "set", value: "0xfff0" },
+          { side: "callee", line: 3, type: "return" },
+          { side: "caller", line: 2, type: "check", expected: "0xfff0" },
+        ],
+      };
+    }
+    if (registerName === "a0") {
+      return {
+        kind: "Argument / return value", owner: "Not preserved (changing is the rule)", initial: "?", hasNoBrokenVariant: true,
+        caller: ["li   a0, 5        # argument n", "call fact", "mv   s0, a0       # return value"],
+        callee: ["fact: …           # reads a0 = 5", "   li  a0, 120   # return value", "   ret"],
+        brokenLines: {},
+        steps: [
+          { side: "caller", line: 0, type: "set", value: "5" },
+          { side: "caller", line: 1, type: "call" },
+          { side: "callee", line: 0, type: "none" },
+          { side: "callee", line: 1, type: "set", value: "120" },
+          { side: "callee", line: 2, type: "return" },
+          { side: "caller", line: 2, type: "check", expected: "120" },
+        ],
+      };
+    }
+    return {
+      kind: "Unallocatable", owner: "Nobody changes it", initial: "__gp",
+      caller: ["# gp = __global_pointer$", "call f", "lw   a0, -2000(gp)  # global variable"],
+      callee: ["f: …", isBroken ? "   li  gp, 0        # violation!" : "   … leaves gp alone", "   ret"],
+      brokenLines: isBroken ? { callee: [1] } : {},
+      steps: [
+        { side: "caller", line: 0, type: "none" },
+        { side: "caller", line: 1, type: "call" },
+        { side: "callee", line: 0, type: "none" },
+        { side: "callee", line: 1, type: isBroken ? "set" : "none", value: "0" },
+        { side: "callee", line: 2, type: "return" },
+        { side: "caller", line: 2, type: "check", expected: "__gp" },
+      ],
+    };
+  }
+
+  const canvas = document.getElementById("who-saves-canvas");
+  const description = document.getElementById("who-saves-description");
+  const playButton = document.getElementById("who-saves-play");
+  let registerName = "s1";
+  let isBroken = false;
+  let scenario = buildScenario(registerName, isBroken);
+  let stepIndex = 0;
+  let stepTime = 0;
+  let state = null;
+
+  function resetState() {
+    scenario = buildScenario(registerName, isBroken);
+    stepIndex = 0;
+    stepTime = 0;
+    state = { value: scenario.initial, callerSlot: "—", calleeSlot: "—", result: null, isReturned: false };
+    applyStep(scenario.steps[0]);
+    document.getElementById("who-saves-kind").textContent = scenario.kind;
+    document.getElementById("who-saves-owner").textContent = scenario.owner;
+    document.getElementById("who-saves-result").textContent = "—";
+  }
+
+  function applyStep(step) {
+    if (step.type === "set") state.value = step.value;
+    if (step.type === "save") state[step.slot + "Slot"] = state.value;
+    if (step.type === "restore") state.value = state[step.slot + "Slot"];
+    if (step.type === "call" && step.value) state.value = step.value;
+    if (step.type === "check") {
+      state.result = state.value === step.expected;
+      document.getElementById("who-saves-result").textContent = registerName + " = " + state.value + (state.result ? " ✓" : " ✕");
+    }
+    describeStep(step);
+  }
+
+  function describeStep(step) {
+    const lines = step.side === "caller" ? scenario.caller : scenario.callee;
+    let text = "<code>" + lines[step.line].replace(/^\s*f:\s*|^\s*g:\s*|^\s*fact:\s*/, "").trim() + "</code> — ";
+    if (step.type === "save") text += "Saves " + registerName + "'s value " + state.value + " to the " + (step.slot === "caller" ? "caller's" : "callee's") + " stack slot.";
+    else if (step.type === "restore") text += "Restores " + state.value + " from the stack slot.";
+    else if (step.type === "call") text += "Control passes to the callee." + (step.value ? " The call overwrites ra with " + step.value + "." : "");
+    else if (step.type === "return") text += "Returns to the caller.";
+    else if (step.type === "set") text += registerName + " ← " + step.value + ".";
+    else if (step.type === "check") {
+      if (state.result) text += "The expected value " + step.expected + " is still there after the call. The convention was kept.";
+      else if (registerName === "ra") text += "ra is still 0x2010, so f's ret jumps back into f — an infinite loop!";
+      else text += "Expected " + step.expected + ", but it holds " + state.value + ". The caller pays the price.";
+    } else text += "This instruction does not involve this register.";
+    description.innerHTML = text;
+  }
+
+  function draw(context, width, height, colors) {
+    const fontSize = Math.max(MINIMUM_FONT_SIZE, Math.round(width * FONT_SCALE));
+    const lineHeight = fontSize * 1.9;
+    const columnWidth = (width - 48) / 2;
+    const columnTop = 14;
+    const columns = [
+      { side: "caller", x: 16, title: scenario.callerTitle || "Caller (main)", lines: scenario.caller },
+      { side: "callee", x: 32 + columnWidth, title: scenario.calleeTitle || "Callee (f)", lines: scenario.callee },
+    ];
+    const currentStep = scenario.steps[stepIndex];
+    const maximumLineCount = Math.max(scenario.caller.length, scenario.callee.length);
+    const columnHeight = lineHeight * (maximumLineCount + 1) + 12;
+    columns.forEach((column) => {
+      book.roundedRectangle(context, column.x, columnTop, columnWidth, columnHeight, 10);
+      context.fillStyle = colors.elevated;
+      context.fill();
+      context.strokeStyle = currentStep.side === column.side ? colors.accent : colors.border;
+      context.lineWidth = currentStep.side === column.side ? 2 : 1;
+      context.stroke();
+      book.drawText(context, column.title, column.x + 12, columnTop + lineHeight * 0.65, { size: fontSize, bold: true, color: colors.text });
+      const brokenList = (scenario.brokenLines[column.side] || []);
+      column.lines.forEach((line, index) => {
+        const y = columnTop + lineHeight * (index + 1.15);
+        if (currentStep.side === column.side && currentStep.line === index) {
+          book.roundedRectangle(context, column.x + 6, y, columnWidth - 12, lineHeight - 4, 6);
+          context.fillStyle = colors.goldSoft;
+          context.fill();
+        }
+        const isBrokenLine = brokenList.includes(index);
+        drawFittedCode(context, line, column.x + 12, y + lineHeight / 2 - 2, columnWidth - 24, fontSize - 1, isBrokenLine ? colors.bad : colors.text);
+      });
+    });
+
+    // Bottom row: caller stack slot · register · callee stack slot
+    const boxTop = columnTop + columnHeight + 22;
+    const boxHeight = Math.max(52, fontSize * 3.6);
+    const boxWidth = Math.min(200, (width - 64) / 3);
+    const centers = [width * 0.2, width * 0.5, width * 0.8];
+    const boxes = [
+      { label: "Caller stack slot", value: state.callerSlot, fill: colors.surface },
+      { label: "Register " + registerName, value: state.value, fill: colors.accentSoft },
+      { label: "Callee stack slot", value: state.calleeSlot, fill: colors.surface },
+    ];
+    const finalStep = scenario.steps[scenario.steps.length - 1];
+    const isFinished = currentStep === finalStep;
+    boxes.forEach((box, index) => {
+      const x = centers[index] - boxWidth / 2;
+      book.roundedRectangle(context, x, boxTop, boxWidth, boxHeight, 10);
+      let fill = box.fill;
+      if (index === 1 && isFinished) fill = state.result ? colors.okSoft : colors.badSoft;
+      context.fillStyle = fill;
+      context.fill();
+      context.strokeStyle = index === 1 ? (isFinished ? (state.result ? colors.ok : colors.bad) : colors.accent) : colors.border;
+      context.lineWidth = index === 1 ? 2 : 1;
+      context.stroke();
+      book.drawText(context, box.label, x + boxWidth / 2, boxTop + boxHeight * 0.3, { size: fontSize - 1, align: "center", color: colors.dim });
+      book.drawText(context, box.value, x + boxWidth / 2, boxTop + boxHeight * 0.68, { size: fontSize + 2, bold: true, mono: true, align: "center", color: colors.text });
+    });
+
+    // Show the value moving during a save or restore
+    const travelFraction = book.clamp(stepTime / (STEP_SECONDS * TOKEN_TRAVEL_FRACTION), 0, 1);
+    if ((currentStep.type === "save" || currentStep.type === "restore") && travelFraction < 1) {
+      const slotCenter = currentStep.slot === "caller" ? centers[0] : centers[2];
+      const fromX = currentStep.type === "save" ? centers[1] : slotCenter;
+      const toX = currentStep.type === "save" ? slotCenter : centers[1];
+      const eased = book.easeInOut(travelFraction);
+      const tokenX = book.linearInterpolate(fromX, toX, eased);
+      const tokenY = boxTop - 10 - Math.sin(eased * Math.PI) * 22;
+      context.beginPath();
+      context.arc(tokenX, tokenY, fontSize * 0.9, 0, Math.PI * 2);
+      context.fillStyle = colors.gold;
+      context.fill();
+    }
+    if (isFinished) {
+      const message = state.result ? "✓ Value kept, as agreed" : "✕ Value clobbered";
+      book.drawText(context, message, width / 2, boxTop + boxHeight + fontSize * 1.4, { size: fontSize + 1, bold: true, align: "center", color: state.result ? colors.ok : colors.bad });
+    }
+  }
+
+  /*
+   * On narrow screens, code lines overflow their column. First try dropping the comment (after #),
+   * and if it still overflows, shrink the font until it fits.
+   */
+  function drawFittedCode(context, line, x, y, availableWidth, fontSize, color) {
+    const monoFont = book.palette().mono;
+    const measure = (text, size) => {
+      context.font = "400 " + size + "px " + monoFont;
+      return context.measureText(text).width;
+    };
+    let text = line;
+    const commentIndex = line.indexOf("#");
+    const isCommentOnly = commentIndex >= 0 && line.slice(0, commentIndex).trim() === "";
+    if (measure(text, fontSize) > availableWidth && commentIndex > 0 && !isCommentOnly) text = line.slice(0, commentIndex).replace(/\s+$/, "");
+    let size = fontSize;
+    while (size > MINIMUM_CODE_FONT_SIZE && measure(text, size) > availableWidth) size -= 0.5;
+    book.drawText(context, text, x, y, { size, mono: true, color });
+  }
+
+  resetState();
+  const view = book.createCanvas(canvas, draw, { aspectRatio: CANVAS_ASPECT_RATIO, minimumHeight: 290, maximumHeight: 390 });
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    stepTime += deltaSeconds;
+    const isLastStep = stepIndex === scenario.steps.length - 1;
+    // Linger on the last step a bit longer so the reader has time to see the result
+    const limit = isLastStep ? STEP_SECONDS * 2.4 : STEP_SECONDS;
+    if (stepTime >= limit) {
+      stepTime = 0;
+      if (isLastStep) {
+        resetState();
+      } else {
+        stepIndex += 1;
+        applyStep(scenario.steps[stepIndex]);
+      }
+    }
+    view.redraw();
+  });
+  function updatePlayLabel() {
+    playButton.textContent = loop.isRunning() ? "Pause" : "Play";
+  }
+  playButton.addEventListener("click", () => {
+    if (loop.isRunning()) loop.stop();
+    else loop.start();
+    updatePlayLabel();
+  });
+  document.getElementById("who-saves-restart").addEventListener("click", () => {
+    resetState();
+    view.redraw();
+  });
+  book.segmented("who-saves-register", (value) => {
+    registerName = value;
+    resetState();
+    if (scenario.hasNoBrokenVariant && isBroken) description.innerHTML += " <b>(a0 is supposed to change, so there is no ‘Broken’ scenario for it.)</b>";
+    view.redraw();
+  });
+  book.segmented("who-saves-promise", (value) => {
+    isBroken = value === "broken";
+    resetState();
+    view.redraw();
+  });
+  updatePlayLabel();
+})();
+
+/* ---------------------------------------------------------------------------
+   Call relaxation lab: does a call become auipc+jalr, jal, or c.jal (c.j) depending on distance?
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  // Distance (bytes) for each slider stop. Values just inside and just outside each limit are included on purpose.
+  const DISTANCES = [64, 1000, 2046, 2048, 6000, 300000, 1048574, 1048576, 3000000, 50000000, 1500000000, 2147481599, 3000000000];
+  const COMPRESSED_MINIMUM = -2048;
+  const COMPRESSED_MAXIMUM = 2046;
+  const JAL_MINIMUM = -1048576;
+  const JAL_MAXIMUM = 1048574;
+  const AUIPC_PAIR_MINIMUM = -2147483648 - 2048;
+  const AUIPC_PAIR_MAXIMUM = 2147483647 - 2048;
+  const TWO_TO_THE_32 = 4294967296;
+  const LOW_PART_MODULUS = 4096;
+  const LOW_PART_HALF = 2048;
+  const RETURN_ADDRESS_REGISTER = 1;
+  const ZERO_REGISTER = 0;
+  const TAIL_SCRATCH_REGISTER = 6;
+  const COMPRESSED_JAL_FUNCT3 = 0b001;
+  const COMPRESSED_J_FUNCT3 = 0b101;
+  const COMPRESSED_QUADRANT_ONE = 0b01;
+  const AXIS_MINIMUM_EXPONENT = 4;
+  const AXIS_MAXIMUM_EXPONENT = 34;
+
+  let distanceIndex = 5;
+  let direction = 1;
+  let xlen = 32;
+  let hasCompressed = true;
+  let kind = "call";
+
+  /** CJ-format (c.jal, c.j) encoder: scatters offset[11|4|9:8|10|6|7|3:1|5] across bits 12:2 */
+  function encodeCompressedJump(funct3, offset) {
+    const bit = (position) => (offset >> position) & 1;
+    let word = (funct3 << 13) | COMPRESSED_QUADRANT_ONE;
+    word |= bit(11) << 12;
+    word |= bit(4) << 11;
+    word |= ((offset >> 8) & 0b11) << 9;
+    word |= bit(10) << 8;
+    word |= bit(6) << 7;
+    word |= bit(7) << 6;
+    word |= ((offset >> 1) & 0b111) << 3;
+    word |= bit(5) << 2;
+    return word & 0xffff;
+  }
+
+  /** Splits a pc-relative distance into auipc's upper 20 bits and jalr's lower 12 bits (the lower part is signed) */
+  function splitOffset(offset) {
+    let lower = ((offset % LOW_PART_MODULUS) + LOW_PART_MODULUS) % LOW_PART_MODULUS;
+    if (lower >= LOW_PART_HALF) lower -= LOW_PART_MODULUS;
+    const upper = (offset - lower) / LOW_PART_MODULUS;
+    return { upper, lower };
+  }
+  function wrapToSigned32(value) {
+    let wrapped = ((value % TWO_TO_THE_32) + TWO_TO_THE_32) % TWO_TO_THE_32;
+    if (wrapped >= TWO_TO_THE_32 / 2) wrapped -= TWO_TO_THE_32;
+    return wrapped;
+  }
+  function formatBytes(value) {
+    const magnitude = Math.abs(value);
+    if (magnitude >= 1073741824) return (value / 1073741824).toFixed(2) + " GiB";
+    if (magnitude >= 1048576) return (value / 1048576).toFixed(magnitude % 1048576 === 0 ? 0 : 3) + " MiB";
+    if (magnitude >= 1024) return (value / 1024).toFixed(magnitude % 1024 === 0 ? 0 : 2) + " KiB";
+    return value + " B";
+  }
+
+  function analyze() {
+    const offset = DISTANCES[distanceIndex] * direction;
+    const isCall = kind === "call";
+    const linkRegister = isCall ? RETURN_ADDRESS_REGISTER : ZERO_REGISTER;
+    const baseRegister = isCall ? RETURN_ADDRESS_REGISTER : TAIL_SCRATCH_REGISTER;
+    const baseName = isCall ? "ra" : "t1";
+    let isPairReachable = offset >= AUIPC_PAIR_MINIMUM && offset <= AUIPC_PAIR_MAXIMUM;
+    let pairOffset = offset;
+    let wrapNote = "";
+    if (xlen === 32 && !isPairReachable) {
+      // RV32 address arithmetic wraps modulo 2^32, so any distance is reachable
+      pairOffset = wrapToSigned32(offset);
+      isPairReachable = true;
+      wrapNote = "On RV32, address arithmetic wraps modulo 2³², so " + formatBytes(offset) + " lands at the same place as " + formatBytes(pairOffset) + ". ";
+    }
+    const result = { offset, isCall, baseName, linkRegister, isPairReachable, wrapNote };
+    if (isPairReachable) {
+      const split = splitOffset(pairOffset);
+      result.upper = split.upper;
+      result.lower = split.lower;
+      result.auipcWord = Riscv.encode("auipc", { rd: baseRegister, immediate: split.upper & 0xfffff });
+      result.jalrWord = Riscv.encode("jalr", { rd: linkRegister, rs1: baseRegister, immediate: split.lower });
+    }
+    const canUseCompressed = hasCompressed && offset >= COMPRESSED_MINIMUM && offset <= COMPRESSED_MAXIMUM && (!isCall || xlen === 32);
+    const canUseJal = offset >= JAL_MINIMUM && offset <= JAL_MAXIMUM;
+    if (canUseCompressed) {
+      result.relaxed = { name: isCall ? "c.jal" : "c.j", size: 2, word: encodeCompressedJump(isCall ? COMPRESSED_JAL_FUNCT3 : COMPRESSED_J_FUNCT3, offset), relocation: "R_RISCV_RVC_JUMP" };
+    } else if (canUseJal) {
+      result.relaxed = { name: "jal", size: 4, word: Riscv.encode("jal", { rd: linkRegister, immediate: offset }), relocation: "R_RISCV_JAL" };
+    } else {
+      result.relaxed = null;
+    }
+    result.canUseJal = canUseJal;
+    return result;
+  }
+
+  const columns = document.getElementById("relaxation-columns");
+  const description = document.getElementById("relaxation-description");
+  const canvas = document.getElementById("relaxation-canvas");
+
+  function signedText(value) {
+    return (value >= 0 ? "+" : "") + value;
+  }
+
+  function render() {
+    const result = analyze();
+    const linkName = result.isCall ? "ra" : "x0";
+    let beforeHtml = '<div class="relaxation-box' + (result.isPairReachable ? "" : " is-error") + '"><h4>Assembler output (8 bytes)</h4>';
+    if (result.isPairReachable) {
+      beforeHtml += '<div class="code-line"><span class="word">' + book.toHex(result.auipcWord) + "</span>auipc " + result.baseName + ", " + book.toHex(result.upper & 0xfffff, 20) + "</div>";
+      beforeHtml += '<div class="relocation">R_RISCV_CALL_PLT (19) + R_RISCV_RELAX (51)</div>';
+      beforeHtml += '<div class="code-line"><span class="word">' + book.toHex(result.jalrWord) + "</span>jalr " + linkName + ", " + result.lower + "(" + result.baseName + ")</div>";
+    } else {
+      beforeHtml += '<div class="code-line">Out of reach even for auipc+jalr</div><div class="relocation">“relocation truncated to fit” link error</div>';
+    }
+    beforeHtml += "</div>";
+    let afterHtml;
+    if (result.relaxed) {
+      const wordText = result.relaxed.size === 2 ? book.toHex(result.relaxed.word, 16) : book.toHex(result.relaxed.word);
+      afterHtml = '<div class="relaxation-box is-best"><h4>After linker relaxation (' + result.relaxed.size + ' bytes)</h4><div class="code-line"><span class="word">' + wordText + "</span>" + result.relaxed.name + (result.relaxed.name === "jal" ? " " + linkName + "," : "") + " " + signedText(result.offset) + '</div><div class="relocation">' + result.relaxed.relocation + "</div></div>";
+    } else {
+      afterHtml = '<div class="relaxation-box' + (result.isPairReachable ? "" : " is-error") + '"><h4>After linker relaxation</h4><div class="code-line">' + (result.isPairReachable ? "Cannot relax — auipc+jalr stays at 8 bytes" : "—") + "</div></div>";
+    }
+    columns.innerHTML = beforeHtml + afterHtml;
+    const afterSize = result.relaxed ? result.relaxed.size : (result.isPairReachable ? 8 : null);
+    document.getElementById("relaxation-after").textContent = afterSize === null ? "Error" : afterSize + " B";
+    document.getElementById("relaxation-saved").textContent = afterSize === null ? "—" : (8 - afterSize) + " B";
+    let text = result.wrapNote + "Distance " + signedText(result.offset) + " bytes (" + formatBytes(result.offset) + "). ";
+    if (result.relaxed && result.relaxed.size === 2) text += "Within ±2 KiB and C is available, so it shrinks to the 16-bit " + result.relaxed.name + ".";
+    else if (result.relaxed) {
+      text += "Within ±1 MiB (−1 MiB to +1 MiB−2), so it shrinks to a single jal.";
+      if (hasCompressed && result.isCall && xlen === 64 && result.offset >= COMPRESSED_MINIMUM && result.offset <= COMPRESSED_MAXIMUM) text += " (RV64 has no c.jal, so it stops here.)";
+    } else if (result.isPairReachable) text += "Beyond jal's range, so auipc+jalr is left as is. %pcrel_hi = " + book.toHex(result.upper & 0xfffff, 20) + ", low part = " + result.lower + ".";
+    else text += "On RV64 this is even beyond the range of auipc+jalr (about ±2 GiB). A target like this needs an indirect call through the GOT or a different code model.";
+    description.innerHTML = text;
+    view.redraw();
+  }
+
+  function drawAxis(context, width, height, colors) {
+    const fontSize = Math.max(11, Math.round(width * 0.016));
+    const left = 20;
+    const right = width - 20;
+    const axisY = height * 0.62;
+    const positionOf = (bytes) => left + (Math.log2(Math.max(bytes, Math.pow(2, AXIS_MINIMUM_EXPONENT))) - AXIS_MINIMUM_EXPONENT) / (AXIS_MAXIMUM_EXPONENT - AXIS_MINIMUM_EXPONENT) * (right - left);
+    const isCall = kind === "call";
+    const zones = [
+      { limit: 2048, label: isCall ? "c.jal" : "c.j", color: colors.okSoft, stroke: colors.ok, isAvailable: hasCompressed && (!isCall || xlen === 32) },
+      { limit: 1048576, label: "jal", color: colors.accentSoft, stroke: colors.accent, isAvailable: true },
+      { limit: 2147483648, label: "auipc + jalr", color: colors.goldSoft, stroke: colors.gold, isAvailable: true },
+    ];
+    let previousX = left;
+    const bandTop = axisY - height * 0.32;
+    const bandHeight = height * 0.3;
+    zones.forEach((zone) => {
+      const x = positionOf(zone.limit);
+      context.fillStyle = zone.isAvailable ? zone.color : colors.surface;
+      context.fillRect(previousX, bandTop, x - previousX, bandHeight);
+      context.strokeStyle = zone.isAvailable ? zone.stroke : colors.border;
+      context.lineWidth = 1.5;
+      context.strokeRect(previousX, bandTop, x - previousX, bandHeight);
+      book.drawText(context, zone.label + (zone.isAvailable ? "" : " (n/a)"), (previousX + x) / 2, bandTop + bandHeight / 2, { size: fontSize, bold: true, align: "center", color: zone.isAvailable ? colors.text : colors.faint, mono: true });
+      previousX = x;
+    });
+    const beyondLabel = xlen === 32 ? "RV32: wraps around" : "out of reach";
+    context.fillStyle = xlen === 32 ? colors.goldSoft : colors.badSoft;
+    context.fillRect(previousX, bandTop, right - previousX, bandHeight);
+    book.drawText(context, beyondLabel, (previousX + right) / 2, bandTop + bandHeight / 2, { size: fontSize - 1, align: "center", color: colors.dim });
+    // Tick marks
+    context.strokeStyle = colors.border;
+    context.beginPath();
+    context.moveTo(left, axisY);
+    context.lineTo(right, axisY);
+    context.stroke();
+    const ticks = [[16, "16 B"], [1024, "1 KiB"], [2048, "2 KiB"], [65536, "64 KiB"], [1048576, "1 MiB"], [67108864, "64 MiB"], [2147483648, "2 GiB"]];
+    ticks.forEach(([bytes, label], index) => {
+      const x = positionOf(bytes);
+      context.beginPath();
+      context.moveTo(x, axisY - 4);
+      context.lineTo(x, axisY + 4);
+      context.stroke();
+      // 2 KiB and 1 KiB are close together, so stagger their label heights
+      const labelY = axisY + fontSize + (index % 2 === 0 ? 2 : fontSize + 4);
+      book.drawText(context, label, x, labelY, { size: fontSize - 1, align: "center", color: colors.dim });
+    });
+    // Current distance
+    const markerX = positionOf(DISTANCES[distanceIndex]);
+    book.drawArrow(context, markerX, bandTop - 22, markerX, bandTop - 2, { color: colors.bad, width: 2.5, headSize: 9 });
+    book.drawText(context, "|distance| = " + formatBytes(DISTANCES[distanceIndex]), book.clamp(markerX, left + 60, right - 60), bandTop - 32, { size: fontSize, bold: true, align: "center", color: colors.bad });
+  }
+  const view = book.createCanvas(canvas, drawAxis, { aspectRatio: 0.28, minimumHeight: 190, maximumHeight: 240 });
+
+  book.range("relaxation-distance", (value) => { distanceIndex = value; render(); }, (value) => formatBytes(DISTANCES[value]));
+  book.segmented("relaxation-direction", (value) => { direction = Number(value); render(); });
+  book.segmented("relaxation-xlen", (value) => { xlen = Number(value); render(); });
+  book.segmented("relaxation-compressed", (value) => { hasCompressed = value === "yes"; render(); });
+  book.segmented("relaxation-kind", (value) => { kind = value; render(); });
+})();
+</script>
+</body>
+</html>

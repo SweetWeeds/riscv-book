@@ -478,3 +478,9 @@ table.compact td, table.compact th { padding: 6px 10px; font-size: 14px; }
 .path-card .steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .path-card .steps a { font-family: var(--mono); font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .path-card .steps a:hover { text-decoration: none; filter: brightness(1.1); }
+
+/* ------------------------------------------------------------------ 영문판 (en/) */
+/* 위의 content 문구는 한국어이므로, <html lang="en"> 페이지에서는 영어로 바꿔 끼운다 */
+:lang(en) .objectives::before { content: "What you will learn"; }
+:lang(en) .sim-note::before { content: "Try this · "; }
+:lang(en) .chapter-card.is-done .number::after { content: "  ✓ Read"; }

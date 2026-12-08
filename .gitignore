@@ -1,3 +1,4 @@
 .claude/
 shots/
 *.png.tmp
+.playwright-mcp/

@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06 RV64I, RV32E, and RV128 · RISC-V Book</title>
+<meta name="description" content="What changes and what stays the same when XLEN widens to 64: the W instructions and the sign-extension rule for 32-bit values, building 64-bit constants, RV32E/RV64E with only 16 registers, and the current status of RV128I, which has been dropped from the spec, explored with diagrams and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* A bit strip that shows a 64-bit value as two rows: the upper and lower 32 bits */
+  .bit-strip-label { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--text-faint); margin: 6px 0 2px; }
+  .bit-strip { display: grid; grid-template-columns: repeat(32, minmax(0, 1fr)); gap: 1px; }
+  .bit-strip span { height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 2px; background: var(--surface); color: var(--text-faint); font-family: var(--mono); font-size: 10px; box-sizing: border-box; }
+  .bit-strip span.one { background: var(--accent); color: var(--on-accent); }
+  .bit-strip span.extended { background: var(--accent-2-soft); }
+  .bit-strip span.extended.one { background: var(--accent-2); color: var(--on-accent); }
+  .bit-strip span.differs { outline: 2px solid var(--bad); outline-offset: -2px; }
+  @media (max-width: 560px) { .bit-strip span { font-size: 0; height: 14px; } }
+
+  .result-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .result-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .result-panel { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--canvas-bg); min-width: 0; }
+  .result-panel h4 { margin: 0 0 4px !important; font-size: 15px; font-family: var(--mono); color: var(--accent); }
+  .result-panel.word h4 { color: var(--accent-2); }
+  .result-panel .hex { font-family: var(--mono); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+  .result-panel .decimal { font-family: var(--mono); font-size: 12.5px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .operand-line { font-family: var(--mono); font-size: 13px; color: var(--text-dim); margin: 0 0 10px; overflow-wrap: anywhere; }
+  .operand-line b { color: var(--text); }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-row .button { font-size: 13px; padding: 5px 10px; }
+
+  .constant-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .constant-layout { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); } }
+  .sequence-list { font-family: var(--mono); font-size: 13.5px; margin: 0; padding: 12px 0; list-style: none; border-right: 1px solid var(--border); background: var(--canvas-bg); counter-reset: sequence; }
+  @media (max-width: 759px) { .sequence-list { border-right: 0; border-bottom: 1px solid var(--border); } }
+  .sequence-list li { counter-increment: sequence; padding: 3px 14px; margin: 0; white-space: nowrap; overflow-x: auto; color: var(--text-dim); }
+  .sequence-list li::before { content: counter(sequence) ". "; color: var(--text-faint); }
+  .sequence-list li.done { color: var(--text); }
+  .sequence-list li.current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); color: var(--text); font-weight: 700; }
+
+  .register-file-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  @media (max-width: 560px) { .register-file-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .register-file-grid .cell { padding: 4px 6px; text-align: center; }
+  .register-file-grid .cell .cell-name { justify-content: center; }
+  .register-file-grid .cell .cell-value { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: clip; }
+  .register-file-grid .cell.removed { opacity: 0.35; border-style: dashed; }
+  .register-file-grid .cell.conflict { background: var(--bad-soft); border-color: var(--bad); opacity: 1; }
+  .register-file-grid .cell.used { background: var(--accent-soft); border-color: var(--accent); }
+  .area-bar { display: flex; height: 26px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border); margin: 4px 0 10px; font-size: 12px; font-weight: 700; }
+  .area-bar span { display: flex; align-items: center; justify-content: center; white-space: nowrap; overflow: hidden; transition: flex-basis 0.5s ease, opacity 0.5s; }
+  .area-bar .core-rest { background: var(--accent-soft); color: var(--accent); }
+  .area-bar .upper-registers { background: var(--bad-soft); color: var(--bad); }
+  .area-bar .upper-registers.saved { background: transparent; color: var(--ok); border-left: 2px dashed var(--ok); }
+  .check-list { font-family: var(--mono); font-size: 13px; line-height: 1.55; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--canvas-bg); padding: 8px 10px; margin-top: 10px; }
+  .check-list .row { white-space: nowrap; }
+  .check-list .row.bad { color: var(--bad); font-weight: 700; }
+  .check-list .row.ok { color: var(--text-dim); }
+  .rv32e-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .rv32e-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .rv32e-layout textarea { width: 100%; min-height: 200px; font-family: var(--mono); font-size: 13px; line-height: 1.5; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; resize: vertical; box-sizing: border-box; }
+  .mini-heading { font-size: 13px; font-weight: 700; color: var(--text-dim); margin: 0 0 6px; }
+</style>
+</head>
+<body data-chapter="rv64">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 06</div>
+    <h1>RV64I, RV32E, and RV128</h1>
+    <p class="lead">The RV32I of Chapter 5 had 32-bit registers. Servers and smartphones must handle more than 4 GiB of memory, so they need <strong>RV64I, which widens registers and addresses to 64 bits</strong>. At the other extreme, very small microcontrollers find even 32 registers a burden and use <strong>RV32E, which cuts the register count to 16</strong>. This chapter looks at what changes and what stays the same when the base ISA grows wider or narrower, and at where RV128I, which was once part of the spec, stands today.</p>
+    <ul class="objectives">
+      <li>Know how registers, the pc, the address space, and shift amounts change when XLEN=64.</li>
+      <li>Distinguish the roles of the 12 instructions RV64I adds (<code>ld</code>, <code>sd</code>, <code>lwu</code>, and nine *W instructions).</li>
+      <li>Explain the rule “32-bit values are held in sign-extended form in 64-bit registers,” and why it lets comparisons and branches keep working unchanged.</li>
+      <li>Understand the sign extension performed by <code>lui</code> and <code>auipc</code> on RV64, and how <code>li</code> expands to build a 64-bit constant (up to 8 instructions).</li>
+      <li>Know why RV32E/RV64E cut the register count to 16 and how the ILP32E calling convention differs.</li>
+      <li>Know the status of RV128I in the v20260120 spec, and how an RV64 hart runs RV32 code (UXL and SXL).</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv64.html" target="_blank" rel="noopener">Unprivileged · RV64I 2.1</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Unprivileged · RV32E/RV64E 2.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Unprivileged · Introduction</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Privileged · mstatus UXL/SXL</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="xlen">
+    <h2>XLEN=64: What Gets Wider</h2>
+    <p>The spec calls the bit width of the integer registers <span class="term">XLEN</span><span class="english">(integer register width)</span>. RV64I is a base ISA built on top of RV32I, and the spec’s RV64I chapter describes “only the differences from RV32I.” The key point fits in one line: <b>the integer registers x1–x31, the pc, and the user address space all widen to 64 bits.</b> Instructions are still 32 bits long, and the formats (R, I, S, B, U, J) and opcode layout are the same as in RV32I. So on RV64, <code>add</code> simply becomes a 64-bit addition.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 290" role="img" aria-label="Animation of a 32-bit register widening to 64 bits, with the upper 32 bits filled with the sign bit">
+        <text x="424" y="24" text-anchor="end" class="t t-bold">XLEN =</text>
+        <text x="432" y="24" class="t-accent" style="font-size:16px">32<animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;0.25;0.3;0.95;1" dur="7s" repeatCount="indefinite"/></text>
+        <text x="432" y="24" class="t-gold" style="font-size:16px" opacity="0">64<animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.25;0.3;0.95;1" dur="7s" repeatCount="indefinite"/></text>
+        <!-- Bit numbers -->
+        <text x="40" y="56" class="t-faint">63</text>
+        <text x="436" y="56" text-anchor="end" class="t-faint">32</text>
+        <text x="444" y="56" class="t-faint">31</text>
+        <text x="840" y="56" text-anchor="end" class="t-faint">0</text>
+        <line x1="440" y1="44" x2="440" y2="214" class="s-line s-dashed"/>
+
+        <!-- a0 = 0x80000000 -->
+        <text x="40" y="76" class="t-dim">a0 ← 0x80000000 (−2³¹ as a signed 32-bit value)</text>
+        <g transform="translate(0,84)">
+          <rect x="440" width="50" height="36" rx="4" class="f-gold-soft"/><text x="465" y="23" text-anchor="middle" class="t-mono">1000</text>
+          <rect x="490" width="50" height="36" rx="4" class="f-elev"/><text x="515" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="540" width="50" height="36" rx="4" class="f-elev"/><text x="565" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="590" width="50" height="36" rx="4" class="f-elev"/><text x="615" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="640" width="50" height="36" rx="4" class="f-elev"/><text x="665" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="690" width="50" height="36" rx="4" class="f-elev"/><text x="715" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="740" width="50" height="36" rx="4" class="f-elev"/><text x="765" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="790" width="50" height="36" rx="4" class="f-elev"/><text x="815" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <!-- Upper 32 bits: the sign bit (1) is copied in, one nibble at a time from right to left -->
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.30;0.34;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="390" width="50" height="36" rx="4" class="f-gold-soft"/><text x="415" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.34;0.38;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="340" width="50" height="36" rx="4" class="f-gold-soft"/><text x="365" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.38;0.42;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="290" width="50" height="36" rx="4" class="f-gold-soft"/><text x="315" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.42;0.46;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="240" width="50" height="36" rx="4" class="f-gold-soft"/><text x="265" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.46;0.50;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="190" width="50" height="36" rx="4" class="f-gold-soft"/><text x="215" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.50;0.54;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="140" width="50" height="36" rx="4" class="f-gold-soft"/><text x="165" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.54;0.58;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="90" width="50" height="36" rx="4" class="f-gold-soft"/><text x="115" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.58;0.62;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="40" width="50" height="36" rx="4" class="f-gold-soft"/><text x="65" y="23" text-anchor="middle" class="t-mono">1111</text></g>
+        </g>
+
+        <!-- a1 = 5 -->
+        <text x="40" y="150" class="t-dim">a1 ← 5</text>
+        <g transform="translate(0,158)">
+          <rect x="440" width="50" height="36" rx="4" class="f-teal-soft"/><text x="465" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="490" width="50" height="36" rx="4" class="f-elev"/><text x="515" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="540" width="50" height="36" rx="4" class="f-elev"/><text x="565" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="590" width="50" height="36" rx="4" class="f-elev"/><text x="615" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="640" width="50" height="36" rx="4" class="f-elev"/><text x="665" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="690" width="50" height="36" rx="4" class="f-elev"/><text x="715" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="740" width="50" height="36" rx="4" class="f-elev"/><text x="765" y="23" text-anchor="middle" class="t-mono">0000</text>
+          <rect x="790" width="50" height="36" rx="4" class="f-elev"/><text x="815" y="23" text-anchor="middle" class="t-mono">0101</text>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.30;0.34;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="390" width="50" height="36" rx="4" class="f-surface"/><text x="415" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.34;0.38;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="340" width="50" height="36" rx="4" class="f-surface"/><text x="365" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.38;0.42;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="290" width="50" height="36" rx="4" class="f-surface"/><text x="315" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.42;0.46;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="240" width="50" height="36" rx="4" class="f-surface"/><text x="265" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.46;0.50;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="190" width="50" height="36" rx="4" class="f-surface"/><text x="215" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.50;0.54;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="140" width="50" height="36" rx="4" class="f-surface"/><text x="165" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.54;0.58;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="90" width="50" height="36" rx="4" class="f-surface"/><text x="115" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+          <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.58;0.62;0.95;1" dur="7s" repeatCount="indefinite"/><rect x="40" width="50" height="36" rx="4" class="f-surface"/><text x="65" y="23" text-anchor="middle" class="t-mono">0000</text></g>
+        </g>
+        <!-- The sign bit flowing upward -->
+        <path d="M465 84 C465 66 300 66 300 82" class="s-gold flow-dash" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.28;0.32;0.62;0.66;1" dur="7s" repeatCount="indefinite"/></path>
+
+        <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.62;0.68;0.95;1" dur="7s" repeatCount="indefinite"/>
+          <text x="40" y="232" class="t-mono">a0 = 0xFFFFFFFF_80000000</text>
+          <text x="440" y="232" class="t-mono">a1 = 0x00000000_00000005</text>
+          <text x="40" y="256" class="t-dim">Copy bit 31 (the sign bit) into the upper 32 bits → read as 64 bits, still −2³¹ and still 5</text>
+        </g>
+        <text x="40" y="280" class="t-faint">Instructions stay 32 bits · only registers, pc, and addresses become 64 bits</text>
+      </svg></div>
+      <figcaption><b>Figure 6-1.</b> A 32-bit register widening to 64 bits. On RV64, when a 32-bit value is placed in a register, bit 31 (the gold cell) is copied into all of the upper 32 bits. This is the <b>sign-extension rule</b> that runs through this entire chapter. A negative number (−2³¹) gets all 1s on top; a positive one (5) gets all 0s.</figcaption>
+    </figure>
+
+    <p>Collected in a table, the differences between RV32I and RV64I are shorter than you might expect.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Item</th><th>RV32I</th><th>RV64I</th></tr></thead>
+      <tbody>
+        <tr><td>Integer register and pc width</td><td>32 bits</td><td>64 bits</td></tr>
+        <tr><td>User address space</td><td>2³² bytes</td><td>2⁶⁴ bytes (the usable range is set by the execution environment)</td></tr>
+        <tr><td>Instruction length and formats</td><td>32 bits, R·I·S·B·U·J</td><td>Same</td></tr>
+        <tr><td>shamt of immediate shifts</td><td>5 bits (0–31)</td><td>6 bits (0–63)</td></tr>
+        <tr><td>Shift amount used by <code>sll</code>·<code>srl</code>·<code>sra</code></td><td><code>rs2[4:0]</code></td><td><code>rs2[5:0]</code></td></tr>
+        <tr><td><code>lui</code>·<code>auipc</code> result</td><td>32 bits as is</td><td>32-bit result sign-extended to 64 bits</td></tr>
+        <tr><td>Loads and stores</td><td><code>lb</code> <code>lh</code> <code>lw</code> <code>lbu</code> <code>lhu</code> <code>sb</code> <code>sh</code> <code>sw</code></td><td>+ <code>ld</code>, <code>lwu</code>, <code>sd</code> (<code>lw</code> sign-extends)</td></tr>
+        <tr><td>Dedicated 32-bit operations</td><td>Not needed (every operation is 32-bit)</td><td>Nine *W instructions</td></tr>
+        <tr><td><code>li</code> to build one constant</td><td>Up to 2 instructions</td><td>Up to 8 instructions (with this chapter’s method)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>RV32I is not a subset of RV64I</strong><p>The spec’s introduction directly answers the question “why isn’t RV32I a strict subset of RV64I?” Keeping the base ISAs separate lets each one be optimized for its own width. For example, <code>add</code> is a 32-bit addition in RV32I and a 64-bit addition in RV64I. Because the same machine code can produce different results under the two bases, an RV64 hart that wants to run an RV32 program needs some mechanism that says “we are in 32-bit mode now” (<a href="#compatibility">the last section</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="new-instructions">
+    <h2>The 12 Instructions RV64I Adds</h2>
+    <p>RV64I adds only twelve new instructions: <code>ld</code> and <code>sd</code>, which move 64 bits to and from memory; <code>lwu</code>, which loads 32 bits with zero extension; and <b>nine *W instructions for 32-bit values</b>. The *W instructions use two new major opcodes, <code>OP-IMM-32</code> (0011011) and <code>OP-32</code> (0111011). As the names say, they are the “32-bit versions” of OP-IMM and OP.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Cells of the RISC-V base opcode map used by RV64I">
+        <text x="20" y="30" class="t-faint">inst[6:5] ↓ · inst[4:2] →</text>
+        <g class="t-faint">
+          <text x="146" y="48" text-anchor="middle" class="t-faint">000</text><text x="238" y="48" text-anchor="middle" class="t-faint">001</text>
+          <text x="330" y="48" text-anchor="middle" class="t-faint">010</text><text x="422" y="48" text-anchor="middle" class="t-faint">011</text>
+          <text x="514" y="48" text-anchor="middle" class="t-faint">100</text><text x="606" y="48" text-anchor="middle" class="t-faint">101</text>
+          <text x="698" y="48" text-anchor="middle" class="t-faint">110</text><text x="790" y="48" text-anchor="middle" class="t-faint">111 (&gt;32b)</text>
+        </g>
+        <text x="60" y="84" text-anchor="middle" class="t-faint">00</text>
+        <text x="60" y="134" text-anchor="middle" class="t-faint">01</text>
+        <text x="60" y="184" text-anchor="middle" class="t-faint">10</text>
+        <text x="60" y="234" text-anchor="middle" class="t-faint">11</text>
+        <g font-size="13">
+          <!-- Row 00 -->
+          <rect x="102" y="58" width="88" height="42" rx="7" class="f-accent-soft"/><text x="146" y="84" text-anchor="middle" class="t">LOAD</text>
+          <rect x="194" y="58" width="88" height="42" rx="7" class="f-surface"/><text x="238" y="84" text-anchor="middle" class="t-dim">LOAD-FP</text>
+          <rect x="286" y="58" width="88" height="42" rx="7" class="f-surface"/><text x="330" y="84" text-anchor="middle" class="t-dim">custom-0</text>
+          <rect x="378" y="58" width="88" height="42" rx="7" class="f-surface"/><text x="422" y="84" text-anchor="middle" class="t-dim">MISC-MEM</text>
+          <rect x="470" y="58" width="88" height="42" rx="7" class="f-accent-soft"/><text x="514" y="84" text-anchor="middle" class="t">OP-IMM</text>
+          <rect x="562" y="58" width="88" height="42" rx="7" class="f-surface"/><text x="606" y="84" text-anchor="middle" class="t-dim">AUIPC</text>
+          <rect x="654" y="58" width="88" height="42" rx="7" class="f-gold-soft blink-highlight"/><text x="698" y="84" text-anchor="middle" class="t t-bold">OP-IMM-32</text>
+          <rect x="746" y="58" width="88" height="42" rx="7" class="f-surface"/><text x="790" y="84" text-anchor="middle" class="t-faint">reserved</text>
+          <!-- Row 01 -->
+          <rect x="102" y="108" width="88" height="42" rx="7" class="f-accent-soft"/><text x="146" y="134" text-anchor="middle" class="t">STORE</text>
+          <rect x="194" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="238" y="134" text-anchor="middle" class="t-dim">STORE-FP</text>
+          <rect x="286" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="330" y="134" text-anchor="middle" class="t-dim">custom-1</text>
+          <rect x="378" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="422" y="134" text-anchor="middle" class="t-dim">AMO</text>
+          <rect x="470" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="514" y="134" text-anchor="middle" class="t-dim">OP</text>
+          <rect x="562" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="606" y="134" text-anchor="middle" class="t-dim">LUI</text>
+          <rect x="654" y="108" width="88" height="42" rx="7" class="f-gold-soft blink-highlight"/><text x="698" y="134" text-anchor="middle" class="t t-bold">OP-32</text>
+          <rect x="746" y="108" width="88" height="42" rx="7" class="f-surface"/><text x="790" y="134" text-anchor="middle" class="t-faint">reserved</text>
+          <!-- Row 10 -->
+          <rect x="102" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="146" y="184" text-anchor="middle" class="t-dim">MADD</text>
+          <rect x="194" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="238" y="184" text-anchor="middle" class="t-dim">MSUB</text>
+          <rect x="286" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="330" y="184" text-anchor="middle" class="t-dim">NMSUB</text>
+          <rect x="378" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="422" y="184" text-anchor="middle" class="t-dim">NMADD</text>
+          <rect x="470" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="514" y="184" text-anchor="middle" class="t-dim">OP-FP</text>
+          <rect x="562" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="606" y="184" text-anchor="middle" class="t-dim">OP-V</text>
+          <rect x="654" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="698" y="184" text-anchor="middle" class="t-dim">custom-2</text>
+          <rect x="746" y="158" width="88" height="42" rx="7" class="f-surface"/><text x="790" y="184" text-anchor="middle" class="t-faint">reserved</text>
+          <!-- Row 11 -->
+          <rect x="102" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="146" y="234" text-anchor="middle" class="t-dim">BRANCH</text>
+          <rect x="194" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="238" y="234" text-anchor="middle" class="t-dim">JALR</text>
+          <rect x="286" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="330" y="234" text-anchor="middle" class="t-faint">reserved</text>
+          <rect x="378" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="422" y="234" text-anchor="middle" class="t-dim">JAL</text>
+          <rect x="470" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="514" y="234" text-anchor="middle" class="t-dim">SYSTEM</text>
+          <rect x="562" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="606" y="234" text-anchor="middle" class="t-dim">OP-VE</text>
+          <rect x="654" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="698" y="234" text-anchor="middle" class="t-dim">custom-3</text>
+          <rect x="746" y="208" width="88" height="42" rx="7" class="f-surface"/><text x="790" y="234" text-anchor="middle" class="t-faint">reserved</text>
+        </g>
+        <rect x="102" y="268" width="16" height="16" rx="3" class="f-gold-soft"/><text x="124" y="281" class="t-dim">RV64I-only opcodes: nine *W instrs</text>
+        <rect x="420" y="268" width="16" height="16" rx="3" class="f-accent-soft"/><text x="442" y="281" class="t-dim">Opcodes where RV64I adds funct3 / shamt</text>
+      </svg></div>
+      <figcaption><b>Figure 6-2.</b> The cells of the base opcode map (inst[1:0]=11) used by RV64I. The two gold cells, <code>OP-IMM-32</code> and <code>OP-32</code>, are the opcodes RV64I uses for the *W instructions. The blue cells are opcodes shared with RV32I, where RV64I adds new funct3 values (<code>ld</code>, <code>lwu</code>, <code>sd</code>) or a 6-bit shamt. The cell names follow the table in the v20260120 spec.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>opcode</th><th>funct3</th><th>funct7</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>ld</td><td>LOAD 0000011</td><td>011</td><td>—</td><td>64-bit load</td></tr>
+        <tr><td>lwu</td><td>LOAD 0000011</td><td>110</td><td>—</td><td>32-bit load, <b>zero-extended</b> (<code>lw</code> sign-extends)</td></tr>
+        <tr><td>sd</td><td>STORE 0100011</td><td>011</td><td>—</td><td>64-bit store</td></tr>
+        <tr><td>addiw</td><td>OP-IMM-32 0011011</td><td>000</td><td>—</td><td>32-bit add, then sign-extend. <code>addiw rd, rs, 0</code> = <code>sext.w</code></td></tr>
+        <tr><td>slliw</td><td>OP-IMM-32</td><td>001</td><td>0000000</td><td>32-bit shift left (5-bit shamt)</td></tr>
+        <tr><td>srliw</td><td>OP-IMM-32</td><td>101</td><td>0000000</td><td>32-bit logical shift right</td></tr>
+        <tr><td>sraiw</td><td>OP-IMM-32</td><td>101</td><td>0100000</td><td>32-bit arithmetic shift right</td></tr>
+        <tr><td>addw</td><td>OP-32 0111011</td><td>000</td><td>0000000</td><td>32-bit add</td></tr>
+        <tr><td>subw</td><td>OP-32</td><td>000</td><td>0100000</td><td>32-bit subtract. <code>subw rd, x0, rs</code> = <code>negw</code></td></tr>
+        <tr><td>sllw</td><td>OP-32</td><td>001</td><td>0000000</td><td>32-bit shift left, amount <code>rs2[4:0]</code></td></tr>
+        <tr><td>srlw</td><td>OP-32</td><td>101</td><td>0000000</td><td>32-bit logical shift right</td></tr>
+        <tr><td>sraw</td><td>OP-32</td><td>101</td><td>0100000</td><td>32-bit arithmetic shift right</td></tr>
+      </tbody>
+    </table></div>
+    <p>Notice that <b>the only *W instructions are add, subtract, and shifts</b>. There is no <code>andw</code>, <code>orw</code>, <code>xorw</code>, or <code>sltw</code>. Comparisons and logical operations already give correct 32-bit results when you use their 64-bit versions. Why that is so is the topic of the next section.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="sign-extension">
+    <h2>32-Bit Values Are Kept Sign-Extended</h2>
+    <p>C’s <code>int</code> and <code>unsigned int</code> are still 32 bits on RV64. Without a rule for how such values sit in 64-bit registers, every operation would need extra instructions to clean up the upper 32 bits. RV64I solves this with a single promise kept by the compiler and the calling convention: the <span class="term">sign-extension invariant</span><span class="english">(32-bit values always held sign-extended)</span>.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“The compiler and calling convention maintain an invariant that all 32-bit values are held in a sign-extended format in 64-bit registers. Even 32-bit unsigned integers extend bit 31 into bits 63 through 32.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv64.html" target="_blank" rel="noopener">Volume I, RV64I · Integer Computational Instructions</a> — the key point is that bit 31 is copied upward even for unsigned 32-bit values.</p></div>
+    <p><b>Sign-extending even unsigned values</b> sounds odd at first. It means that <code>0xFFFFFFFF</code> (unsigned 4294967295) is held in a register as <code>0xFFFFFFFF_FFFFFFFF</code>. But this has a remarkable consequence: comparing with the 64-bit <code>sltu</code> or <code>bltu</code> gives the same result as a 32-bit unsigned comparison. The figure below shows why.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 270" role="img" aria-label="Unsigned 32-bit values keep their order when moved into sign-extended 64-bit values">
+        <defs>
+          <path id="r6-order-path-low" d="M300 70 C300 130 80 110 80 168"/>
+          <path id="r6-order-path-high" d="M560 70 C560 130 780 110 780 168"/>
+        </defs>
+        <text x="430" y="22" text-anchor="middle" class="t t-bold">32-bit values (unsigned view, 0 → 2³²−1)</text>
+        <rect x="170" y="34" width="260" height="34" rx="6" class="f-teal-soft"/>
+        <text x="300" y="56" text-anchor="middle" class="t">A: 0 … 0x7FFFFFFF</text>
+        <rect x="430" y="34" width="260" height="34" rx="6" class="f-violet-soft"/>
+        <text x="560" y="56" text-anchor="middle" class="t">B: 0x80000000 … 0xFFFFFFFF</text>
+
+        <use href="#r6-order-path-low" class="s-accent flow-dash"/>
+        <use href="#r6-order-path-high" class="s-accent flow-dash"/>
+        <circle r="5" fill="var(--teal)"><animateMotion dur="2.6s" begin="-0.4s" repeatCount="indefinite"><mpath href="#r6-order-path-low"/></animateMotion></circle>
+        <circle r="5" fill="var(--violet)"><animateMotion dur="2.6s" begin="-1.7s" repeatCount="indefinite"><mpath href="#r6-order-path-high"/></animateMotion></circle>
+        <text x="250" y="152" text-anchor="middle" class="t-dim">upper 32 bits = 0</text>
+        <text x="620" y="152" text-anchor="middle" class="t-dim">upper 32 bits = 1…1</text>
+        <text x="430" y="112" text-anchor="middle" class="t-gold">If A &lt; B then A′ &lt; B′ — order is preserved</text>
+
+        <text x="430" y="134" text-anchor="middle" class="t-faint">64-bit register (unsigned view, 0 → 2⁶⁴−1)</text>
+        <rect x="30" y="170" width="800" height="34" rx="6" class="f-surface"/>
+        <rect x="30" y="170" width="100" height="34" rx="6" class="f-teal-soft"/>
+        <text x="80" y="192" text-anchor="middle" class="t t-bold">A′</text>
+        <rect x="730" y="170" width="100" height="34" rx="6" class="f-violet-soft"/>
+        <text x="780" y="192" text-anchor="middle" class="t t-bold">B′</text>
+        <text x="430" y="192" text-anchor="middle" class="t-faint">No 32-bit value ever lands in between</text>
+        <text x="30" y="226" class="t-mono" style="font-size:12px">0x00000000_00000000</text>
+        <text x="830" y="226" text-anchor="end" class="t-mono" style="font-size:12px">0xFFFFFFFF_FFFFFFFF</text>
+        <text x="30" y="250" class="t-dim">A′: 0 … 0x00000000_7FFFFFFF</text>
+        <text x="830" y="250" text-anchor="end" class="t-dim">B′: 0xFFFFFFFF_80000000 … top</text>
+      </svg></div>
+      <figcaption><b>Figure 6-3.</b> Unsigned 32-bit values placed in 64 bits by sign extension <b>keep their order</b>. The lower half (A) goes to the very bottom of the 64-bit space and the upper half (B) to the very top, and the order within each is unchanged. That is why the 64-bit <code>sltu</code>, <code>bltu</code>, and <code>bgeu</code> give exactly the result of a 32-bit unsigned comparison. Signed comparisons (<code>slt</code>, <code>blt</code>) are correct by the very definition of sign extension.</figcaption>
+    </figure>
+
+    <p>The spec summarizes the consequences of this invariant as follows.</p>
+    <ul>
+      <li><b>Converting between signed and unsigned 32-bit values takes no instructions,</b> because the bit patterns are identical.</li>
+      <li><b>Converting a signed 32-bit value to 64 bits is also free;</b> it is already sign-extended.</li>
+      <li><b>The 64-bit <code>sltu</code> and unsigned branches</b> work correctly on unsigned 32-bit values too (Figure 6-3).</li>
+      <li><b>64-bit logical operations</b> (<code>and</code>, <code>or</code>, <code>xor</code>) given two sign-extended inputs produce a sign-extended result. Since the upper 32 bits are all copies of bit 31, applying the same operation bit by bit makes the upper half of the result a copy of the result’s bit 31.</li>
+      <li>So the only new instructions needed are for <b>add, subtract, and shifts</b>. With these, the 64-bit version breaks the canonical form: a carry can propagate past bit 31 of the 32-bit result (addition), or upper bits can move down into the lower half (right shifts).</li>
+    </ul>
+    <p>The definition of a *W instruction is simple: <b>ignore the upper 32 bits of the inputs, compute on the lower 32 bits, then sign-extend the 32-bit result to 64 bits and write it.</b> So the result is always in canonical form. Use the simulator below to compare the 64-bit and W versions bit by bit.</p>
+
+    <div class="sim" id="sign-extension-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>add vs addw: Sign-Extension Explorer</h3></div>
+      <div class="sim-pad">
+        <p class="operand-line" id="sign-operands"></p>
+        <div class="result-grid">
+          <div class="result-panel" id="sign-normal-panel">
+            <h4 id="sign-normal-title">add</h4>
+            <div class="hex" id="sign-normal-hex"></div>
+            <div class="decimal" id="sign-normal-decimal"></div>
+            <div class="bit-strip-label"><span>63</span><span>upper 32 bits</span><span>32</span></div>
+            <div class="bit-strip" id="sign-normal-upper"></div>
+            <div class="bit-strip-label"><span>31</span><span>lower 32 bits</span><span>0</span></div>
+            <div class="bit-strip" id="sign-normal-lower"></div>
+          </div>
+          <div class="result-panel word" id="sign-word-panel">
+            <h4 id="sign-word-title">addw</h4>
+            <div class="hex" id="sign-word-hex"></div>
+            <div class="decimal" id="sign-word-decimal"></div>
+            <div class="bit-strip-label"><span>63</span><span>copies of bit 31</span><span>32</span></div>
+            <div class="bit-strip" id="sign-word-upper"></div>
+            <div class="bit-strip-label"><span>31</span><span>32-bit result</span><span>0</span></div>
+            <div class="bit-strip" id="sign-word-lower"></div>
+          </div>
+        </div>
+      </div>
+      <div class="step-description" id="sign-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Operation</span>
+          <div class="segmented" id="sign-operation">
+            <button data-value="add" class="on">add</button><button data-value="sub">sub</button><button data-value="sll">sll</button><button data-value="srl">srl</button><button data-value="sra">sra</button>
+          </div>
+        </div>
+        <label class="control"><span>rs1 (hex or decimal)</span><input type="text" id="sign-first-input" value="0x7fffffff" spellcheck="false" autocomplete="off" size="22"></label>
+        <label class="control"><span>rs2</span><input type="text" id="sign-second-input" value="1" spellcheck="false" autocomplete="off" size="22"></label>
+        <div class="control wide"><span>Examples</span>
+          <div class="preset-row" id="sign-presets">
+            <button class="button" data-first="0x7fffffff" data-second="1" data-operation="add">0x7fffffff + 1</button>
+            <button class="button" data-first="0xffffffff80000000" data-second="1" data-operation="sub">−2³¹ − 1</button>
+            <button class="button" data-first="1" data-second="31" data-operation="sll">1 &lt;&lt; 31</button>
+            <button class="button" data-first="-8" data-second="1" data-operation="srl">−8 &gt;&gt;u 1</button>
+            <button class="button" data-first="0x123456780000000a" data-second="5" data-operation="add">Ignore upper garbage</button>
+            <button class="button" data-first="0xffffffffffffffff" data-second="0xfffffffffffffffe" data-operation="add">(−1) + (−2)</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Do the results match?</span><span class="value" id="sign-readout-same">—</span></div>
+        <div class="stat"><span class="key">Inputs canonical (sign-extended)?</span><span class="value" id="sign-readout-canonical">—</span></div>
+        <div class="stat"><span class="key">32-bit signed overflow</span><span class="value" id="sign-readout-overflow">—</span></div>
+      </div>
+      <div class="sim-note">In the example <b>0x7fffffff + 1</b>, <code>add</code> produces 0x00000000_80000000 (the positive number 2³¹), while <code>addw</code> produces 0xFFFFFFFF_80000000 (−2³¹). The 64-bit result is no longer a “sign-extended 32-bit value” (red outline). The spec notes that on RV64I, <b>comparing the results of add and addw lets you check for 32-bit signed addition overflow</b>. Also click <b>Ignore upper garbage</b> to confirm that a W instruction really does not look at the upper 32 bits of its inputs.</div>
+    </div>
+
+    <div class="callout tip"><strong>sext.w and zext.w</strong><p><code>addiw rd, rs, 0</code> is the <code>sext.w</code> pseudoinstruction, which sign-extends the lower 32 bits. Zero extension (<code>zext.w</code>), on the other hand, takes two instructions in the base ISA alone: <code>slli rd, rs, 32</code> + <code>srli rd, rd, 32</code>. With the Zba extension’s <code>add.uw</code>, it shrinks to one instruction (<code>zext.w</code>) (<a href="bit-manipulation.html">Chapter 14</a>). This comes up often when an <code>unsigned int</code> used as an array index is added to an address.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="shifts">
+    <h2>Shifts: shamt Grows to 6 Bits</h2>
+    <p>Shifting a 64-bit value by 0–63 positions needs a 6-bit shift amount (shamt). RV32I’s <code>slli</code> uses the low 5 bits of the I-type 12-bit immediate as shamt and the upper 7 bits like a funct7. RV64I <b>borrows the lowest bit of funct7 (inst[25]) as shamt[5]</b>. So an RV64 immediate shift has the form 6-bit funct6 + 6-bit shamt. Bit 30, which selects an arithmetic shift, stays where it was.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Bit layouts of RV32I slli, RV64I slli, and RV64I slliw compared">
+        <!-- Highlight band for inst[25] -->
+        <rect x="204" y="22" width="24" height="296" rx="4" class="f-gold-soft" opacity="0.55"/>
+        <text x="216" y="16" text-anchor="middle" class="t-gold" style="font-size:12px">inst[25]</text>
+        <!-- Row 1: RV32I SLLI -->
+        <text x="60" y="44" class="t t-bold">RV32I slli</text>
+        <g transform="translate(0,52)">
+          <rect x="60" width="168" height="44" rx="5" class="f-violet-soft"/><text x="144" y="17" text-anchor="middle" class="t-faint">funct7</text><text x="144" y="35" text-anchor="middle" class="t-mono">0000000</text>
+          <rect x="228" width="120" height="44" rx="5" class="f-gold-soft"/><text x="288" y="17" text-anchor="middle" class="t-faint">shamt[4:0]</text><text x="288" y="35" text-anchor="middle" class="t-mono">5 bits</text>
+          <rect x="348" width="120" height="44" rx="5" class="f-teal-soft"/><text x="408" y="28" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="468" width="72" height="44" rx="5" class="f-violet-soft"/><text x="504" y="17" text-anchor="middle" class="t-faint">funct3</text><text x="504" y="35" text-anchor="middle" class="t-mono">001</text>
+          <rect x="540" width="120" height="44" rx="5" class="f-teal-soft"/><text x="600" y="28" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="660" width="168" height="44" rx="5" class="f-accent-soft"/><text x="744" y="17" text-anchor="middle" class="t-faint">OP-IMM</text><text x="744" y="35" text-anchor="middle" class="t-mono">0010011</text>
+        </g>
+        <text x="60" y="114" class="t-dim">Bit 25 is part of funct7 and must be 0. shamt is 0–31.</text>
+        <!-- Row 2: RV64I SLLI -->
+        <text x="60" y="148" class="t t-bold">RV64I slli</text>
+        <g transform="translate(0,156)">
+          <rect x="60" width="144" height="44" rx="5" class="f-violet-soft"/><text x="132" y="17" text-anchor="middle" class="t-faint">funct6</text><text x="132" y="35" text-anchor="middle" class="t-mono">000000</text>
+          <rect x="204" width="144" height="44" rx="5" class="f-gold-soft"/><text x="276" y="17" text-anchor="middle" class="t-faint">shamt[5:0]</text><text x="276" y="35" text-anchor="middle" class="t-mono">6 bits</text>
+          <rect x="348" width="120" height="44" rx="5" class="f-teal-soft"/><text x="408" y="28" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="468" width="72" height="44" rx="5" class="f-violet-soft"/><text x="504" y="17" text-anchor="middle" class="t-faint">funct3</text><text x="504" y="35" text-anchor="middle" class="t-mono">001</text>
+          <rect x="540" width="120" height="44" rx="5" class="f-teal-soft"/><text x="600" y="28" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="660" width="168" height="44" rx="5" class="f-accent-soft"/><text x="744" y="17" text-anchor="middle" class="t-faint">OP-IMM</text><text x="744" y="35" text-anchor="middle" class="t-mono">0010011</text>
+        </g>
+        <text x="60" y="218" class="t-dim">Bit 25 becomes shamt[5]. shamt is 0–63. For srai, funct6 = 010000.</text>
+        <!-- Row 3: RV64I SLLIW -->
+        <text x="60" y="252" class="t t-bold">RV64I slliw</text>
+        <g transform="translate(0,260)">
+          <rect x="60" width="168" height="44" rx="5" class="f-violet-soft"/><text x="144" y="17" text-anchor="middle" class="t-faint">funct7</text><text x="144" y="35" text-anchor="middle" class="t-mono">0000000</text>
+          <rect x="228" width="120" height="44" rx="5" class="f-gold-soft"/><text x="288" y="17" text-anchor="middle" class="t-faint">shamt[4:0]</text><text x="288" y="35" text-anchor="middle" class="t-mono">5 bits</text>
+          <rect x="348" width="120" height="44" rx="5" class="f-teal-soft"/><text x="408" y="28" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="468" width="72" height="44" rx="5" class="f-violet-soft"/><text x="504" y="17" text-anchor="middle" class="t-faint">funct3</text><text x="504" y="35" text-anchor="middle" class="t-mono">001</text>
+          <rect x="540" width="120" height="44" rx="5" class="f-teal-soft"/><text x="600" y="28" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="660" width="168" height="44" rx="5" class="f-gold-soft"/><text x="744" y="17" text-anchor="middle" class="t-faint">OP-IMM-32</text><text x="744" y="35" text-anchor="middle" class="t-mono">0011011</text>
+        </g>
+        <text x="60" y="322" class="t-dim">A 32-bit operation, so shamt is 5 bits. Encodings with imm[5] ≠ 0 are reserved.</text>
+      </svg></div>
+      <figcaption><b>Figure 6-4.</b> Three layouts of immediate shifts. The gold vertical band is inst[25]. In RV32I and in <code>slliw</code> it is part of funct7 (0), but in RV64I’s <code>slli</code>, <code>srli</code>, and <code>srai</code> it becomes the sixth bit of shamt. The same machine word <code>0x02051513</code> (bit 25=1) is <code>slli a0, a0, 32</code> in RV64I but is not a defined instruction in RV32I.</figcaption>
+    </figure>
+
+    <p>The register-amount shifts <code>sll</code>, <code>srl</code>, and <code>sra</code> follow the same principle. In RV64I they use the low 6 bits of <code>rs2</code>, while the 32-bit versions <code>sllw</code>, <code>srlw</code>, and <code>sraw</code> use only the low 5 bits (<code>rs2[4:0]</code>).</p>
+    <div class="callout history"><strong>From illegal to reserved</strong><p>Earlier versions of the spec said that <code>slliw</code>, <code>srliw</code>, and <code>sraiw</code> with imm[5] ≠ 0 must raise an illegal-instruction exception. The current spec changed these encodings to <b>reserved</b> and states that this is a backward-compatible change. Implementations no longer “must” raise an exception, and in exchange a future standard extension can claim that space. For the same reason, the RV32E/RV64E chapter says “encodings that use x16–x31 are reserved.”</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="upper-immediates">
+    <h2>lui, auipc, and Building 64-Bit Constants</h2>
+    <p><code>lui</code> and <code>auipc</code> keep the same opcodes in RV64I. What differs is the width of the result. <code>lui</code> places the 20-bit immediate in the upper bits, fills the low 12 bits with zeros, and <b>sign-extends the 32-bit result to 64 bits</b>. <code>auipc</code> likewise sign-extends the same 32-bit offset and then adds it to the pc.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="Two examples of the lui result being sign-extended on RV64">
+        <defs><marker id="r6-lui-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <text x="300" y="24" class="t-faint">bit 63</text>
+        <text x="556" y="24" text-anchor="end" class="t-faint">32</text>
+        <text x="564" y="24" class="t-faint">31</text>
+        <text x="820" y="24" text-anchor="end" class="t-faint">0</text>
+        <!-- Example 1 -->
+        <text x="20" y="62" class="t-mono">lui a0, 0x7FFFF</text>
+        <text x="20" y="82" class="t-faint">bit 31 = 0</text>
+        <rect x="300" y="42" width="260" height="44" rx="6" class="f-surface"/>
+        <text x="430" y="70" text-anchor="middle" class="t-mono">0000 0000</text>
+        <rect x="560" y="42" width="260" height="44" rx="6" class="f-elev"/>
+        <text x="690" y="70" text-anchor="middle" class="t-mono">7FFF F000</text>
+        <!-- Example 2 -->
+        <text x="20" y="140" class="t-mono">lui a0, 0x80000</text>
+        <text x="20" y="160" class="t-faint">bit 31 = 1</text>
+        <rect x="300" y="120" width="260" height="44" rx="6" class="f-gold-soft"/>
+        <text x="430" y="148" text-anchor="middle" class="t-mono">FFFF FFFF</text>
+        <rect x="560" y="120" width="260" height="44" rx="6" class="f-elev"/>
+        <text x="690" y="148" text-anchor="middle" class="t-mono">8000 0000</text>
+        <path d="M580 118 C580 100 470 100 470 116" class="s-gold flow-dash" marker-end="url(#r6-lui-arrow)"/>
+        <!-- Range -->
+        <rect x="20" y="186" width="800" height="52" rx="10" class="f-accent-soft"/>
+        <text x="420" y="208" text-anchor="middle" class="t">Offsets reachable with pairs such as lui+ld or auipc+jalr</text>
+        <text x="420" y="228" text-anchor="middle" class="t-mono">[ −2³¹ − 2¹¹ ,  2³¹ − 2¹¹ − 1 ]   ≈ ±2 GiB</text>
+      </svg></div>
+      <figcaption><b>Figure 6-5.</b> <code>lui</code> on RV64. If bit 31 of the resulting 32-bit value is 1, the upper 32 bits are all filled with 1s (gold). So a single <code>lui</code> cannot build a “positive number with only bit 31 set” such as 0x00000000_80000000. The box at the bottom shows the range, given in the spec, that can be reached by pairing an upper immediate with a 12-bit offset.</figcaption>
+    </figure>
+
+    <h3>How Many Instructions Can li Take?</h3>
+    <p>On RV32, any 32-bit constant could be built with two instructions, <code>lui</code> + <code>addi</code> (<a href="encoding.html">Chapter 4</a>). A 64-bit constant is not so easy. An immediate holds at most 20 bits (<code>lui</code>) or 12 bits (<code>addi</code>) at a time, and no instruction writes a value directly into the upper part of a register. Compilers and assemblers build the constant <b>recursively</b> as follows (a simplified version of LLVM’s RISCVMatInt).</p>
+    <ol>
+      <li>If the value fits in the signed 32-bit range, finish with <code>lui</code> + <code>addiw</code> (or a single <code>addi</code> for small values). <code>addiw</code> is used because, for values like 0x7FFFF800–0x7FFFFFFF where <code>lui</code> rounds up to 0x80000 and becomes negative, the 32-bit addition overflows and wraps back to the correct positive value.</li>
+      <li>Otherwise, split off the low 12 bits as a signed value <i>lo</i>. The remainder (<i>value − lo</i>) has its low 12 bits equal to zero, so shift it right by its number of trailing zeros.</li>
+      <li>Build the shifted value the same way (recursion), shift it back with <code>slli</code>, and add <code>addi lo</code>.</li>
+    </ol>
+    <p>Each level of recursion adds at most two instructions (<code>slli</code>, <code>addi</code>), and the worst case is <b>8 instructions</b>. Testing this book’s implementation on 200,000 random 64-bit values, every one needed 8 instructions or fewer.</p>
+    <div class="codebox" data-title="Expansion of li a0, 0x123456789abcdef0 (8 instructions)" id="constant-example-code"></div>
+
+    <div class="sim" id="constant-builder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>64-Bit Constant Builder</h3></div>
+      <div class="constant-layout">
+        <ol class="sequence-list" id="constant-sequence"></ol>
+        <div class="sim-view"><canvas id="constant-canvas" aria-label="The 64 bits of register a0 changing with each instruction"></canvas></div>
+      </div>
+      <div class="step-description" id="constant-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Constant to build (64-bit, hex or decimal)</span><input type="text" id="constant-input" value="0x123456789abcdef0" spellcheck="false" autocomplete="off" size="24"></label>
+        <div class="control"><span>Run</span>
+          <div class="button-row">
+            <button class="button primary" id="constant-step-button">Step</button>
+            <button class="button" id="constant-play-button">Auto play</button>
+            <button class="button" id="constant-reset-button">Restart</button>
+            <button class="button" id="constant-random-button">Random constant</button>
+          </div>
+        </div>
+        <div class="control wide"><span>Examples</span>
+          <div class="preset-row" id="constant-presets">
+            <button class="button" data-value="0x12345678">0x12345678 (32-bit)</button>
+            <button class="button" data-value="0x7ffff800">0x7ffff800</button>
+            <button class="button" data-value="0x80000000">0x80000000</button>
+            <button class="button" data-value="0xffffffff">0xffffffff</button>
+            <button class="button" data-value="0x8000000000000000">0x8000…0000</button>
+            <button class="button" data-value="0xdeadbeefcafebabe">0xdeadbeefcafebabe</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Instructions</span><span class="value" id="constant-readout-count">—</span></div>
+        <div class="stat"><span class="key">Current a0</span><span class="value" id="constant-readout-current">—</span></div>
+        <div class="stat"><span class="key">Matches target</span><span class="value" id="constant-readout-match">—</span></div>
+      </div>
+      <div class="sim-note">Try <b>0x80000000</b>. On 32-bit RV32 a single <code>lui</code> would do, but on RV64 <code>lui 0x80000</code> yields a negative number (0xFFFFFFFF_80000000), so the value is built with <code>addi 1</code> + <code>slli 31</code>. With <b>0x7ffff800</b>, watch <code>addiw</code> overflow in 32 bits and wrap back to a positive value. The cells that flash gold are the bits changed by that instruction.</div>
+    </div>
+    <div class="callout warn"><strong>Real compilers are smarter</strong><p>This chapter’s method is the easy-to-understand basic form. LLVM and GCC add tricks such as “load 1, shift left, then use <code>srli</code> to create leading zeros,” and mix in Zba, Zbb, and Zbs instructions to find shorter sequences. For example, 0x7FFFFFFF_FFFFFFFF takes just two instructions, <code>addi −1</code> + <code>srli 1</code> (this simulator uses 3). And for a constant that needs 8 instructions, it is sometimes better to just load it with <code>ld</code> from a constant pool in memory.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rv32e">
+    <h2>RV32E and RV64E: Down to 16 Registers</h2>
+    <p>There is also a variant in the opposite direction. <span class="term">RV32E</span><span class="english">(E = embedded)</span> and RV64E are identical to RV32I and RV64I respectively, <b>except that the integer registers are reduced to the 16 registers x0–x15</b>. The instruction encodings are the same, and the rd, rs1, and rs2 fields are still 5 bits. However, every encoding that names x16–x31 becomes <b>reserved</b>. In the v20260120 spec, RV32E and RV64E are ratified base ISAs at version 2.0.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 400" role="img" aria-label="The 32 registers of RV32I, the 16 registers of RV32E, and a comparison of core area">
+        <text x="210" y="24" text-anchor="middle" class="t t-bold">RV32I · 32 registers</text>
+        <text x="650" y="24" text-anchor="middle" class="t t-bold">RV32E · 16 registers</text>
+        <g id="r6-register-files" font-size="12">
+          <!-- RV32I: 4 columns × 8 rows -->
+          <g transform="translate(20,40)">
+            <rect width="88" height="26" rx="5" class="f-surface"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x0 zero</text>
+            <rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x1 ra</text>
+            <rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x2 sp</text>
+            <rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x3 gp</text>
+            <g transform="translate(0,32)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x4 tp</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x5 t0</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x6 t1</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x7 t2</text></g>
+            <g transform="translate(0,64)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x8 s0</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x9 s1</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x10 a0</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x11 a1</text></g>
+            <g transform="translate(0,96)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x12 a2</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x13 a3</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x14 a4</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x15 a5</text></g>
+            <g transform="translate(0,128)"><rect width="88" height="26" rx="5" class="f-bad-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x16 a6</text><rect x="96" width="88" height="26" rx="5" class="f-bad-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x17 a7</text><rect x="192" width="88" height="26" rx="5" class="f-bad-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x18 s2</text><rect x="288" width="88" height="26" rx="5" class="f-bad-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x19 s3</text></g>
+            <g transform="translate(0,160)"><rect width="88" height="26" rx="5" class="f-bad-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x20 s4</text><rect x="96" width="88" height="26" rx="5" class="f-bad-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x21 s5</text><rect x="192" width="88" height="26" rx="5" class="f-bad-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x22 s6</text><rect x="288" width="88" height="26" rx="5" class="f-bad-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x23 s7</text></g>
+            <g transform="translate(0,192)"><rect width="88" height="26" rx="5" class="f-bad-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x24 s8</text><rect x="96" width="88" height="26" rx="5" class="f-bad-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x25 s9</text><rect x="192" width="88" height="26" rx="5" class="f-bad-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x26 s10</text><rect x="288" width="88" height="26" rx="5" class="f-bad-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x27 s11</text></g>
+            <g transform="translate(0,224)"><rect width="88" height="26" rx="5" class="f-bad-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x28 t3</text><rect x="96" width="88" height="26" rx="5" class="f-bad-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x29 t4</text><rect x="192" width="88" height="26" rx="5" class="f-bad-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x30 t5</text><rect x="288" width="88" height="26" rx="5" class="f-bad-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x31 t6</text></g>
+          </g>
+          <!-- RV32E -->
+          <g transform="translate(460,40)">
+            <rect width="88" height="26" rx="5" class="f-surface"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x0 zero</text>
+            <rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x1 ra</text>
+            <rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x2 sp</text>
+            <rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x3 gp</text>
+            <g transform="translate(0,32)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x4 tp</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x5 t0</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x6 t1</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x7 t2</text></g>
+            <g transform="translate(0,64)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x8 s0</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x9 s1</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x10 a0</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x11 a1</text></g>
+            <g transform="translate(0,96)"><rect width="88" height="26" rx="5" class="f-accent-soft"/><text x="44" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x12 a2</text><rect x="96" width="88" height="26" rx="5" class="f-accent-soft"/><text x="140" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x13 a3</text><rect x="192" width="88" height="26" rx="5" class="f-accent-soft"/><text x="236" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x14 a4</text><rect x="288" width="88" height="26" rx="5" class="f-accent-soft"/><text x="332" y="17" text-anchor="middle" class="t-mono" style="font-size:12px">x15 a5</text></g>
+            <rect y="128" width="376" height="122" rx="8" fill="none" stroke="var(--text-faint)" stroke-dasharray="6 5"/>
+            <text x="188" y="178" text-anchor="middle" class="t-dim">No x16–x31</text>
+            <text x="188" y="200" text-anchor="middle" class="t-faint">Encodings naming these are reserved</text>
+          </g>
+        </g>
+        <!-- Area bars -->
+        <text x="20" y="320" class="t-dim">RV32I core</text>
+        <rect x="120" y="304" width="525" height="24" rx="5" class="f-accent-soft"/>
+        <text x="382" y="321" text-anchor="middle" class="t-accent" style="font-size:12px">Rest of core (excluding memories)</text>
+        <rect x="645" y="304" width="175" height="24" rx="5" class="f-bad-soft"/>
+        <text x="732" y="321" text-anchor="middle" class="t-bad" style="font-size:12px">x16–x31 ≈ 1/4</text>
+        <text x="20" y="362" class="t-dim">RV32E core</text>
+        <rect x="120" y="346" width="525" height="24" rx="5" class="f-accent-soft"/>
+        <text x="382" y="363" text-anchor="middle" class="t-accent" style="font-size:12px">Rest of core (excluding memories)</text>
+        <rect x="645" y="346" width="175" height="24" rx="5" fill="none" stroke="var(--ok)" stroke-dasharray="5 4"/>
+        <text x="732" y="363" text-anchor="middle" class="t-ok" style="font-size:12px">≈ 25% saved</text>
+        <text x="20" y="392" class="t-faint">The bar proportions simply illustrate the spec note’s “around one quarter.”</text>
+      </svg></div>
+      <figcaption><b>Figure 6-6.</b> The register files of RV32I and RV32E. In RV32E the 16 registers in the lower rows (red), x16–x31, disappear. According to a note in the spec, in small RV32I cores the upper 16 registers take up about a quarter of the core area excluding memories, so removing them cuts core area by about 25% and reduces power accordingly.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“We have found that in the small RV32I core implementations, the upper 16 registers consume around one quarter of the total area of the core excluding memories, thus their removal saves around 25% core area with a corresponding core power reduction.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Volume I, RV32E and RV64E · Programmers’ Model</a> — the spec adds that RV64E is also of interest for microcontrollers inside large SoCs and for multithreaded 64-bit processors that want to reduce context state.</p></div>
+
+    <h3>The ILP32E Calling Convention</h3>
+    <p>With half the registers, the function-call contract changes too. The psABI’s <b>ILP32E</b> convention is the same as the regular integer calling convention except for the following (<a href="abi.html">Chapter 7</a>).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Item</th><th>ILP32 (RV32I)</th><th>ILP32E (RV32E)</th></tr></thead>
+      <tbody>
+        <tr><td>Argument registers</td><td><code>a0</code>–<code>a7</code> (8)</td><td><code>a0</code>–<code>a5</code> (6)</td></tr>
+        <tr><td>Callee-saved registers</td><td><code>s0</code>–<code>s11</code> (12)</td><td><code>s0</code>–<code>s1</code> (2)</td></tr>
+        <tr><td>Temporary registers</td><td><code>t0</code>–<code>t6</code> (7)</td><td><code>t0</code>–<code>t2</code> (3)</td></tr>
+        <tr><td>Stack pointer alignment</td><td>16 bytes</td><td>4 bytes (a 32-bit boundary) is enough</td></tr>
+        <tr><td>With the D extension</td><td>Allowed (ILP32D)</td><td>Not allowed</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>There is no a7 for the system call number</strong><p>Linux and this book’s emulator put the system call number in <code>a7</code> (x17). RV32E has no x17, so that convention cannot be used as is; an execution environment for RV32E must define its own convention using some other register within x0–x15. Also, the psABI v1.0 document notes that ILP32E records GCC’s current implementation and may change.</p></div>
+
+    <div class="sim" id="rv32e-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>RV32E Compatibility Checker</h3></div>
+      <div class="sim-pad">
+        <div class="rv32e-layout">
+          <div>
+            <p class="mini-heading">Assembly (assembled with riscv.js, then the register fields are checked)</p>
+            <textarea id="rv32e-source" spellcheck="false" aria-label="Assembly code to check"></textarea>
+            <div class="check-list" id="rv32e-check-list"></div>
+          </div>
+          <div>
+            <p class="mini-heading">Integer register file</p>
+            <div class="register-file-grid" id="rv32e-register-grid"></div>
+            <p class="mini-heading" style="margin-top:14px">Core area (excluding memories, the spec note’s estimate)</p>
+            <div class="area-bar" id="rv32e-area-bar"><span class="core-rest" style="flex-basis:75%">Rest of core ≈ 75%</span><span class="upper-registers" id="rv32e-area-upper" style="flex-basis:25%">x16–x31 ≈ 25%</span></div>
+            <p class="mini-heading">Calling convention</p>
+            <div class="operand-line" id="rv32e-abi-line"></div>
+          </div>
+        </div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Base ISA</span>
+          <div class="segmented" id="rv32e-mode"><button data-value="i">RV32I (32 regs)</button><button data-value="e" class="on">RV32E (16 regs)</button></div>
+        </div>
+        <div class="control"><span>Example</span>
+          <div class="segmented" id="rv32e-example"><button data-value="mixed" class="on">Uses x16 and up</button><button data-value="clean">RV32E-ready</button></div>
+        </div>
+        <div class="control"><span>Check</span><div class="button-row"><button class="button primary" id="rv32e-check-button">Check again</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Instructions</span><span class="value" id="rv32e-readout-count">—</span></div>
+        <div class="stat"><span class="key">x16–x31 uses</span><span class="value" id="rv32e-readout-upper">—</span></div>
+        <div class="stat"><span class="key">Verdict</span><span class="value" id="rv32e-readout-verdict">—</span></div>
+      </div>
+      <div class="sim-note">In the “Uses x16 and up” example, try fixing the instructions marked in red so they work on RV32E. <code>a6</code> is x16, <code>s2</code> is x18, and <code>t3</code> is x28. If the rd, rs1, or rs2 field of the machine code is 16 or higher, that encoding is reserved in RV32E. Switch to RV32I with the buttons above and the same code passes entirely.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rv128">
+    <h2>Whatever Happened to RV128I?</h2>
+    <p>From the start, RISC-V prepared for the day when even a 64-bit address space would not be enough. RV128, a variant with a 128-bit address space, was first described in the 2014 User ISA 2.0 document, and both version 2.2 in 2017 and the 2019 ratified edition (20191213) contained an <b>RV128I 1.7 (Draft)</b> chapter. It was a sketch that widened registers to 128 bits and added *D instructions for 64-bit values, much like the *W instructions. But that chapter was never frozen or ratified.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 40 860 190" role="img" aria-label="Timeline of RV128I appearing in and then being removed from the spec">
+        <line x1="40" y1="110" x2="820" y2="110" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+        <line x1="40" y1="110" x2="820" y2="110" class="s-gold flow-dash" stroke-width="2"/>
+        <g transform="translate(80,110)"><circle r="9" class="f-accent"/><text y="-48" text-anchor="middle" class="t-accent">2014</text><text y="-28" text-anchor="middle" class="t-dim">User ISA 2.0</text><text y="-12" text-anchor="middle" class="t-faint">RV128 introduced</text></g>
+        <g transform="translate(250,110)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">2017 · v2.2</text><text y="54" text-anchor="middle" class="t-dim">RV128I 1.7</text><text y="70" text-anchor="middle" class="t-faint">not frozen</text></g>
+        <g transform="translate(420,110)"><circle r="9" class="f-accent"/><text y="-48" text-anchor="middle" class="t-accent">2019 · 20191213</text><text y="-28" text-anchor="middle" class="t-dim">Base ratified ed.</text><text y="-12" text-anchor="middle" class="t-faint">RV128I 1.7 Draft</text></g>
+        <g transform="translate(590,110)"><circle r="9" class="f-gold"/><text y="34" text-anchor="middle" class="t-gold">20240411</text><text y="54" text-anchor="middle" class="t-dim">Unratified text removed</text><text y="70" text-anchor="middle" class="t-faint">RV128I sketch deleted</text></g>
+        <g transform="translate(770,110)"><circle r="11" class="f-gold pulse"/><text y="-48" text-anchor="middle" class="t-accent">v20260120</text><text y="-28" text-anchor="middle" class="t-dim">Four base ISAs</text><text y="-12" text-anchor="middle" class="t-faint">RV32I·RV64I·RV32E·RV64E</text></g>
+        <text x="430" y="214" text-anchor="middle" class="t-faint">In today’s spec, RV128I survives only as one sentence in the introduction: “might eventually be required”</text>
+      </svg></div>
+      <figcaption><b>Figure 6-7.</b> The history of RV128I. The preface of document version 20240411 lists among its changes “removal of unratified material, including the RV128I base ISA sketch.” As a result, the table of contents of the v20260120 unprivileged spec lists only RV32I (Chapter 1), RV32E/RV64E (Chapter 2), and RV64I (Chapter 3) as base ISAs.</figcaption>
+    </figure>
+
+    <p>That does not mean the door to 128 bits is closed. The v20260120 introduction still says “RISC-V currently has four base ISAs,” while leaving room for more as follows.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“A larger flat 128-bit address space might eventually be required and could be accommodated with a new RV128I base ISA within the existing RISC-V ISA framework.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I, Introduction · RISC-V ISA Overview</a></p></div>
+    <p>Traces remain elsewhere, too. In the privileged spec, the <code>misa.MXL</code> field means XLEN=32 when it is 1 and 64 when it is 2, and <b>3, which used to mean 128, is now Reserved</b>. Also, in older editions of the opcode map, the <code>custom-2</code> and <code>custom-3</code> cells carried an “rv128” tag (meaning RV128 might use them), but the current map (Figure 6-2) no longer has it.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="compatibility">
+    <h2>Running RV32 Code on an RV64 Hart</h2>
+    <p>As we saw earlier, RV32I is not a subset of RV64I. Even a lone <code>add</code> produces results of different widths under the two bases. So for an RV64 hart to run an RV32 program, the hardware must know that “XLEN is 32 in this mode.” The privileged spec provides this through two fields of the <code>mstatus</code> CSR (<a href="privilege.html">Chapter 17</a>).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="The UXL and SXL fields of mstatus, and the XLEN of each mode">
+        <defs><marker id="r6-mode-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="20" y="24" class="t t-bold">mstatus (RV64), part of the upper bits</text>
+        <text x="40" y="48" class="t-faint">63</text><text x="370" y="48" class="t-faint">35</text><text x="438" y="48" class="t-faint">34</text><text x="472" y="48" class="t-faint">33</text><text x="540" y="48" class="t-faint">32</text><text x="560" y="48" class="t-faint">31</text><text x="836" y="48" text-anchor="end" class="t-faint">0</text>
+        <rect x="40" y="56" width="50" height="42" rx="5" class="f-surface"/><text x="65" y="82" text-anchor="middle" class="t-mono">SD</text>
+        <rect x="90" y="56" width="280" height="42" rx="5" class="f-surface"/><text x="230" y="82" text-anchor="middle" class="t-dim">62:36 (MPV·GVA·MBE·SBE, etc.)</text>
+        <rect x="370" y="56" width="100" height="42" rx="5" class="f-violet-soft"/><text x="420" y="82" text-anchor="middle" class="t-mono t-bold">SXL[1:0]</text>
+        <rect x="470" y="56" width="86" height="42" rx="5" class="f-gold-soft blink-highlight"/><text x="513" y="82" text-anchor="middle" class="t-mono t-bold">UXL[1:0]</text>
+        <rect x="556" y="56" width="280" height="42" rx="5" class="f-surface"/><text x="696" y="82" text-anchor="middle" class="t-dim">31:0 (MIE·SIE·MPP·…)</text>
+
+        <!-- Modes -->
+        <g transform="translate(40,140)">
+          <rect width="180" height="64" rx="10" class="f-accent-soft"/><text x="90" y="26" text-anchor="middle" class="t t-bold">M-mode</text><text x="90" y="48" text-anchor="middle" class="t-mono">MXLEN = 64</text>
+        </g>
+        <path d="M222 172 H268" class="s-accent" marker-end="url(#r6-mode-arrow)"/>
+        <g transform="translate(272,140)">
+          <rect width="180" height="64" rx="10" class="f-violet-soft"/><text x="90" y="26" text-anchor="middle" class="t t-bold">S-mode (kernel)</text><text x="90" y="48" text-anchor="middle" class="t-mono">SXL=2 → 64</text>
+        </g>
+        <path d="M454 172 H500" class="s-accent flow-dash" marker-end="url(#r6-mode-arrow)"/>
+        <g transform="translate(504,140)">
+          <rect width="180" height="64" rx="10" class="f-gold-soft"/><text x="90" y="26" text-anchor="middle" class="t t-bold">U-mode (old app)</text><text x="90" y="48" text-anchor="middle" class="t-mono">UXL=1 → 32</text>
+        </g>
+        <!-- MXL encoding table -->
+        <g transform="translate(712,128)">
+          <rect width="128" height="96" rx="8" class="f-elev"/>
+          <text x="64" y="20" text-anchor="middle" class="t-faint">value → XLEN</text>
+          <text x="20" y="44" class="t-mono">1 → 32</text>
+          <text x="20" y="64" class="t-mono">2 → 64</text>
+          <text x="20" y="84" class="t-mono">3 → reserved</text>
+        </g>
+        <text x="40" y="244" class="t-dim">UXL and SXL are WARL fields using the same encoding as misa.MXL. An implementation may make them</text>
+        <text x="40" y="264" class="t-dim">read-only and hardwire them to 64 — that is, supporting RV32 user programs is optional.</text>
+        <text x="40" y="288" class="t-faint">A hart with MXLEN=32 has no such fields (SXLEN = UXLEN = 32).</text>
+      </svg></div>
+      <figcaption><b>Figure 6-8.</b> XLEN per mode on an RV64 hart. The SXL (bits 35:34) and UXL (bits 33:32) fields of <code>mstatus</code> set the XLEN of S-mode and U-mode. For example, to run an old 32-bit app on top of a 64-bit kernel (SXL=2), set UXL=1. However, the spec does not allow values that would make UXLEN larger than SXLEN.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Situation</th><th>Rule in the spec (privileged spec · Base ISA Control in mstatus)</th></tr></thead>
+      <tbody>
+        <tr><td>MXLEN = 32</td><td>No SXL or UXL fields. SXLEN = UXLEN = 32.</td></tr>
+        <tr><td>MXLEN = 64, no S-mode</td><td>SXL is read-only zero.</td></tr>
+        <tr><td>MXLEN = 64, S-mode present</td><td>SXL is a WARL field holding SXLEN. SXLEN may be hardwired to MXLEN.</td></tr>
+        <tr><td>MXLEN = 64, U-mode present</td><td>UXL is a WARL field holding UXLEN. UXLEN may be hardwired to MXLEN or SXLEN, and values that would make UXLEN &gt; SXLEN cannot be written.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>Why ADDW and not ADD?</strong><p>The spec’s introduction also raises the question “what if RV32I’s ADD and RV64I’s ADDW had used the same encoding?” Then a 32-bit addition would be the same machine code under both bases, which would have been more consistent. Early RISC-V actually had such a design, but it was changed to the current scheme in January 2011. The spec admits that in hindsight the rationale may not have been strong enough, but concludes that the practical cost is small for the reasons we saw above (a mode switch is needed anyway, and since the calling conventions and system calls differ, mixing 32-bit libraries into 64-bit code is impractical).</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li><b>RV64I</b> widens x1–x31, the pc, and the user address space to 64 bits. Instruction length and formats are unchanged, and existing instructions such as <code>add</code> become 64-bit operations.</li>
+      <li>There are 12 new instructions: <code>ld</code>, <code>sd</code>, <code>lwu</code>, and nine *W instructions (<code>addiw slliw srliw sraiw addw subw sllw srlw sraw</code>). A *W instruction ignores the upper 32 bits of its inputs and sign-extends its 32-bit result.</li>
+      <li>32-bit values are held in <b>sign-extended form, even unsigned ones</b>. As a result, signedness conversions are free, and 64-bit comparisons, branches, and logical operations give correct results on 32-bit values too.</li>
+      <li>The shamt of immediate shifts becomes 6 bits, with inst[25] serving as shamt[5]. In <code>slliw</code>, <code>srliw</code>, and <code>sraiw</code>, imm[5] ≠ 0 is reserved.</li>
+      <li><code>lui</code> and <code>auipc</code> sign-extend their 32-bit results. A 64-bit constant via <code>li</code> expands recursively into at most 8 instructions.</li>
+      <li><b>RV32E/RV64E</b> are ratified base ISAs (2.0) with only 16 registers. They cut area by about 25% in small cores, and encodings naming x16–x31 are reserved.</li>
+      <li>The <b>RV128I</b> sketch was removed in the 20240411 edition; in v20260120 only one sentence in the introduction and the reserved value 3 of <code>misa.MXL</code> remain. An RV64 hart can set the XLEN of lower modes to 32 with <code>mstatus.UXL/SXL</code> (optional).</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>On RV64I, with a1 = 0x00000000_7FFFFFFF and a2 = 1, what is the result of <code>addw a0, a1, a2</code>?</p><div class="options">
+        <button class="option">0x00000000_80000000</button>
+        <button class="option" data-correct>0xFFFFFFFF_80000000</button>
+        <button class="option">0x00000001_00000000</button>
+        <button class="option">An overflow exception is raised</button>
+      </div><div class="quiz-explanation">Bit 31 of the 32-bit result 0x80000000 is 1, so the upper 32 bits are all filled with 1s by sign extension. RISC-V never raises an exception on overflow. With the same inputs, <code>add</code> gives 0x00000000_80000000, so comparing the two results reveals a 32-bit overflow.</div></div>
+      <div class="quiz-question"><p>On RV64, what is the biggest advantage of holding even <b>unsigned</b> 32-bit values in sign-extended form?</p><div class="options">
+        <button class="option">It uses less memory</button>
+        <button class="option" data-correct>No signedness conversion is needed, and the 64-bit sltu and unsigned branches give correct results unchanged</button>
+        <button class="option">Multiplication becomes faster</button>
+        <button class="option">The lwu instruction is no longer needed</button>
+      </div><div class="quiz-explanation">Sign extension preserves the order of unsigned 32-bit values in 64 bits (Figure 6-3). That is why *W versions are needed only for add, subtract, and shifts.</div></div>
+      <div class="quiz-question"><p>What is the role of inst[25] in RV64I’s <code>slli</code>?</p><div class="options">
+        <button class="option">Part of funct7, always 0</button>
+        <button class="option" data-correct>shamt[5] — set to 1 for shifts of 32 or more</button>
+        <button class="option">The bit that selects arithmetic vs. logical shift</button>
+        <button class="option">The most significant bit of rs1</button>
+      </div><div class="quiz-explanation">RV64I needs a 6-bit shamt, so it borrows the lowest bit of funct7. The arithmetic-shift selector is bit 30.</div></div>
+      <div class="quiz-question"><p>On RV64I, what is the value of a0 after executing <code>lui a0, 0x80000</code>?</p><div class="options">
+        <button class="option">0x00000000_80000000</button>
+        <button class="option">0x80000000_00000000</button>
+        <button class="option" data-correct>0xFFFFFFFF_80000000</button>
+        <button class="option">0x00000000_00080000</button>
+      </div><div class="quiz-explanation"><code>lui</code> sign-extends the 32-bit result 0x80000000 to 64 bits. So building the positive number 0x80000000 requires another approach (for example, <code>addi 1</code> + <code>slli 31</code>).</div></div>
+      <div class="quiz-question"><p>On an RV32E hart, what is the status of the encoding of <code>add x16, x1, x2</code> according to the spec?</p><div class="options">
+        <button class="option">It is treated as a write to x0</button>
+        <button class="option">It is a user-defined (custom) encoding</button>
+        <button class="option" data-correct>It is a reserved encoding</button>
+        <button class="option">It is folded onto one of x0–x15 and executed</button>
+      </div><div class="quiz-explanation">RV32E/RV64E make every encoding that names x16–x31 reserved. An earlier draft left these open as custom, but the current version more conservatively makes them reserved so they can later be assigned to custom use or to a new standard.</div></div>
+      <div class="quiz-question"><p>Which statement about the status of RV128I in the v20260120 spec is correct?</p><div class="options">
+        <button class="option">It was ratified as version 1.7</button>
+        <button class="option">It is Frozen and awaiting ratification</button>
+        <button class="option" data-correct>The chapter itself was removed; it is mentioned only as a future possibility in the introduction</button>
+        <button class="option">It was moved to an appendix of the RV64I chapter</button>
+      </div><div class="quiz-explanation">The unratified RV128I sketch was removed in the 20240411 edition. All that remains is the introduction’s sentence that it “could be accommodated with a new RV128I base ISA,” and the value 3 of <code>misa.MXL</code> is Reserved.</div></div>
+      <div class="quiz-question"><p>To run a 32-bit RISC-V user program on top of a 64-bit Linux kernel (S-mode), what must be changed?</p><div class="options">
+        <button class="option">Write 1 to misa.MXL</button>
+        <button class="option" data-correct>Set UXL in mstatus (sstatus) to 1 (XLEN=32) — if the hardware supports that value</button>
+        <button class="option">Nothing; RV32I is a subset of RV64I</button>
+        <button class="option">Reassemble with every instruction replaced by its *W version</button>
+      </div><div class="quiz-explanation">UXL is a WARL field, so an implementation may hardwire it to 64. In that case RV32 user programs cannot run. <code>misa.MXL</code> is read-only.</div></div>
+      <div class="quiz-question"><p>With this chapter’s recursive <code>li</code> expansion, what is the maximum number of instructions needed for an arbitrary 64-bit constant?</p><div class="options">
+        <button class="option">2</button>
+        <button class="option">4</button>
+        <button class="option">6</button>
+        <button class="option" data-correct>8</button>
+      </div><div class="quiz-explanation">It starts from the two instructions <code>lui</code>+<code>addiw</code>, and each level of recursion adds <code>slli</code>+<code>addi</code>. A value like 0x123456789abcdef0 takes 8 instructions.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv64.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — RV64I Base Integer Instruction Set, Version 2.1</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Volume I — RV32E and RV64E Base Integer Instruction Sets, Version 2.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I — Introduction (the four base ISAs, the mention of RV128I, the rationale for ADD/ADDW)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/colophon.html" target="_blank" rel="noopener">Volume I — Preface (record of the RV128I sketch removal)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Volume I — RV32/64G Instruction Set Listings (opcode map)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II — Machine-Level ISA: misa.MXL, mstatus SXL/UXL</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/v1.0/riscv-cc-procedure-calling-convention.html" target="_blank" rel="noopener">RISC-V psABI v1.0 — Procedure Calling Convention (ILP32E)</a></li>
+      <li>The LLVM project’s <code>RISCVMatInt.cpp</code> — the constant-materialization algorithm that this chapter’s 64-bit constant expansion is modeled on</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Shared: a small helper for handling 64-bit values as BigInt.
+   riscv.js is 32-bit only, so all of this chapter's 64-bit arithmetic is done here.
+--------------------------------------------------------------------------- */
+window.SixtyFourBit = (function () {
+  "use strict";
+  const REGISTER_WIDTH = 64;
+  const WORD_WIDTH = 32;
+  const BIGINT_REGISTER_WIDTH = BigInt(REGISTER_WIDTH);
+  const UNSIGNED_MAXIMUM = (1n << BIGINT_REGISTER_WIDTH) - 1n;
+  const SIGNED_MINIMUM = -(1n << (BIGINT_REGISTER_WIDTH - 1n));
+  const HEX_DIGITS_PER_HALF = 8;
+
+  const toUnsigned = (value) => BigInt.asUintN(REGISTER_WIDTH, value);
+  const toSigned = (value) => BigInt.asIntN(REGISTER_WIDTH, value);
+  // Sign-extend a 32-bit result to 64 bits and return it in unsigned 64-bit form
+  const signExtendWord = (value) => toUnsigned(BigInt.asIntN(WORD_WIDTH, value));
+
+  /** Accepts "0x…", "0b…", or decimal (including negatives) and returns an unsigned 64-bit BigInt. Returns null if out of range */
+  function parse(text) {
+    const cleaned = String(text).trim().replace(/[_\s]/g, "").toLowerCase();
+    if (!/^-?(0x[0-9a-f]+|0b[01]+|[0-9]+)$/.test(cleaned)) return null;
+    const isNegative = cleaned.startsWith("-");
+    const body = isNegative ? cleaned.slice(1) : cleaned;
+    let magnitude;
+    try { magnitude = BigInt(body); } catch (error) { return null; }
+    const value = isNegative ? -magnitude : magnitude;
+    if (value > UNSIGNED_MAXIMUM || value < SIGNED_MINIMUM) return null;
+    return toUnsigned(value);
+  }
+
+  /** Hex with the upper and lower halves separated by an underscore, like 0xFFFFFFFF_80000000 */
+  function formatHex(value) {
+    const digits = toUnsigned(value).toString(16).toUpperCase().padStart(HEX_DIGITS_PER_HALF * 2, "0");
+    return "0x" + digits.slice(0, HEX_DIGITS_PER_HALF) + "_" + digits.slice(HEX_DIGITS_PER_HALF);
+  }
+
+  const bitAt = (value, position) => Number((toUnsigned(value) >> BigInt(position)) & 1n);
+
+  return { REGISTER_WIDTH, WORD_WIDTH, toUnsigned, toSigned, signExtendWord, parse, formatHex, bitAt };
+})();
+
+/* ---------------------------------------------------------------------------
+   add vs addw sign-extension explorer (simulator)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const bits = window.SixtyFourBit;
+  const SIX_BIT_SHIFT_MASK = 63n;
+  const FIVE_BIT_SHIFT_MASK = 31n;
+  const WORD_MASK = 0xffffffffn;
+  const HALF_WIDTH = 32;
+
+  // Definitions of the 64-bit and W versions. The W version looks only at the low 32 bits of its inputs and sign-extends the result.
+  const OPERATIONS = {
+    add: {
+      symbol: "+",
+      full: (first, second) => bits.toUnsigned(first + second),
+      word: (first, second) => bits.signExtendWord((first & WORD_MASK) + (second & WORD_MASK)),
+    },
+    sub: {
+      symbol: "−",
+      full: (first, second) => bits.toUnsigned(first - second),
+      word: (first, second) => bits.signExtendWord((first & WORD_MASK) - (second & WORD_MASK)),
+    },
+    sll: {
+      symbol: "<<",
+      full: (first, second) => bits.toUnsigned(first << (second & SIX_BIT_SHIFT_MASK)),
+      word: (first, second) => bits.signExtendWord((first & WORD_MASK) << (second & FIVE_BIT_SHIFT_MASK)),
+    },
+    srl: {
+      symbol: ">>u",
+      full: (first, second) => bits.toUnsigned(first >> (second & SIX_BIT_SHIFT_MASK)),
+      word: (first, second) => bits.signExtendWord((first & WORD_MASK) >> (second & FIVE_BIT_SHIFT_MASK)),
+    },
+    sra: {
+      symbol: ">>s",
+      full: (first, second) => bits.toUnsigned(bits.toSigned(first) >> (second & SIX_BIT_SHIFT_MASK)),
+      word: (first, second) => bits.signExtendWord(BigInt.asIntN(HALF_WIDTH, first & WORD_MASK) >> (second & FIVE_BIT_SHIFT_MASK)),
+    },
+  };
+
+  const firstInput = document.getElementById("sign-first-input");
+  const secondInput = document.getElementById("sign-second-input");
+  const description = document.getElementById("sign-description");
+  let currentOperation = "add";
+
+  function buildStrip(container) {
+    const cells = [];
+    for (let index = 0; index < HALF_WIDTH; index += 1) {
+      const cell = document.createElement("span");
+      container.appendChild(cell);
+      cells.push(cell);
+    }
+    return cells;
+  }
+  const strips = {
+    normalUpper: buildStrip(document.getElementById("sign-normal-upper")),
+    normalLower: buildStrip(document.getElementById("sign-normal-lower")),
+    wordUpper: buildStrip(document.getElementById("sign-word-upper")),
+    wordLower: buildStrip(document.getElementById("sign-word-lower")),
+  };
+
+  /** Paints bits [highBit … highBit-31] of value onto a 32-cell strip */
+  function paintStrip(cells, value, highBit, options) {
+    cells.forEach((cell, index) => {
+      const position = highBit - index;
+      const bit = bits.bitAt(value, position);
+      cell.textContent = String(bit);
+      cell.classList.toggle("one", bit === 1);
+      cell.classList.toggle("extended", Boolean(options.isExtended));
+      const isDifferent = options.compareWith !== undefined && bits.bitAt(options.compareWith, position) !== bit;
+      cell.classList.toggle("differs", isDifferent);
+    });
+  }
+
+  function describeValue(value) {
+    return "signed " + bits.toSigned(value).toString() + " · unsigned " + value.toString();
+  }
+
+  function render() {
+    const first = bits.parse(firstInput.value);
+    const second = bits.parse(secondInput.value);
+    firstInput.style.borderColor = first === null ? "var(--bad)" : "";
+    secondInput.style.borderColor = second === null ? "var(--bad)" : "";
+    if (first === null || second === null) {
+      description.innerHTML = "⚠️ Cannot read the input. Enter a hex number starting with <code>0x</code> (up to 16 digits) or a decimal number.";
+      return;
+    }
+    const operation = OPERATIONS[currentOperation];
+    const fullResult = operation.full(first, second);
+    const wordResult = operation.word(first, second);
+    const wordName = currentOperation + "w";
+
+    document.getElementById("sign-normal-title").textContent = currentOperation + " (64-bit)";
+    document.getElementById("sign-word-title").textContent = wordName + " (32-bit → sign-extended)";
+    document.getElementById("sign-normal-hex").textContent = bits.formatHex(fullResult);
+    document.getElementById("sign-word-hex").textContent = bits.formatHex(wordResult);
+    document.getElementById("sign-normal-decimal").textContent = describeValue(fullResult);
+    document.getElementById("sign-word-decimal").textContent = describeValue(wordResult);
+    paintStrip(strips.normalUpper, fullResult, 63, { compareWith: wordResult });
+    paintStrip(strips.normalLower, fullResult, 31, { compareWith: wordResult });
+    paintStrip(strips.wordUpper, wordResult, 63, { isExtended: true });
+    paintStrip(strips.wordLower, wordResult, 31, {});
+
+    document.getElementById("sign-operands").innerHTML =
+      "rs1 = <b>" + bits.formatHex(first) + "</b> · rs2 = <b>" + bits.formatHex(second) + "</b> · operation rs1 " + operation.symbol + " rs2";
+
+    const isSame = fullResult === wordResult;
+    const isFirstCanonical = bits.signExtendWord(first) === first;
+    const isSecondCanonical = bits.signExtendWord(second) === second;
+    const isCanonical = isFirstCanonical && isSecondCanonical;
+    document.getElementById("sign-readout-same").textContent = isSame ? "Same" : "Different";
+    document.getElementById("sign-readout-canonical").textContent = isCanonical ? "Yes" : "No";
+    const overflowReadout = document.getElementById("sign-readout-overflow");
+    const isArithmetic = currentOperation === "add" || currentOperation === "sub";
+    if (!isArithmetic) overflowReadout.textContent = "N/A";
+    else if (!isCanonical) overflowReadout.textContent = "Undetermined";
+    else overflowReadout.textContent = isSame ? "None" : "Overflow!";
+
+    // Explain in a sentence or two why the two results differ
+    let text;
+    if (!isCanonical) {
+      text = "One of the inputs is not a sign-extended 32-bit value (its upper 32 bits are not copies of bit 31). <code>" + wordName + "</code> never looks at the upper half, so it computes using only the lower 32 bits.";
+    } else if (isSame) {
+      text = "The two results match. The 32-bit result is already in sign-extended form, so even the 64-bit version keeps the canonical form.";
+    } else if (isArithmetic) {
+      text = "The results differ because the value overflowed the 32-bit range. The result of the 64-bit <code>" + currentOperation + "</code> is no longer a “sign-extended 32-bit value” (red outline), so for C <code>int</code> arithmetic you must use <code>" + wordName + "</code>. The very fact that the two differ is the overflow signal.";
+    } else {
+      text = "The results differ. A 64-bit shift moves bits across the boundary with the upper 32 bits, but <code>" + wordName + "</code> shifts only within the lower 32 bits and then copies bit 31 upward. For the shift amount, too, <code>" + wordName + "</code> looks only at rs2[4:0], while the 64-bit version uses rs2[5:0].";
+    }
+    description.innerHTML = text;
+  }
+
+  const operationControl = book.segmented("sign-operation", (value) => { currentOperation = value; render(); });
+  firstInput.addEventListener("input", render);
+  secondInput.addEventListener("input", render);
+  document.querySelectorAll("#sign-presets button").forEach((button) => {
+    button.addEventListener("click", () => {
+      firstInput.value = button.dataset.first;
+      secondInput.value = button.dataset.second;
+      operationControl.set(button.dataset.operation);
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   64-bit constant builder: generates the li expansion and draws a0 being built up one instruction at a time.
+   The algorithm is a recursive simplification of LLVM's RISCVMatInt.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const bits = window.SixtyFourBit;
+  const UPPER_IMMEDIATE_MASK = 0xfffffn;
+  // 0x800 for rounding the lui value: add 1 to the upper part in advance to cancel the negative sign extension of the low 12 bits
+  const LOWER_IMMEDIATE_ROUNDING = 0x800n;
+  const LOWER_IMMEDIATE_WIDTH = 12;
+  const UPPER_SHIFT = 12n;
+  const PLAY_INTERVAL_MILLISECONDS = 1100;
+  const FLASH_SECONDS = 0.9;
+  const RANDOM_CHUNK_COUNT = 4;
+  const RANDOM_CHUNK_SIZE = 65536;
+  const BITS_PER_ROW = 32;
+
+  const signExtend12 = (value) => BigInt.asIntN(LOWER_IMMEDIATE_WIDTH, value);
+  const fitsSigned32 = (value) => value === BigInt.asIntN(32, value);
+  const fitsSigned12 = (value) => value === signExtend12(value);
+  function countTrailingZeros(value) {
+    let count = 0n;
+    let remaining = BigInt.asUintN(64, value);
+    while (remaining !== 0n && (remaining & 1n) === 0n) {
+      remaining >>= 1n;
+      count += 1n;
+    }
+    return count;
+  }
+
+  /** Returns the instruction sequence that builds a signed 64-bit value. Each entry: { name, immediate, isFromZero } */
+  function expandConstant(signedValue) {
+    if (fitsSigned32(signedValue)) {
+      const upper = ((signedValue + LOWER_IMMEDIATE_ROUNDING) >> UPPER_SHIFT) & UPPER_IMMEDIATE_MASK;
+      const lower = signExtend12(signedValue);
+      const sequence = [];
+      if (upper !== 0n) sequence.push({ name: "lui", immediate: upper });
+      // After lui, use addiw so that a 32-bit overflow wraps back correctly; on its own, use addi (= li of a small value)
+      if (lower !== 0n || upper === 0n) {
+        const isFromZero = upper === 0n;
+        sequence.push({ name: isFromZero ? "addi" : "addiw", immediate: lower, isFromZero });
+      }
+      return sequence;
+    }
+    const lower = signExtend12(signedValue);
+    let remainder = bits.toSigned(signedValue - lower);
+    let shiftAmount = countTrailingZeros(remainder);
+    remainder = remainder >> shiftAmount;
+    // If the remainder does not fit in 12 bits, it is shorter to shift 12 fewer places and let lui supply the 12 low zero bits
+    if (shiftAmount > UPPER_SHIFT && !fitsSigned12(remainder) && fitsSigned32(bits.toSigned(remainder << UPPER_SHIFT))) {
+      shiftAmount -= UPPER_SHIFT;
+      remainder = bits.toSigned(remainder << UPPER_SHIFT);
+    }
+    const sequence = expandConstant(remainder);
+    sequence.push({ name: "slli", immediate: shiftAmount });
+    if (lower !== 0n) sequence.push({ name: "addi", immediate: lower, isFromZero: false });
+    return sequence;
+  }
+
+  /** Applies one instruction to a 64-bit register value (RV64I semantics) */
+  function applyStep(register, step) {
+    if (step.name === "lui") return bits.signExtendWord(step.immediate << UPPER_SHIFT);
+    if (step.name === "addiw") return bits.signExtendWord(register + step.immediate);
+    if (step.name === "slli") return bits.toUnsigned(register << step.immediate);
+    const base = step.isFromZero ? 0n : register;
+    return bits.toUnsigned(base + step.immediate);
+  }
+
+  function stepText(step) {
+    if (step.name === "lui") return "lui   a0, 0x" + step.immediate.toString(16);
+    if (step.name === "slli") return "slli  a0, a0, " + step.immediate;
+    if (step.isFromZero) return "addi  a0, zero, " + step.immediate;
+    return (step.name + "  ").slice(0, 5) + " a0, a0, " + step.immediate;
+  }
+
+  function stepExplanation(step) {
+    if (step.name === "lui") return "<code>lui</code> places the 20-bit immediate in bits 31:12 and sign-extends the 32-bit result to 64 bits.";
+    if (step.name === "addiw") return "<code>addiw</code> adds in 32 bits and then sign-extends again. Even if <code>lui</code> became negative through rounding, the 32-bit addition overflows back to the desired value.";
+    if (step.name === "slli") return "<code>slli</code> shifts the value built so far left by " + step.immediate + " positions, filling the low bits with zeros.";
+    if (step.isFromZero) return "The value is small, so we start with a single <code>addi a0, zero, imm</code> (the shortest form of <code>li</code>).";
+    return "<code>addi</code> adds the low 12-bit piece (signed " + step.immediate + "). If it is negative it borrows 1 from the upper part, so the previous step built a correspondingly larger value.";
+  }
+
+  const input = document.getElementById("constant-input");
+  const sequenceList = document.getElementById("constant-sequence");
+  const description = document.getElementById("constant-description");
+  const playButton = document.getElementById("constant-play-button");
+  const canvasElement = document.getElementById("constant-canvas");
+  document.getElementById("constant-example-code").innerHTML = window.Riscv.highlightAssembly(
+    expandConstant(0x123456789abcdef0n).map((step) => "        " + stepText(step)).join("\n"));
+
+  const state = {
+    target: 0n,
+    sequence: [],
+    executedCount: 0,
+    register: 0n,
+    previousRegister: 0n,
+    flashRemaining: 0,
+    hasError: false,
+  };
+  let playTimer = null;
+
+  function load() {
+    const parsed = bits.parse(input.value);
+    stopPlaying();
+    state.hasError = parsed === null;
+    input.style.borderColor = state.hasError ? "var(--bad)" : "";
+    if (state.hasError) {
+      description.innerHTML = "⚠️ Enter a hex (0x…) or decimal number within the 64-bit range.";
+      return;
+    }
+    state.target = parsed;
+    state.sequence = expandConstant(bits.toSigned(parsed));
+    state.executedCount = 0;
+    state.register = 0n;
+    state.previousRegister = 0n;
+    state.flashRemaining = 0;
+    sequenceList.innerHTML = state.sequence.map((step) => "<li>" + stepText(step) + "</li>").join("");
+    description.innerHTML = "Building the target <code>" + bits.formatHex(parsed) + "</code> takes <b>" + state.sequence.length + " instruction" + (state.sequence.length === 1 ? "" : "s") + "</b>. Click <b>Step</b> to build up a0.";
+    render();
+  }
+
+  function stepOnce() {
+    if (state.hasError || state.executedCount >= state.sequence.length) { stopPlaying(); return; }
+    const step = state.sequence[state.executedCount];
+    state.previousRegister = state.register;
+    state.register = applyStep(state.register, step);
+    state.executedCount += 1;
+    state.flashRemaining = FLASH_SECONDS;
+    let text = "<b>" + state.executedCount + "/" + state.sequence.length + "</b> <code>" + stepText(step) + "</code> — " + stepExplanation(step);
+    if (state.executedCount === state.sequence.length) text += state.register === state.target ? " <b>Done!</b>" : " (mismatch)";
+    description.innerHTML = text;
+    render();
+    if (state.executedCount >= state.sequence.length) stopPlaying();
+  }
+
+  function stopPlaying() {
+    if (playTimer) clearInterval(playTimer);
+    playTimer = null;
+    playButton.textContent = "Auto play";
+  }
+  function startPlaying() {
+    if (state.executedCount >= state.sequence.length) load();
+    stopPlaying();
+    playTimer = setInterval(stepOnce, PLAY_INTERVAL_MILLISECONDS);
+    playButton.textContent = "Pause";
+  }
+
+  function render() {
+    [...sequenceList.children].forEach((item, index) => {
+      item.classList.toggle("done", index < state.executedCount - 1);
+      item.classList.toggle("current", index === state.executedCount - 1);
+    });
+    document.getElementById("constant-readout-count").textContent = state.hasError ? "—" : String(state.sequence.length);
+    document.getElementById("constant-readout-current").textContent = bits.formatHex(state.register);
+    const isDone = state.executedCount === state.sequence.length;
+    let matchText = "In progress";
+    if (isDone) matchText = state.register === state.target ? "Match ✓" : "Mismatch";
+    document.getElementById("constant-readout-match").textContent = matchText;
+    canvas.redraw();
+  }
+
+  // Canvas: draws the 64 bits of a0 in two rows (63–32, 31–0). Bits that just changed flash gold.
+  const canvas = book.createCanvas(canvasElement, (context, width, height, colors) => {
+    const margin = 14;
+    const labelWidth = 36;
+    const cellGap = 1;
+    const cellWidth = (width - margin * 2 - labelWidth) / BITS_PER_ROW;
+    const cellHeight = Math.min(26, Math.max(16, cellWidth * 1.6));
+    const isWide = cellWidth >= 13;
+    const flashStrength = state.flashRemaining / FLASH_SECONDS;
+
+    book.drawText(context, "a0", margin, 22, { size: 14, bold: true, color: colors.accent });
+    book.drawText(context, bits.formatHex(state.register), margin + 28, 22, { size: isWide ? 17 : 14, bold: true, color: colors.text, mono: true });
+    book.drawText(context, "target " + bits.formatHex(state.target), margin, 46, { size: 12, color: colors.dim, mono: true });
+
+    const rowTops = [66, 66 + cellHeight + 22];
+    const rowLabels = [["63", "32"], ["31", "0"]];
+    rowTops.forEach((rowTop, rowIndex) => {
+      const highBit = rowIndex === 0 ? 63 : 31;
+      book.drawText(context, rowLabels[rowIndex][0], margin, rowTop + cellHeight / 2, { size: 11, color: colors.faint, mono: true });
+      book.drawText(context, rowLabels[rowIndex][1], width - margin, rowTop + cellHeight + 14, { size: 10, color: colors.faint, mono: true, align: "right" });
+      for (let column = 0; column < BITS_PER_ROW; column += 1) {
+        const position = highBit - column;
+        const bit = bits.bitAt(state.register, position);
+        const previousBit = bits.bitAt(state.previousRegister, position);
+        const x = margin + labelWidth + column * cellWidth;
+        book.roundedRectangle(context, x, rowTop, cellWidth - cellGap, cellHeight, 3);
+        context.fillStyle = bit ? colors.accent : colors.surface;
+        context.fill();
+        // Overlay gold on bits that just changed, then fade it out gradually
+        if (bit !== previousBit && flashStrength > 0) {
+          context.save();
+          context.globalAlpha = flashStrength;
+          context.fillStyle = colors.gold;
+          context.fill();
+          context.restore();
+        }
+        if (isWide) {
+          book.drawText(context, String(bit), x + (cellWidth - cellGap) / 2, rowTop + cellHeight / 2 + 1, { size: 11, color: bit ? colors.onAccent : colors.faint, align: "center", mono: true });
+        }
+        // A small tick below every 4 bits (one hex digit)
+        if (position % 4 === 0) {
+          context.fillStyle = colors.border;
+          context.fillRect(x + cellWidth - cellGap - 1, rowTop + cellHeight + 2, 2, 5);
+        }
+      }
+    });
+    const footerY = rowTops[1] + cellHeight + 30;
+    if (state.executedCount > 0 && !state.hasError) {
+      const step = state.sequence[state.executedCount - 1];
+      book.drawText(context, "last: " + stepText(step).replace(/\s+/g, " "), margin, footerY, { size: 13, color: colors.gold, bold: true, mono: true });
+    } else {
+      book.drawText(context, "start from a0 = 0", margin, footerY, { size: 13, color: colors.dim });
+    }
+  }, { aspectRatio: 0.3, minimumHeight: 180, maximumHeight: 205 });
+
+  book.animationLoop(canvasElement, (deltaSeconds) => {
+    if (state.flashRemaining <= 0) return;
+    state.flashRemaining = Math.max(0, state.flashRemaining - deltaSeconds);
+    canvas.redraw();
+  });
+
+  document.getElementById("constant-step-button").addEventListener("click", () => { stopPlaying(); stepOnce(); });
+  playButton.addEventListener("click", () => { if (playTimer) stopPlaying(); else startPlaying(); });
+  document.getElementById("constant-reset-button").addEventListener("click", load);
+  document.getElementById("constant-random-button").addEventListener("click", () => {
+    let value = 0n;
+    for (let index = 0; index < RANDOM_CHUNK_COUNT; index += 1) value = (value << 16n) | BigInt(Math.floor(Math.random() * RANDOM_CHUNK_SIZE));
+    input.value = "0x" + value.toString(16);
+    load();
+  });
+  document.querySelectorAll("#constant-presets button").forEach((button) => {
+    button.addEventListener("click", () => { input.value = button.dataset.value; load(); });
+  });
+  input.addEventListener("change", load);
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") load(); });
+  load();
+})();
+
+/* ---------------------------------------------------------------------------
+   RV32E compatibility checker: reads the rd/rs1/rs2 fields from the machine code assembled by riscv.js
+   and finds instructions that use registers 16 and up (x16–x31).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const REGISTER_COUNT = 32;
+  const EMBEDDED_REGISTER_COUNT = 16;
+  const EXAMPLES = {
+    mixed: [
+      "# Add a0..a5 and put the result in a6",
+      "        li   a0, 10",
+      "        li   a5, 3",
+      "        add  a6, a0, a5      # a6 = x16",
+      "        mv   s2, a6          # s2 = x18",
+      "        sw   s2, 0(sp)",
+      "        addi t0, t0, 1",
+      "        add  t3, t0, a0      # t3 = x28",
+      "        beq  t3, zero, done",
+      "done:   ret",
+    ].join("\n"),
+    clean: [
+      "# The same work using only x0..x15",
+      "        li   a0, 10",
+      "        li   a5, 3",
+      "        add  a4, a0, a5",
+      "        mv   s1, a4",
+      "        sw   s1, 0(sp)",
+      "        addi t0, t0, 1",
+      "        add  t2, t0, a0",
+      "        beq  t2, zero, done",
+      "done:   ret",
+    ].join("\n"),
+  };
+  // The register fields each format actually uses. Bits of unused fields are immediates and must not be checked.
+  const REGISTER_FIELDS_BY_FORMAT = {
+    R: ["rd", "rs1", "rs2"],
+    I: ["rd", "rs1"],
+    "I-shift": ["rd", "rs1"],
+    "I-csr": ["rd", "rs1"],
+    S: ["rs1", "rs2"],
+    B: ["rs1", "rs2"],
+    U: ["rd"],
+    J: ["rd"],
+  };
+
+  const source = document.getElementById("rv32e-source");
+  const checkList = document.getElementById("rv32e-check-list");
+  const registerGrid = document.getElementById("rv32e-register-grid");
+  const upperArea = document.getElementById("rv32e-area-upper");
+  const abiLine = document.getElementById("rv32e-abi-line");
+  let isEmbedded = true;
+
+  const escapeHtml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const registerLabel = (number) => "x" + number + "(" + Riscv.ABI_NAMES[number] + ")";
+
+  function usedRegisters(word) {
+    const decoded = Riscv.decode(word);
+    if (!decoded.name) return [];
+    const fieldNames = REGISTER_FIELDS_BY_FORMAT[decoded.format] || [];
+    const isCsrImmediateForm = decoded.format === "I-csr" && decoded.name.endsWith("i");
+    // In instructions like csrrwi, the rs1 slot is a 5-bit immediate, not a register
+    return fieldNames.filter((field) => !(isCsrImmediateForm && field === "rs1")).map((field) => decoded[field]);
+  }
+
+  function check() {
+    const program = Riscv.assemble(source.value);
+    const usage = new Array(REGISTER_COUNT).fill(0);
+    const conflicts = new Array(REGISTER_COUNT).fill(false);
+    let upperUseCount = 0;
+    const rows = [];
+    program.errors.forEach((error) => rows.push('<div class="row bad">Line ' + error.line + ": " + escapeHtml(error.message) + "</div>"));
+    program.words.forEach((entry) => {
+      const registers = usedRegisters(entry.word);
+      const offending = registers.filter((number) => number >= EMBEDDED_REGISTER_COUNT);
+      registers.forEach((number) => { usage[number] += 1; });
+      offending.forEach((number) => { conflicts[number] = true; });
+      upperUseCount += offending.length;
+      const isBad = isEmbedded && offending.length > 0;
+      let note = "";
+      if (offending.length > 0) {
+        note = isEmbedded ? "  ← " + offending.map(registerLabel).join(", ") + " : reserved in RV32E" : "  (uses x16 or above)";
+      }
+      rows.push('<div class="row ' + (isBad ? "bad" : "ok") + '">' + entry.address.toString(16).padStart(4, "0") + "  " + entry.word.toString(16).padStart(8, "0") + "  " + escapeHtml(entry.text) + escapeHtml(note) + "</div>");
+    });
+    checkList.innerHTML = rows.join("") || '<div class="row ok">(no instructions)</div>';
+
+    registerGrid.innerHTML = usage.map((count, number) => {
+      const classNames = ["cell"];
+      const isRemoved = isEmbedded && number >= EMBEDDED_REGISTER_COUNT;
+      if (isRemoved) classNames.push("removed");
+      if (isRemoved && conflicts[number]) classNames.push("conflict");
+      else if (count > 0) classNames.push("used");
+      return '<div class="' + classNames.join(" ") + '"><div class="cell-name"><span>x' + number + '</span></div><div class="cell-value">' + Riscv.ABI_NAMES[number] + "</div></div>";
+    }).join("");
+
+    // On RV32E, show the share taken by x16–x31 as "saved" area
+    upperArea.classList.toggle("saved", isEmbedded);
+    upperArea.textContent = isEmbedded ? "saved ≈ 25%" : "x16–x31 ≈ 25%";
+    abiLine.innerHTML = isEmbedded
+      ? "ILP32E · args <b>a0–a5</b> · saved <b>s0–s1</b> · temps <b>t0–t2</b> · sp 4-byte aligned"
+      : "ILP32 · args <b>a0–a7</b> · saved <b>s0–s11</b> · temps <b>t0–t6</b> · sp 16-byte aligned";
+
+    const hasErrors = program.errors.length > 0;
+    document.getElementById("rv32e-readout-count").textContent = String(program.words.length);
+    document.getElementById("rv32e-readout-upper").textContent = upperUseCount + (upperUseCount === 1 ? " place" : " places");
+    let verdict = "Pass";
+    if (hasErrors) verdict = "Assembly error";
+    else if (isEmbedded && upperUseCount > 0) verdict = "Not RV32E";
+    document.getElementById("rv32e-readout-verdict").textContent = verdict;
+  }
+
+  book.segmented("rv32e-mode", (value) => { isEmbedded = value === "e"; check(); });
+  book.segmented("rv32e-example", (value) => { source.value = EXAMPLES[value]; check(); });
+  document.getElementById("rv32e-check-button").addEventListener("click", check);
+  source.addEventListener("input", check);
+})();
+</script>
+</body>
+</html>

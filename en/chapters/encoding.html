@@ -1,0 +1,1768 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04 Instruction Formats and Encoding · RISC-V Book</title>
+<meta name="description" content="A bit-by-bit dissection of the six RISC-V 32-bit instruction formats: R, I, S, B, U, and J. Learn why the register fields are fixed, why the sign bit is always inst[31], why the B and J immediates look scrambled, and how to build constants with lui+addi, using an interactive encoder and decoder.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .sim .scroll-x { overflow-x: auto; }
+  .sim .scroll-x > .bitfield { min-width: 560px; }
+  .bitfield .field .value { font-size: 11.5px; }
+  .is-invalid { opacity: 0.4; }
+  .binary-line { display: flex; flex-wrap: wrap; gap: 4px 6px; font-family: var(--mono); font-size: 15px; margin-top: 10px; }
+  .binary-line .group { padding: 2px 5px; border-radius: 5px; letter-spacing: 0.04em; }
+  .binary-line .group.opcode, .chip.opcode { background: var(--accent-soft); }
+  .binary-line .group.register, .chip.register { background: var(--teal-soft); }
+  .binary-line .group.immediate, .chip.immediate { background: var(--accent-2-soft); }
+  .binary-line .group.function, .chip.function { background: var(--violet-soft); }
+  .message-error { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); font-size: 14.5px; font-weight: 600; }
+  .message-note { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--text); font-size: 14.5px; }
+  .decoder-bits { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 4px 0 14px; }
+  .decoder-bits .byte-group { display: flex; gap: 3px; }
+  .decoder-bits .bit { width: 20px; height: 30px; font-size: 13px; }
+  @media (max-width: 520px) { .decoder-bits .bit { width: 16px; height: 28px; font-size: 12px; } .decoder-bits .byte-group { gap: 2px; } }
+  .bit.kind-opcode { box-shadow: inset 0 -4px 0 var(--accent); }
+  .bit.kind-register { box-shadow: inset 0 -4px 0 var(--teal); }
+  .bit.kind-immediate { box-shadow: inset 0 -4px 0 var(--accent-2); }
+  .bit.kind-function { box-shadow: inset 0 -4px 0 var(--violet); }
+  .bit-index-row { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--text-faint); }
+  .field-table td:first-child { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+  .field-table td.mono { font-family: var(--mono); white-space: nowrap; }
+  .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid var(--border); }
+  .example-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .example-row .button { font-family: var(--mono); font-size: 12.5px; padding: 5px 10px; }
+  .constant-steps { display: grid; gap: 10px; }
+  .constant-row { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr); gap: 4px 14px; align-items: baseline; padding-bottom: 10px; border-bottom: 1px dashed var(--border); }
+  .constant-row:last-child { border-bottom: 0; }
+  @media (max-width: 560px) { .constant-row { grid-template-columns: minmax(0, 1fr); } }
+  .constant-row .label { font-size: 13.5px; font-weight: 700; color: var(--text-dim); }
+  .constant-row .content { font-family: var(--mono); font-size: 14.5px; overflow-wrap: anywhere; }
+  .constant-row .content .explain { font-family: var(--font); font-size: 14px; color: var(--text-dim); display: block; margin-top: 2px; }
+  .split-upper { background: var(--accent-2-soft); border-radius: 4px; padding: 1px 3px; }
+  .split-lower { background: var(--accent-soft); border-radius: 4px; padding: 1px 3px; }
+  .split-sign { color: var(--bad); font-weight: 800; text-decoration: underline; }
+  .verdict-ok { color: var(--ok); font-weight: 700; }
+  .verdict-bad { color: var(--bad); font-weight: 700; }
+  .lane-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .lane { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-family: var(--mono); font-size: 13.5px; background: var(--canvas-bg); }
+  .lane h4 { margin: 0 0 6px !important; font-family: var(--font); font-size: 14px !important; }
+  .lane div { overflow-wrap: anywhere; }
+  table.opcode-table td:first-child { white-space: normal; min-width: 120px; }
+  table.opcode-table td:nth-child(3) { white-space: nowrap; }
+  .encoder-assembly { font-family: var(--mono); font-size: 17px; font-weight: 700; color: var(--accent); margin-bottom: 4px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body data-chapter="encoding">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 04</div>
+    <h1>Instruction Formats and Encoding</h1>
+    <p class="lead">The instruction <code>add a0, a1, a2</code> reaches the CPU as a single 32-bit number, <code>0x00c58533</code>. Where inside those 32 bits are “which instruction is this,” “which registers,” and “which constant”? RISC-V's base instructions express everything with just <strong>six formats: R, I, S, B, U, and J</strong>. In this chapter we take apart those bit layouts one by one and see that the immediate bits, which at first glance look oddly scrambled, are in fact <strong>a careful design to keep the hardware simple</strong>.</p>
+    <ul class="objectives">
+      <li>Explain why the low 2 bits of a 32-bit instruction are always <code>11</code>, and how the instruction length is determined.</li>
+      <li>Draw the bit fields of the six formats R, I, S, B, U, and J, and know which format each instruction uses.</li>
+      <li>Explain, from a hardware point of view, why rs1, rs2, and rd sit in the same place in every format and why the sign bit is always inst[31].</li>
+      <li>Understand the scrambled immediate bits of the B and J formats not by memorizing them, but through one principle: “overlap with the other formats as much as possible.”</li>
+      <li>Know how opcode, funct3, and funct7 select an instruction, and encode and decode instructions yourself.</li>
+      <li>Learn the +1 correction needed when building a 32-bit constant with <code>lui</code>+<code>addi</code>, and how to form pc-relative addresses with <code>auipc</code>.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Unprivileged ISA · RV32I Base Integer Instruction Set</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">RV32/64G Instruction Set Listings</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Base Instruction-Length Encoding</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="length">
+    <h2>32-Bit Instructions and the Length Bits</h2>
+    <p>Every instruction in the RISC-V base ISA is <b>exactly 32 bits</b> long and must be aligned on a 4-byte boundary in memory. The specification calls this alignment unit <span class="term">IALIGN</span><span class="english">(instruction-address alignment)</span>, and in the base ISA it is 32 bits. Because the length is fixed, the CPU never has to work out where the next instruction begins. In an ISA like x86, where instructions range anywhere from 1 to 15 bytes, just finding instruction boundaries takes a sizable circuit.</p>
+    <p>That does not mean RISC-V locked the length at 32 bits forever. From the start it left room for <b>16-bit compressed instructions (the C extension, <a href="compressed.html">Chapter 13</a>)</b> and for longer instructions. The marker is the <b>low 2 bits</b>. Every 32-bit base ISA instruction has <code>11</code> in its low 2 bits, while a compressed instruction has <code>00</code>, <code>01</code>, or <code>10</code>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 300" role="img" aria-label="How the low bits distinguish instruction length, and the byte order of an add instruction stored in memory">
+        <text x="20" y="24" class="t t-bold">The lowest bits tell you the length</text>
+        <rect x="20" y="46" width="250" height="44" rx="8" class="f-surface"/>
+        <text x="145" y="73" text-anchor="middle" class="t">16-bit compressed (C ext.)</text>
+        <rect x="272" y="46" width="80" height="44" rx="8" class="f-warn-soft"/>
+        <text x="312" y="73" text-anchor="middle" class="t-mono">aa</text>
+        <text x="362" y="73" class="t-dim">aa ≠ 11</text>
+        <text x="231" y="104" text-anchor="middle" class="t-faint" style="font-size:11px">inst[4:2]</text>
+        <text x="312" y="104" text-anchor="middle" class="t-faint" style="font-size:11px">inst[1:0]</text>
+        <rect x="20" y="110" width="170" height="44" rx="8" class="f-surface"/>
+        <text x="105" y="137" text-anchor="middle" class="t t-bold">32-bit instr.</text>
+        <rect x="192" y="110" width="78" height="44" rx="8" class="f-violet-soft"/>
+        <text x="231" y="137" text-anchor="middle" class="t-mono">bbb</text>
+        <rect x="272" y="110" width="80" height="44" rx="8" class="f-accent-soft"/>
+        <text x="312" y="137" text-anchor="middle" class="t-accent">11</text>
+        <text x="362" y="137" class="t-dim">bbb ≠ 111</text>
+        <rect x="20" y="174" width="170" height="44" rx="8" class="f-surface"/>
+        <text x="105" y="201" text-anchor="middle" class="t-faint">Longer (reserved)</text>
+        <rect x="192" y="174" width="78" height="44" rx="8" class="f-surface"/>
+        <text x="231" y="201" text-anchor="middle" class="t-mono">111</text>
+        <rect x="272" y="174" width="80" height="44" rx="8" class="f-surface"/>
+        <text x="312" y="201" text-anchor="middle" class="t-mono">11</text>
+        <text x="362" y="201" class="t-dim">&gt; 32 bits</text>
+        <text x="20" y="252" class="t-faint">All-0 and all-1 instructions are illegal by spec.</text>
+        <text x="20" y="272" class="t-faint">→ Jumping into erased (0) or blank (1) flash traps at once.</text>
+
+        <line x1="450" y1="20" x2="450" y2="280" stroke="var(--border)" stroke-dasharray="4 5"/>
+        <text x="470" y="24" class="t t-bold">add a0, a1, a2 in memory</text>
+        <text x="470" y="42" class="t-faint t-mono" style="font-size:11.5px">0x00c58533 · little-endian</text>
+        <g class="t-mono">
+          <text x="476" y="78" class="t-mono">A+0</text><rect x="530" y="56" width="80" height="36" rx="6" class="f-accent-soft"/><text x="570" y="79" text-anchor="middle" class="t-accent">33</text>
+          <text x="476" y="122" class="t-mono">A+1</text><rect x="530" y="100" width="80" height="36" rx="6" class="f-surface"/><text x="570" y="123" text-anchor="middle" class="t-mono">85</text>
+          <text x="476" y="166" class="t-mono">A+2</text><rect x="530" y="144" width="80" height="36" rx="6" class="f-surface"/><text x="570" y="167" text-anchor="middle" class="t-mono">c5</text>
+          <text x="476" y="210" class="t-mono">A+3</text><rect x="530" y="188" width="80" height="36" rx="6" class="f-surface"/><text x="570" y="211" text-anchor="middle" class="t-mono">00</text>
+        </g>
+        <path d="M612 74 H650" class="s-accent flow-dash"/>
+        <text x="658" y="79" class="t-mono">0011 00<tspan class="t-accent">11</tspan></text>
+        <text x="658" y="104" class="t-dim">Low 2 bits = 11</text>
+        <text x="658" y="124" class="t-dim">→ a 32-bit instruction</text>
+        <text x="658" y="160" class="t-faint">Reading only the first byte</text>
+        <text x="658" y="178" class="t-faint">reveals the length</text>
+        <text x="470" y="252" class="t-faint">Instructions are stored as 16-bit parcels, with</text>
+        <text x="470" y="272" class="t-faint">lower-numbered bits at lower addresses.</text>
+      </svg></div>
+      <figcaption><b>Figure 4-1.</b> Instruction-length encoding. Left: if the low 2 bits are not <code>11</code>, it is a 16-bit compressed instruction; if they are <code>11</code>, it is 32 bits or longer. In the opcode map, the inst[4:2]=<code>111</code> column is set aside for instructions longer than 32 bits. Right: instructions are stored as little-endian 16-bit parcels regardless of the memory system's endianness, so the bits that determine the length are always in the byte that is read first.</figcaption>
+    </figure>
+
+    <div class="callout deep"><strong>The cost and payoff of giving up 2 bits</strong><p>Spending 2 of the 32 bits on length marking shrinks the space available to the base ISA accordingly. But it buys a lot. According to the spec's commentary, an implementation that does not support compressed instructions need not store the low 2 bits in its instruction cache, saving 6.25%. And because all of RV32I uses <b>less than one-eighth</b> of the 32-bit encoding space, the rest is left for standard and custom extensions.</p></div>
+    <div class="callout tip"><strong>0x00000000 is always an illegal instruction</strong><p>The specification defines any encoding whose low 16 bits are all zero as an illegal instruction. That lets software write a 0 wherever it wants to “guarantee an exception right here.” The ILEN-bit encoding with all bits set to 1 is illegal as well. These two values are what you typically read from erased memory, a disconnected bus, or unprogrammed flash.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="formats">
+    <h2>Six Formats: R, I, S, B, U, J</h2>
+    <p>The specification describes the base ISA formats as <b>four core formats (R, I, S, U)</b> plus <b>two variants (B, J)</b> that differ only in how they handle the immediate. The names come from their uses: <b>R</b>egister (register-to-register operations), <b>I</b>mmediate (immediate arithmetic and loads), <b>S</b>tore, <b>B</b>ranch, <b>U</b>pper immediate, and <b>J</b>ump.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 406" role="img" aria-label="Bit layouts of the six instruction formats">
+<line x1="239" y1="27" x2="239" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="27" x2="367" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="74" x2="239" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="74" x2="367" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="124" x2="239" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="124" x2="367" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="174" x2="239" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="174" x2="367" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="224" x2="239" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="224" x2="367" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="274" x2="239" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="274" x2="367" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="324" x2="239" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="367" y1="324" x2="367" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="27" x2="367" y2="27" stroke="var(--teal)" stroke-width="2"/>
+<line x1="239" y1="334" x2="367" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="27" x2="369" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="27" x2="497" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="74" x2="369" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="74" x2="497" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="124" x2="369" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="124" x2="497" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="174" x2="369" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="174" x2="497" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="224" x2="369" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="224" x2="497" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="274" x2="369" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="274" x2="497" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="324" x2="369" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="497" y1="324" x2="497" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="27" x2="497" y2="27" stroke="var(--teal)" stroke-width="2"/>
+<line x1="369" y1="334" x2="497" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="27" x2="577" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="27" x2="705" y2="34" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="74" x2="577" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="74" x2="705" y2="84" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="124" x2="577" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="124" x2="705" y2="134" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="174" x2="577" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="174" x2="705" y2="184" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="224" x2="577" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="224" x2="705" y2="234" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="274" x2="577" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="274" x2="705" y2="284" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="324" x2="577" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="705" y1="324" x2="705" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="27" x2="705" y2="27" stroke="var(--teal)" stroke-width="2"/>
+<line x1="577" y1="334" x2="705" y2="334" stroke="var(--teal)" stroke-width="2"/>
+<text x="69.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">31</text>
+<text x="225.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">25</text>
+<text x="251.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">24</text>
+<text x="355.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">20</text>
+<text x="381.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">19</text>
+<text x="485.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">15</text>
+<text x="511.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">14</text>
+<text x="563.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">12</text>
+<text x="589.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">11</text>
+<text x="693.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">7</text>
+<text x="719.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">6</text>
+<text x="875.0" y="20" text-anchor="middle" class="t-faint" style="font-size:11px">0</text>
+<text x="28.0" y="61.0" text-anchor="middle" class="t t-bold" style="font-size:19px">R</text>
+<rect x="56" y="34" width="182" height="40" rx="5" class="f-violet-soft"/>
+<text x="147.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">funct7</text>
+<rect x="238" y="34" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="303.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs2</text>
+<rect x="368" y="34" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="433.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs1</text>
+<rect x="498" y="34" width="78" height="40" rx="5" class="f-violet-soft"/>
+<text x="537.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">funct3</text>
+<rect x="576" y="34" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="641.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">rd</text>
+<rect x="706" y="34" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="59.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<text x="28.0" y="111.0" text-anchor="middle" class="t t-bold" style="font-size:19px">I</text>
+<rect x="56" y="84" width="312" height="40" rx="5" class="f-gold-soft"/>
+<text x="212.0" y="109.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[11:0]</text>
+<rect x="368" y="84" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="433.0" y="109.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs1</text>
+<rect x="498" y="84" width="78" height="40" rx="5" class="f-violet-soft"/>
+<text x="537.0" y="109.0" text-anchor="middle" class="t-mono" style="font-size:13px">funct3</text>
+<rect x="576" y="84" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="641.0" y="109.0" text-anchor="middle" class="t-mono" style="font-size:13px">rd</text>
+<rect x="706" y="84" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="109.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<text x="28.0" y="161.0" text-anchor="middle" class="t t-bold" style="font-size:19px">S</text>
+<rect x="56" y="134" width="182" height="40" rx="5" class="f-gold-soft"/>
+<text x="147.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[11:5]</text>
+<rect x="238" y="134" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="303.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs2</text>
+<rect x="368" y="134" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="433.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs1</text>
+<rect x="498" y="134" width="78" height="40" rx="5" class="f-violet-soft"/>
+<text x="537.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">funct3</text>
+<rect x="576" y="134" width="130" height="40" rx="5" class="f-gold-soft"/>
+<text x="641.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[4:0]</text>
+<rect x="706" y="134" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="159.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<text x="28.0" y="211.0" text-anchor="middle" class="t t-bold" style="font-size:19px">B</text>
+<rect x="56" y="184" width="26" height="40" rx="5" class="f-gold-soft"/>
+<text x="69.0" y="201.0" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="69.0" y="214.0" text-anchor="middle" class="t-mono" style="font-size:10px">[12]</text>
+<rect x="82" y="184" width="156" height="40" rx="5" class="f-gold-soft"/>
+<text x="160.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[10:5]</text>
+<rect x="238" y="184" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="303.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs2</text>
+<rect x="368" y="184" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="433.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">rs1</text>
+<rect x="498" y="184" width="78" height="40" rx="5" class="f-violet-soft"/>
+<text x="537.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">funct3</text>
+<rect x="576" y="184" width="104" height="40" rx="5" class="f-gold-soft"/>
+<text x="628.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[4:1]</text>
+<rect x="680" y="184" width="26" height="40" rx="5" class="f-gold-soft"/>
+<text x="693.0" y="201.0" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="693.0" y="214.0" text-anchor="middle" class="t-mono" style="font-size:10px">[11]</text>
+<rect x="706" y="184" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="209.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<text x="28.0" y="261.0" text-anchor="middle" class="t t-bold" style="font-size:19px">U</text>
+<rect x="56" y="234" width="520" height="40" rx="5" class="f-gold-soft"/>
+<text x="316.0" y="259.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[31:12]</text>
+<rect x="576" y="234" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="641.0" y="259.0" text-anchor="middle" class="t-mono" style="font-size:13px">rd</text>
+<rect x="706" y="234" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="259.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<text x="28.0" y="311.0" text-anchor="middle" class="t t-bold" style="font-size:19px">J</text>
+<rect x="56" y="284" width="26" height="40" rx="5" class="f-gold-soft"/>
+<text x="69.0" y="301.0" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="69.0" y="314.0" text-anchor="middle" class="t-mono" style="font-size:10px">[20]</text>
+<rect x="82" y="284" width="260" height="40" rx="5" class="f-gold-soft"/>
+<text x="212.0" y="309.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[10:1]</text>
+<rect x="342" y="284" width="26" height="40" rx="5" class="f-gold-soft"/>
+<text x="355.0" y="301.0" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="355.0" y="314.0" text-anchor="middle" class="t-mono" style="font-size:10px">[11]</text>
+<rect x="368" y="284" width="208" height="40" rx="5" class="f-gold-soft"/>
+<text x="472.0" y="309.0" text-anchor="middle" class="t-mono" style="font-size:13px">imm[19:12]</text>
+<rect x="576" y="284" width="130" height="40" rx="5" class="f-teal-soft"/>
+<text x="641.0" y="309.0" text-anchor="middle" class="t-mono" style="font-size:13px">rd</text>
+<rect x="706" y="284" width="182" height="40" rx="5" class="f-accent-soft"/>
+<text x="797.0" y="309.0" text-anchor="middle" class="t-mono" style="font-size:13px">opcode</text>
+<rect x="56" y="345" width="16" height="16" rx="4" class="f-accent-soft"/>
+<text x="78" y="358" class="t-dim">opcode</text>
+<rect x="206" y="345" width="16" height="16" rx="4" class="f-teal-soft"/>
+<text x="228" y="358" class="t-dim">register number</text>
+<rect x="356" y="345" width="16" height="16" rx="4" class="f-violet-soft"/>
+<text x="378" y="358" class="t-dim">funct (selects op)</text>
+<rect x="506" y="345" width="16" height="16" rx="4" class="f-gold-soft"/>
+<text x="528" y="358" class="t-dim">immediate</text>
+<text x="56" y="386" class="t-teal" style="font-size:12.5px">Teal brackets: rs2 · rs1 · rd occupy the same bit positions in every format</text>
+</svg></div>
+      <figcaption><b>Figure 4-2.</b> The six RV32I instruction formats. The numbers on top are bit positions. In the immediate fields, <code>imm[x]</code> does not mean “bit x of the instruction” but <b>bit x of the immediate being built</b> (the same notation as the spec's figures). The opcode is always the bottom 7 bits, funct3 is always at [14:12], and the register-number fields (teal) never move, whatever the format.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Format</th><th>Contains</th><th>Instructions (RV32I)</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><b>R</b></td><td>rd, rs1, rs2, funct3, funct7</td><td>add, sub, sll, slt, sltu, xor, srl, sra, or, and</td><td><code>add a0, a1, a2</code></td></tr>
+        <tr><td><b>I</b></td><td>rd, rs1, 12-bit immediate, funct3</td><td>addi and other immediate arithmetic, shifts (shamt in the immediate field), loads lb…lhu, jalr, fence, ecall, ebreak</td><td><code>lw a0, 8(sp)</code></td></tr>
+        <tr><td><b>S</b></td><td>rs1, rs2, 12-bit immediate (split in two), funct3</td><td>sb, sh, sw</td><td><code>sw a0, 8(sp)</code></td></tr>
+        <tr><td><b>B</b></td><td>rs1, rs2, 13-bit offset (even), funct3</td><td>beq, bne, blt, bge, bltu, bgeu</td><td><code>beq a0, zero, loop</code></td></tr>
+        <tr><td><b>U</b></td><td>rd, upper 20-bit immediate</td><td>lui, auipc</td><td><code>lui a0, 0x12345</code></td></tr>
+        <tr><td><b>J</b></td><td>rd, 21-bit offset (even)</td><td>jal</td><td><code>jal ra, func</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Decoding One Instruction by Hand</h3>
+    <p>Let's fill <code>add a0, a1, a2</code> into the R format. a0, a1, and a2 are registers x10, x11, and x12 (<a href="registers.html">Chapter 3</a>); the opcode of add is <code>0110011</code> (OP), and funct3 and funct7 are both 0.</p>
+    <div class="scroll-x" style="overflow-x:auto"><div class="bitfield" style="min-width:560px">
+      <div class="field function" style="flex-grow:7"><div class="range"><span>31</span><span>25</span></div><div class="name">funct7</div><div class="value">0000000</div></div>
+      <div class="field register" style="flex-grow:5"><div class="range"><span>24</span><span>20</span></div><div class="name">rs2 = 12</div><div class="value">01100</div></div>
+      <div class="field register" style="flex-grow:5"><div class="range"><span>19</span><span>15</span></div><div class="name">rs1 = 11</div><div class="value">01011</div></div>
+      <div class="field function" style="flex-grow:3"><div class="range"><span>14</span><span>12</span></div><div class="name">f3</div><div class="value">000</div></div>
+      <div class="field register" style="flex-grow:5"><div class="range"><span>11</span><span>7</span></div><div class="name">rd = 10</div><div class="value">01010</div></div>
+      <div class="field opcode" style="flex-grow:7"><div class="range"><span>6</span><span>0</span></div><div class="name">OP</div><div class="value">0110011</div></div>
+    </div></div>
+    <p>Concatenating the bits gives <code>0000 0000 1100 0101 1000 0101 0011 0011</code>, or <code>0x00c58533</code> in hexadecimal. Most of what an assembler does is filling in fields like this. You can fill in other instructions yourself with the <a href="#encoder-lab">encoder simulator</a> in the middle of this chapter.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="register-fields">
+    <h2>Why the Register Fields Are Fixed</h2>
+    <p>The neat vertical alignment of the teal fields in Figure 4-2 is no accident. The specification insists that <b>rs1, rs2, and rd sit in the same place in every format</b>. The reason lies in the hardware's timing. Once the CPU receives an instruction, it must read the operands from the register file as early as possible to move on to the next step (execution). If rs1 were in a different place in each format, the CPU could choose which bits to use as the register number only <b>after</b> decoding the opcode to learn the format. Decoding and register reading would run back to back, in series.</p>
+    <p>In RISC-V, the CPU trusts that inst[19:15] is rs1 and inst[24:20] is rs2 without knowing the format, and <b>just reads the registers right away</b>. For an instruction with no rs2, such as an I-format one, it ends up reading some unrelated register using immediate bits, but that does not matter. Once decoding finishes, the value is simply not used. This way, <b>decoding, register reading, and sign extension</b> all start in parallel within the same clock cycle.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 380" role="img" aria-label="Instruction bits flowing simultaneously to the decoder, the register file, and the immediate generator">
+        <defs>
+          <marker id="decode-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <path id="decode-path-sign" d="M52.5 74 V160"/>
+          <path id="decode-path-rs2" d="M277.5 74 V160"/>
+          <path id="decode-path-rs1" d="M402.5 74 V160"/>
+          <path id="decode-path-opcode" d="M752.5 74 V160"/>
+        </defs>
+        <g>
+          <text x="52.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">31</text>
+          <text x="77.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">30</text>
+          <text x="202.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">25</text>
+          <text x="227.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">24</text>
+          <text x="327.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">20</text>
+          <text x="352.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">19</text>
+          <text x="452.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">15</text>
+          <text x="477.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">14</text>
+          <text x="527.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">12</text>
+          <text x="552.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">11</text>
+          <text x="652.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">7</text>
+          <text x="677.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">6</text>
+          <text x="827.5" y="22" text-anchor="middle" class="t-faint" style="font-size:10.5px">0</text>
+          <rect x="40" y="30" width="25" height="44" rx="5" class="f-gold-soft"/><text x="52.5" y="57" text-anchor="middle" class="t-mono" style="font-size:12px">±</text>
+          <rect x="65" y="30" width="150" height="44" rx="5" class="f-surface"/><text x="140" y="57" text-anchor="middle" class="t-mono">imm · funct7</text>
+          <rect x="215" y="30" width="125" height="44" rx="5" class="f-teal-soft"/><text x="277.5" y="57" text-anchor="middle" class="t-mono">rs2</text>
+          <rect x="340" y="30" width="125" height="44" rx="5" class="f-teal-soft"/><text x="402.5" y="57" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="465" y="30" width="75" height="44" rx="5" class="f-violet-soft"/><text x="502.5" y="57" text-anchor="middle" class="t-mono">funct3</text>
+          <rect x="540" y="30" width="125" height="44" rx="5" class="f-teal-soft"/><text x="602.5" y="57" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="665" y="30" width="175" height="44" rx="5" class="f-accent-soft"/><text x="752.5" y="57" text-anchor="middle" class="t-mono">opcode</text>
+          <text x="602.5" y="96" text-anchor="middle" class="t-faint">rd is used when writing the result</text>
+        </g>
+        <!-- Lines that carry bits in parallel -->
+        <use href="#decode-path-sign" class="s-gold flow-dash" marker-end="url(#decode-arrow)"/>
+        <path d="M140 74 V160" class="s-line flow-dash" marker-end="url(#decode-arrow)"/>
+        <use href="#decode-path-rs2" class="s-accent flow-dash" marker-end="url(#decode-arrow)"/>
+        <use href="#decode-path-rs1" class="s-accent flow-dash" marker-end="url(#decode-arrow)"/>
+        <path d="M502.5 74 V120 H560 V160" class="s-line flow-dash" marker-end="url(#decode-arrow)"/>
+        <use href="#decode-path-opcode" class="s-accent flow-dash" marker-end="url(#decode-arrow)"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.2s" repeatCount="indefinite"><mpath href="#decode-path-sign"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.2s" repeatCount="indefinite"><mpath href="#decode-path-rs2"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.2s" repeatCount="indefinite"><mpath href="#decode-path-rs1"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.2s" repeatCount="indefinite"><mpath href="#decode-path-opcode"/></animateMotion></circle>
+        <!-- The three blocks -->
+        <rect x="10" y="164" width="175" height="70" rx="12" class="f-gold-soft"/>
+        <text x="97.5" y="194" text-anchor="middle" class="t t-bold">Immediate gen.</text>
+        <text x="97.5" y="216" text-anchor="middle" class="t-dim">sign-ext. from inst[31]</text>
+        <rect x="210" y="164" width="280" height="70" rx="12" class="f-teal-soft"/>
+        <text x="350" y="194" text-anchor="middle" class="t t-bold">Register file read</text>
+        <text x="350" y="216" text-anchor="middle" class="t-dim">read directly by rs1/rs2 number</text>
+        <rect x="515" y="164" width="355" height="70" rx="12" class="f-accent-soft"/>
+        <text x="692.5" y="194" text-anchor="middle" class="t t-bold">Decoder</text>
+        <text x="692.5" y="216" text-anchor="middle" class="t-dim">opcode · funct3 · funct7 → which instruction?</text>
+        <!-- Same clock cycle -->
+        <rect x="10" y="252" width="860" height="28" rx="8" class="f-surface"/>
+        <text x="440" y="271" text-anchor="middle" class="t-dim">↑ All three start in the same clock cycle. Registers are read before the format is known.</text>
+        <path d="M97.5 280 L330 318" class="s-line flow-dash" marker-end="url(#decode-arrow)"/>
+        <path d="M350 280 L420 318" class="s-line flow-dash" marker-end="url(#decode-arrow)"/>
+        <path d="M692.5 280 L540 318" class="s-line flow-dash" marker-end="url(#decode-arrow)"/>
+        <rect x="290" y="320" width="300" height="50" rx="12" class="f-elev"/>
+        <text x="440" y="342" text-anchor="middle" class="t t-bold">Execute (ALU)</text>
+        <text x="440" y="361" text-anchor="middle" class="t-faint">picks only the values the decode needs</text>
+      </svg></div>
+      <figcaption><b>Figure 4-3.</b> When an instruction arrives, the rs1/rs2 fields go straight to the register file regardless of format, the sign bit inst[31] goes to the immediate generator, and the opcode and funct fields go to the decoder, all <b>at the same time</b> (gold dots). Had the register numbers and the sign bit moved around between formats, everything would have had to wait for decoding to finish.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Decoding register specifiers is usually on the critical paths in implementations, and so the instruction format was chosen to keep all register specifiers at the same position in all formats at the expense of having to move immediate bits across formats …”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I · Base Instruction Formats</a> — an admission that the price of keeping the register fields in place is that the immediate bits have to move between formats. That price is the subject of the next two sections.</p></div>
+
+    <div class="callout history"><strong>Compared with MIPS</strong><p>In MIPS, the R format puts the destination register in rd (bits 15–11), but the I format puts the destination in rt (bits 20–16). So MIPS hardware needed a multiplexer, controlled by the opcode, to pick “which field holds this instruction's destination.” RISC-V removed that choice entirely by always placing rd at inst[11:7].</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="immediates">
+    <h2>Immediates: The Sign Bit Is Always inst[31]</h2>
+    <p>A constant embedded in an instruction is called an <span class="term">immediate</span><span class="english">(immediate value)</span>. RISC-V immediates follow two big rules. First, except for the 5-bit immediates of the CSR instructions, <b>every immediate is sign-extended</b>. There is no MIPS-style split where some instructions zero-extend and others sign-extend. Second, <b>the sign bit is inst[31] in every format</b>.</p>
+    <p>The upper twenty-odd bits of a 32-bit immediate are all copies of the sign bit. Because the sign bit's position is fixed, the hardware can fan out the single wire inst[31] across all the upper bits even before the format is decoded. In RV64 this copy grows to 52 bits or more, which makes it even more important (<a href="rv64.html">Chapter 6</a>).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 382" role="img" aria-label="Table showing, for each format, which instruction bit supplies each bit of the immediate">
+<text x="56" y="16" class="t-dim" style="font-size:12px">Immediate bit positions imm[31] … imm[0]; each cell names the instruction bit inst[ ] that supplies it</text>
+<text x="69.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">31</text>
+<text x="95.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">30</text>
+<text x="225.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">25</text>
+<text x="251.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">24</text>
+<text x="329.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">21</text>
+<text x="355.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">20</text>
+<text x="381.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">19</text>
+<text x="563.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">12</text>
+<text x="589.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">11</text>
+<text x="615.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">10</text>
+<text x="745.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">5</text>
+<text x="771.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">4</text>
+<text x="849.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">1</text>
+<text x="875.0" y="40" text-anchor="middle" class="t-faint" style="font-size:11px">0</text>
+<text x="28.0" y="79.0" text-anchor="middle" class="t t-bold" style="font-size:19px">I</text>
+<rect x="57" y="52" width="544" height="40" rx="5" class="f-gold-soft"/>
+<text x="329.0" y="77.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[31] — sign extension</text>
+<rect x="603" y="52" width="154" height="40" rx="5" class="f-violet-soft"/>
+<text x="680.0" y="77.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[30:25]</text>
+<rect x="759" y="52" width="102" height="40" rx="5" class="f-teal-soft"/>
+<text x="810.0" y="77.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[24:21]</text>
+<rect x="863" y="52" width="24" height="40" rx="5" class="f-accent-soft"/>
+<text x="875.0" y="77.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">20</text>
+<text x="28.0" y="129.0" text-anchor="middle" class="t t-bold" style="font-size:19px">S</text>
+<rect x="57" y="102" width="544" height="40" rx="5" class="f-gold-soft"/>
+<text x="329.0" y="127.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[31] — sign extension</text>
+<rect x="603" y="102" width="154" height="40" rx="5" class="f-violet-soft"/>
+<text x="680.0" y="127.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[30:25]</text>
+<rect x="759" y="102" width="102" height="40" rx="5" class="f-warn-soft"/>
+<text x="810.0" y="127.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[11:8]</text>
+<rect x="863" y="102" width="24" height="40" rx="5" class="f-bad-soft"/>
+<text x="875.0" y="127.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">7</text>
+<text x="28.0" y="179.0" text-anchor="middle" class="t t-bold" style="font-size:19px">B</text>
+<rect x="57" y="152" width="518" height="40" rx="5" class="f-gold-soft"/>
+<text x="316.0" y="177.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[31] — sign extension</text>
+<rect x="577" y="152" width="24" height="40" rx="5" class="f-bad-soft"/>
+<text x="589.0" y="177.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">7</text>
+<rect x="603" y="152" width="154" height="40" rx="5" class="f-violet-soft"/>
+<text x="680.0" y="177.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[30:25]</text>
+<rect x="759" y="152" width="102" height="40" rx="5" class="f-warn-soft"/>
+<text x="810.0" y="177.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[11:8]</text>
+<rect x="863" y="152" width="24" height="40" rx="5" class="f-surface"/>
+<text x="875.0" y="177.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">0</text>
+<text x="28.0" y="229.0" text-anchor="middle" class="t t-bold" style="font-size:19px">J</text>
+<rect x="57" y="202" width="310" height="40" rx="5" class="f-gold-soft"/>
+<text x="212.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[31] — sign extension</text>
+<rect x="369" y="202" width="206" height="40" rx="5" class="f-ok-soft"/>
+<text x="472.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[19:12]</text>
+<rect x="577" y="202" width="24" height="40" rx="5" class="f-accent-soft"/>
+<text x="589.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">20</text>
+<rect x="603" y="202" width="154" height="40" rx="5" class="f-violet-soft"/>
+<text x="680.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[30:25]</text>
+<rect x="759" y="202" width="102" height="40" rx="5" class="f-teal-soft"/>
+<text x="810.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[24:21]</text>
+<rect x="863" y="202" width="24" height="40" rx="5" class="f-surface"/>
+<text x="875.0" y="227.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">0</text>
+<text x="28.0" y="279.0" text-anchor="middle" class="t t-bold" style="font-size:19px">U</text>
+<rect x="57" y="252" width="24" height="40" rx="5" class="f-gold-soft"/>
+<text x="69.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">31</text>
+<rect x="83" y="252" width="154" height="40" rx="5" class="f-violet-soft"/>
+<text x="160.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[30:25]</text>
+<rect x="239" y="252" width="102" height="40" rx="5" class="f-teal-soft"/>
+<text x="290.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[24:21]</text>
+<rect x="343" y="252" width="24" height="40" rx="5" class="f-accent-soft"/>
+<text x="355.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:11.5px">20</text>
+<rect x="369" y="252" width="206" height="40" rx="5" class="f-ok-soft"/>
+<text x="472.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:13px">inst[19:12]</text>
+<rect x="577" y="252" width="310" height="40" rx="5" class="f-surface"/>
+<text x="732.0" y="277.0" text-anchor="middle" class="t-mono" style="font-size:13px">0</text>
+<rect x="56" y="311" width="16" height="16" rx="4" class="f-gold-soft"/>
+<text x="78" y="324" class="t-dim t-mono" style="font-size:12.5px">inst[31] sign</text>
+<rect x="246" y="311" width="16" height="16" rx="4" class="f-violet-soft"/>
+<text x="268" y="324" class="t-dim t-mono" style="font-size:12.5px">inst[30:25]</text>
+<rect x="436" y="311" width="16" height="16" rx="4" class="f-teal-soft"/>
+<text x="458" y="324" class="t-dim t-mono" style="font-size:12.5px">inst[24:21]</text>
+<rect x="626" y="311" width="16" height="16" rx="4" class="f-accent-soft"/>
+<text x="648" y="324" class="t-dim t-mono" style="font-size:12.5px">inst[20]</text>
+<rect x="56" y="339" width="16" height="16" rx="4" class="f-ok-soft"/>
+<text x="78" y="352" class="t-dim t-mono" style="font-size:12.5px">inst[19:12]</text>
+<rect x="246" y="339" width="16" height="16" rx="4" class="f-warn-soft"/>
+<text x="268" y="352" class="t-dim t-mono" style="font-size:12.5px">inst[11:8]</text>
+<rect x="436" y="339" width="16" height="16" rx="4" class="f-bad-soft"/>
+<text x="458" y="352" class="t-dim t-mono" style="font-size:12.5px">inst[7]</text>
+<rect x="626" y="339" width="16" height="16" rx="4" class="f-surface"/>
+<text x="648" y="352" class="t-dim t-mono" style="font-size:12.5px">constant 0</text>
+</svg></div>
+      <figcaption><b>Figure 4-4.</b> Which instruction bit supplies each bit of the 32-bit immediate produced by the five formats (the spec's “Types of immediate produced by RISC-V instructions” figure, redrawn in color). <b>Read it column by column</b> and the key point appears: apart from U, imm[10:5] always comes from inst[30:25]; imm[19:12] comes from the same inst[19:12] in both U and J; and all of the gold sign extension comes from the single bit inst[31]. Most immediate bits have only two or three possible sources.</figcaption>
+    </figure>
+
+    <p>Going through Figure 4-4 one column at a time, you can count how many candidates the hardware must choose from to produce each immediate bit. For example, imm[0] comes from inst[20] in I, from inst[7] in S, and is the constant 0 in B, U, and J, so it has three candidates. That count is exactly the <b>number of multiplexer inputs</b> inside the immediate generator. Fewer candidates mean a smaller circuit, and fewer destinations for each instruction bit (lower fan-out).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 260" role="img" aria-label="Comparison of the number of multiplexer inputs needed for each immediate bit">
+<line x1="56" y1="144" x2="888" y2="144" stroke="var(--grid)"/>
+<text x="48" y="148" text-anchor="end" class="t-faint" style="font-size:11px">1</text>
+<line x1="56" y1="118" x2="888" y2="118" stroke="var(--grid)"/>
+<text x="48" y="122" text-anchor="end" class="t-faint" style="font-size:11px">2</text>
+<line x1="56" y1="92" x2="888" y2="92" stroke="var(--grid)"/>
+<text x="48" y="96" text-anchor="end" class="t-faint" style="font-size:11px">3</text>
+<line x1="56" y1="66" x2="888" y2="66" stroke="var(--grid)"/>
+<text x="48" y="70" text-anchor="end" class="t-faint" style="font-size:11px">4</text>
+<line x1="56" y1="40" x2="888" y2="40" stroke="var(--grid)"/>
+<text x="48" y="44" text-anchor="end" class="t-faint" style="font-size:11px">5</text>
+<line x1="56" y1="170" x2="888" y2="170" class="s-line"/>
+<rect x="865" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="875" y="92" width="9" height="78" rx="2" class="f-accent"/>
+<rect x="839" y="40" width="9" height="130" rx="2" class="f-bad-soft"/>
+<rect x="849" y="92" width="9" height="78" rx="2" class="f-accent"/>
+<rect x="813" y="40" width="9" height="130" rx="2" class="f-bad-soft"/>
+<rect x="823" y="92" width="9" height="78" rx="2" class="f-accent"/>
+<rect x="787" y="40" width="9" height="130" rx="2" class="f-bad-soft"/>
+<rect x="797" y="92" width="9" height="78" rx="2" class="f-accent"/>
+<rect x="761" y="40" width="9" height="130" rx="2" class="f-bad-soft"/>
+<rect x="771" y="92" width="9" height="78" rx="2" class="f-accent"/>
+<rect x="735" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="745" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="709" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="719" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="683" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="693" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="657" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="667" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="631" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="641" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="605" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="615" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="579" y="66" width="9" height="104" rx="2" class="f-bad-soft"/>
+<rect x="589" y="66" width="9" height="104" rx="2" class="f-accent"/>
+<rect x="553" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="563" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="527" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="537" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="501" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="511" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="475" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="485" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="449" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="459" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="423" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="433" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="397" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="407" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="371" y="92" width="9" height="78" rx="2" class="f-bad-soft"/>
+<rect x="381" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="345" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="355" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="319" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="329" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="293" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="303" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="267" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="277" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="241" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="251" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="215" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="225" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="189" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="199" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="163" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="173" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="137" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="147" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="111" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="121" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="85" y="118" width="9" height="52" rx="2" class="f-bad-soft"/>
+<rect x="95" y="118" width="9" height="52" rx="2" class="f-accent"/>
+<rect x="59" y="144" width="9" height="26" rx="2" class="f-bad-soft"/>
+<rect x="69" y="144" width="9" height="26" rx="2" class="f-accent"/>
+<text x="69.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">31</text>
+<text x="355.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">20</text>
+<text x="563.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">12</text>
+<text x="589.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">11</text>
+<text x="745.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">5</text>
+<text x="771.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">4</text>
+<text x="849.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">1</text>
+<text x="875.0" y="186" text-anchor="middle" class="t-faint" style="font-size:11px">0</text>
+<text x="472.0" y="204" text-anchor="middle" class="t-dim" style="font-size:12px">Immediate bit number (distinct inputs that can feed that bit, across all five formats I·S·B·U·J)</text>
+<rect x="56" y="221" width="16" height="16" rx="3" class="f-accent"/>
+<text x="78" y="234" class="t">Actual RISC-V layout — 70 inputs total</text>
+<rect x="456" y="221" width="16" height="16" rx="3" class="f-bad-soft"/>
+<text x="478" y="234" class="t">Hypothetical B·J = S·U shifted by one — 98 total</text>
+<text x="56" y="22" class="t-dim" style="font-size:12px">Inputs</text>
+</svg></div>
+      <figcaption><b>Figure 4-5.</b> The number of distinct inputs that can feed each immediate bit. Blue bars are the actual RISC-V layout; red bars are what you get if B and J use the “common-sense” layout of taking the S and U immediates wholesale and shifting them left by one. Even in this book's simple counting model, the total number of inputs differs, 70 versus 98. The spec's commentary says that, measured on real circuits, the fan-out and multiplexer cost is reduced “by around a factor of 2.”</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Sign extension is one of the most critical operations on immediates (particularly for XLEN&gt;32), and in RISC-V the sign bit for all immediates is always held in bit 31 of the instruction to allow sign extension to proceed in parallel with instruction decoding.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I · Immediate Encoding Variants</a></p></div>
+
+    <div class="callout tip"><strong>The 12-bit + 20-bit asymmetry</strong><p>Ordinary instructions have 12-bit immediates; only <code>lui</code> and <code>auipc</code> have 20 bits. The spec justifies this with the observation that “the immediates in real programs are mostly either very small or need all XLEN bits.” Small values fit in 12 bits, and large ones need two instructions anyway, so the designers chose to shrink the ordinary immediate and widen the opcode space instead.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="scramble">
+    <h2>B and J Formats: Unscrambling the Bits</h2>
+    <p>The B format is the most baffling at first sight. <code>imm[12|10:5]</code> … <code>imm[4:1|11]</code> — why is bit 11 tacked on at the very end? The answer: <b>to minimize the difference from the S format</b>.</p>
+    <p>A branch offset is always a multiple of 2 (because instructions are placed in units of at least 16 bits). So imm[0] is always 0 and need not be encoded. With that bit saved, the same 12-bit field as the S format can represent imm[12:1], a range of ±4 KiB. The obvious approach is “take the S format's 12-bit value and shift it left by one in hardware.” But then every immediate bit of S and B <b>would be off by one position</b>. Instead, RISC-V keeps the bits exactly where S has them and puts <b>imm[11]</b> into the single position inst[7], which holds imm[0] in S.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 330" role="img" aria-label="Comparison of the immediate bits of the S format, the B format, and a hypothetical simple B format">
+        <g class="t-faint" style="font-size:10.5px">
+          <text x="72.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">31</text>
+          <text x="97.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">30</text>
+          <text x="222.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">25</text>
+          <text x="247.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">24</text>
+          <text x="472.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">15</text>
+          <text x="497.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">14</text>
+          <text x="547.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">12</text>
+          <text x="572.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">11</text>
+          <text x="647.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">8</text>
+          <text x="672.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">7</text>
+          <text x="697.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">6</text>
+          <text x="847.5" y="26" text-anchor="middle" class="t-faint" style="font-size:10.5px">0</text>
+        </g>
+        <!-- S format -->
+        <text x="30" y="68" text-anchor="middle" class="t t-bold" style="font-size:19px">S</text>
+        <rect x="60" y="40" width="25" height="44" rx="4" class="f-gold-soft"/><text x="72.5" y="59" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="72.5" y="72" text-anchor="middle" class="t-mono" style="font-size:10px">[11]</text>
+        <rect x="85" y="40" width="150" height="44" rx="4" class="f-gold-soft"/><text x="160" y="67" text-anchor="middle" class="t-mono">imm[10:5]</text>
+        <rect x="235" y="40" width="250" height="44" rx="4" class="f-teal-soft"/><text x="360" y="67" text-anchor="middle" class="t-mono">rs2 · rs1</text>
+        <rect x="485" y="40" width="75" height="44" rx="4" class="f-violet-soft"/><text x="522.5" y="67" text-anchor="middle" class="t-mono">funct3</text>
+        <rect x="560" y="40" width="100" height="44" rx="4" class="f-gold-soft"/><text x="610" y="67" text-anchor="middle" class="t-mono">imm[4:1]</text>
+        <rect x="660" y="40" width="25" height="44" rx="4" class="f-warn-soft blink-highlight"/><text x="672.5" y="59" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="672.5" y="72" text-anchor="middle" class="t-mono" style="font-size:10px">[0]</text>
+        <rect x="685" y="40" width="175" height="44" rx="4" class="f-accent-soft"/><text x="772.5" y="67" text-anchor="middle" class="t-mono">opcode</text>
+        <!-- Same / different markers -->
+        <text x="72.5" y="110" text-anchor="middle" class="t-ok" style="font-size:12px">sign</text>
+        <text x="160" y="110" text-anchor="middle" class="t-ok" style="font-size:18px">=</text>
+        <text x="360" y="110" text-anchor="middle" class="t-ok" style="font-size:18px">=</text>
+        <text x="522.5" y="110" text-anchor="middle" class="t-ok" style="font-size:18px">=</text>
+        <text x="610" y="110" text-anchor="middle" class="t-ok" style="font-size:18px">=</text>
+        <text x="672.5" y="110" text-anchor="middle" class="t-bad" style="font-size:18px">≠</text>
+        <!-- B format -->
+        <text x="30" y="152" text-anchor="middle" class="t t-bold" style="font-size:19px">B</text>
+        <rect x="60" y="124" width="25" height="44" rx="4" class="f-gold-soft"/><text x="72.5" y="143" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="72.5" y="156" text-anchor="middle" class="t-mono" style="font-size:10px">[12]</text>
+        <rect x="85" y="124" width="150" height="44" rx="4" class="f-gold-soft"/><text x="160" y="151" text-anchor="middle" class="t-mono">imm[10:5]</text>
+        <rect x="235" y="124" width="250" height="44" rx="4" class="f-teal-soft"/><text x="360" y="151" text-anchor="middle" class="t-mono">rs2 · rs1</text>
+        <rect x="485" y="124" width="75" height="44" rx="4" class="f-violet-soft"/><text x="522.5" y="151" text-anchor="middle" class="t-mono">funct3</text>
+        <rect x="560" y="124" width="100" height="44" rx="4" class="f-gold-soft"/><text x="610" y="151" text-anchor="middle" class="t-mono">imm[4:1]</text>
+        <rect x="660" y="124" width="25" height="44" rx="4" class="f-warn-soft blink-highlight"/><text x="672.5" y="143" text-anchor="middle" class="t-mono" style="font-size:10px">imm</text><text x="672.5" y="156" text-anchor="middle" class="t-mono" style="font-size:10px">[11]</text>
+        <rect x="685" y="124" width="175" height="44" rx="4" class="f-accent-soft"/><text x="772.5" y="151" text-anchor="middle" class="t-mono">opcode</text>
+        <text x="440" y="200" text-anchor="middle" class="t-dim">Real B: apart from the sign, only inst[7] changes meaning vs. S — <tspan class="t-bad">just one bit</tspan></text>
+        <!-- Hypothetical B format -->
+        <text x="30" y="264" text-anchor="middle" class="t t-bold" style="font-size:19px">B*</text>
+        <rect x="60" y="236" width="175" height="44" rx="4" class="f-bad-soft"/><text x="147.5" y="263" text-anchor="middle" class="t-mono">imm[12:6]</text>
+        <rect x="235" y="236" width="250" height="44" rx="4" class="f-teal-soft"/><text x="360" y="263" text-anchor="middle" class="t-mono">rs2 · rs1</text>
+        <rect x="485" y="236" width="75" height="44" rx="4" class="f-violet-soft"/><text x="522.5" y="263" text-anchor="middle" class="t-mono">funct3</text>
+        <rect x="560" y="236" width="125" height="44" rx="4" class="f-bad-soft"/><text x="622.5" y="263" text-anchor="middle" class="t-mono">imm[5:1]</text>
+        <rect x="685" y="236" width="175" height="44" rx="4" class="f-accent-soft"/><text x="772.5" y="263" text-anchor="middle" class="t-mono">opcode</text>
+        <text x="440" y="310" text-anchor="middle" class="t-dim">Hypothetical B*: S's 12 bits shifted by one — <tspan class="t-bad">all</tspan> 11 non-sign bits differ from S</text>
+      </svg></div>
+      <figcaption><b>Figure 4-6.</b> Apart from the sign bit inst[31], the S and B formats differ in the meaning of only one bit, inst[7] (the blinking cell): it is imm[0] in S and imm[11] in B. B* at the bottom is a hypothetical layout using the common “shift the immediate by one” approach, which would need a new connection for every single immediate bit.</figcaption>
+    </figure>
+
+    <p>The relationship between J and U is exactly the same. The U format uses inst[31:12] directly as imm[31:12] of the immediate. The J format must represent imm[20:1] in a 20-bit field, and it places <b>imm[19:12] in inst[19:12], the same as U</b>, and <b>imm[10:1] in inst[30:21], the same as the I format</b>. The remaining imm[11] goes to inst[20], where the I format keeps imm[0], and the sign bit imm[20] goes to inst[31]. As a result, the J format introduces almost no “new connections.”</p>
+    <p>The animation below shows the instruction bits flying into their places in the immediate. Each time a group moves, the description underneath tells you which other format uses exactly the same connection (that is, whether the hardware reuses wiring it already has).</p>
+
+    <div class="sim" id="unscramble-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Gathering the Immediate Bits</h3></div>
+      <div class="sim-view"><canvas id="unscramble-canvas" aria-label="Animation of instruction bits moving into their immediate positions"></canvas></div>
+      <div class="step-description" id="unscramble-description">Playing…</div>
+      <div class="sim-controls">
+        <div class="control"><span>Format</span><div class="segmented" id="unscramble-format"><button data-value="B" class="on">B (beq)</button><button data-value="J">J (jal)</button></div></div>
+        <div class="control"><span>Playback</span><div class="button-row"><button class="button primary" id="unscramble-toggle">Pause</button><button class="button" id="unscramble-restart">Restart</button><button class="button" id="unscramble-random">New offset</button></div></div>
+        <label class="control"><span>Speed <output id="unscramble-speed-output"></output></span><input type="range" id="unscramble-speed" min="25" max="200" step="25" value="100"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Offset (bytes)</span><span class="value" id="unscramble-offset">0</span></div>
+        <div class="stat"><span class="key">Instruction</span><span class="value" id="unscramble-word">0x00000000</span></div>
+        <div class="stat"><span class="key">Assembly</span><span class="value" id="unscramble-assembly">—</span></div>
+      </div>
+      <div class="sim-note">For B, confirm the explanation that of the four groups, <b>the only new connection is inst[7] → imm[11]</b>; all the others are connections that already exist in other formats. Switch to J and inst[19:12] <b>does not move at all</b>, because it sits in the same place as in the U format. Finally, imm[0] is filled with 0, and inst[31] is copied into the upper bits to sign-extend the value.</div>
+    </div>
+
+    <div class="callout warn"><strong>Inconvenient for humans</strong><p>The scrambled layout is a bit of a nuisance for people reading hex dumps by eye and for JIT compilers that generate machine code at run time. The spec acknowledges this, adding that the cost is negligible for static compilation and that the most common case, a “short forward branch,” has a simple encoding. Hardware decodes instructions billions of times, while an assembler encodes each one only once. RISC-V matched that asymmetry by putting the cost on the software side.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="opcode-map">
+    <h2>opcode, funct3, funct7: Three Steps to Select an Instruction</h2>
+    <p>The low 7 bits of a 32-bit instruction are the <span class="term">opcode</span><span class="english">(major opcode)</span>. Since the low 2 bits are fixed at <code>11</code>, only the five bits inst[6:2] actually choose anything, which gives 32 possibilities. The spec draws them as a 4×8 table with inst[6:5] as rows and inst[4:2] as columns.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 330" role="img" aria-label="Map of the major opcodes of 32-bit RISC-V instructions">
+<text x="492" y="20" text-anchor="middle" class="t-dim">inst[4:2] →</text>
+<text x="142.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">000</text>
+<text x="242.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">001</text>
+<text x="342.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">010</text>
+<text x="442.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">011</text>
+<text x="542.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">100</text>
+<text x="642.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">101</text>
+<text x="742.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">110</text>
+<text x="842.0" y="44" text-anchor="middle" class="t-mono" style="font-size:12.5px">111 (>32b)</text>
+<text x="14" y="44" class="t-dim" style="font-size:12px">inst[6:5] ↓</text>
+<text x="76" y="88.0" text-anchor="end" class="t-mono">00</text>
+<rect x="94" y="60" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="142.0" y="81" text-anchor="middle" class="t-accent" style="font-size:12.5px">LOAD</text>
+<text x="142.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x03</text>
+<rect x="194" y="60" width="96" height="46" rx="7" class="f-surface"/>
+<text x="242.0" y="81" text-anchor="middle" class="t-dim" style="font-size:12.5px">LOAD-FP</text>
+<text x="242.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x07</text>
+<rect x="294" y="60" width="96" height="46" rx="7" class="f-gold-soft"/>
+<text x="342.0" y="81" text-anchor="middle" class="t-gold" style="font-size:12.5px">custom-0</text>
+<text x="342.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x0b</text>
+<rect x="394" y="60" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="442.0" y="81" text-anchor="middle" class="t-accent" style="font-size:12.5px">MISC-MEM</text>
+<text x="442.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x0f</text>
+<rect x="494" y="60" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="542.0" y="81" text-anchor="middle" class="t-accent" style="font-size:12.5px">OP-IMM</text>
+<text x="542.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x13</text>
+<rect x="594" y="60" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="642.0" y="81" text-anchor="middle" class="t-accent" style="font-size:12.5px">AUIPC</text>
+<text x="642.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x17</text>
+<rect x="694" y="60" width="96" height="46" rx="7" class="f-teal-soft"/>
+<text x="742.0" y="81" text-anchor="middle" class="t-teal" style="font-size:12.5px">OP-IMM-32</text>
+<text x="742.0" y="98" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x1b</text>
+<rect x="794" y="60" width="96" height="46" rx="7" class="f-bg" stroke="var(--border)" stroke-dasharray="4 4"/>
+<text x="842.0" y="81" text-anchor="middle" class="t-faint" style="font-size:12.5px">reserved</text>
+<text x="76" y="138.0" text-anchor="end" class="t-mono">01</text>
+<rect x="94" y="110" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="142.0" y="131" text-anchor="middle" class="t-accent" style="font-size:12.5px">STORE</text>
+<text x="142.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x23</text>
+<rect x="194" y="110" width="96" height="46" rx="7" class="f-surface"/>
+<text x="242.0" y="131" text-anchor="middle" class="t-dim" style="font-size:12.5px">STORE-FP</text>
+<text x="242.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x27</text>
+<rect x="294" y="110" width="96" height="46" rx="7" class="f-gold-soft"/>
+<text x="342.0" y="131" text-anchor="middle" class="t-gold" style="font-size:12.5px">custom-1</text>
+<text x="342.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x2b</text>
+<rect x="394" y="110" width="96" height="46" rx="7" class="f-surface"/>
+<text x="442.0" y="131" text-anchor="middle" class="t-dim" style="font-size:12.5px">AMO</text>
+<text x="442.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x2f</text>
+<rect x="494" y="110" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="542.0" y="131" text-anchor="middle" class="t-accent" style="font-size:12.5px">OP</text>
+<text x="542.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x33</text>
+<rect x="594" y="110" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="642.0" y="131" text-anchor="middle" class="t-accent" style="font-size:12.5px">LUI</text>
+<text x="642.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x37</text>
+<rect x="694" y="110" width="96" height="46" rx="7" class="f-teal-soft"/>
+<text x="742.0" y="131" text-anchor="middle" class="t-teal" style="font-size:12.5px">OP-32</text>
+<text x="742.0" y="148" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x3b</text>
+<rect x="794" y="110" width="96" height="46" rx="7" class="f-bg" stroke="var(--border)" stroke-dasharray="4 4"/>
+<text x="842.0" y="131" text-anchor="middle" class="t-faint" style="font-size:12.5px">reserved</text>
+<text x="76" y="188.0" text-anchor="end" class="t-mono">10</text>
+<rect x="94" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="142.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">MADD</text>
+<text x="142.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x43</text>
+<rect x="194" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="242.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">MSUB</text>
+<text x="242.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x47</text>
+<rect x="294" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="342.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">NMSUB</text>
+<text x="342.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x4b</text>
+<rect x="394" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="442.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">NMADD</text>
+<text x="442.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x4f</text>
+<rect x="494" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="542.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">OP-FP</text>
+<text x="542.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x53</text>
+<rect x="594" y="160" width="96" height="46" rx="7" class="f-surface"/>
+<text x="642.0" y="181" text-anchor="middle" class="t-dim" style="font-size:12.5px">OP-V</text>
+<text x="642.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x57</text>
+<rect x="694" y="160" width="96" height="46" rx="7" class="f-gold-soft"/>
+<text x="742.0" y="181" text-anchor="middle" class="t-gold" style="font-size:12.5px">custom-2</text>
+<text x="742.0" y="198" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x5b</text>
+<rect x="794" y="160" width="96" height="46" rx="7" class="f-bg" stroke="var(--border)" stroke-dasharray="4 4"/>
+<text x="842.0" y="181" text-anchor="middle" class="t-faint" style="font-size:12.5px">reserved</text>
+<text x="76" y="238.0" text-anchor="end" class="t-mono">11</text>
+<rect x="94" y="210" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="142.0" y="231" text-anchor="middle" class="t-accent" style="font-size:12.5px">BRANCH</text>
+<text x="142.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x63</text>
+<rect x="194" y="210" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="242.0" y="231" text-anchor="middle" class="t-accent" style="font-size:12.5px">JALR</text>
+<text x="242.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x67</text>
+<rect x="294" y="210" width="96" height="46" rx="7" class="f-bg" stroke="var(--border)" stroke-dasharray="4 4"/>
+<text x="342.0" y="231" text-anchor="middle" class="t-faint" style="font-size:12.5px">reserved</text>
+<rect x="394" y="210" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="442.0" y="231" text-anchor="middle" class="t-accent" style="font-size:12.5px">JAL</text>
+<text x="442.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x6f</text>
+<rect x="494" y="210" width="96" height="46" rx="7" class="f-accent-soft"/>
+<text x="542.0" y="231" text-anchor="middle" class="t-accent" style="font-size:12.5px">SYSTEM</text>
+<text x="542.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x73</text>
+<rect x="594" y="210" width="96" height="46" rx="7" class="f-surface"/>
+<text x="642.0" y="231" text-anchor="middle" class="t-dim" style="font-size:12.5px">OP-VE</text>
+<text x="642.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x77</text>
+<rect x="694" y="210" width="96" height="46" rx="7" class="f-gold-soft"/>
+<text x="742.0" y="231" text-anchor="middle" class="t-gold" style="font-size:12.5px">custom-3</text>
+<text x="742.0" y="248" text-anchor="middle" class="t-faint t-mono" style="font-size:10.5px">0x7b</text>
+<rect x="794" y="210" width="96" height="46" rx="7" class="f-bg" stroke="var(--border)" stroke-dasharray="4 4"/>
+<text x="842.0" y="231" text-anchor="middle" class="t-faint" style="font-size:12.5px">reserved</text>
+<rect x="92" y="275" width="16" height="16" rx="4" class="f-accent-soft"/>
+<text x="114" y="288" class="t-dim">The 11 used by RV32I</text>
+<rect x="292" y="275" width="16" height="16" rx="4" class="f-teal-soft"/>
+<text x="314" y="288" class="t-dim">RV64I *W instructions</text>
+<rect x="492" y="275" width="16" height="16" rx="4" class="f-surface"/>
+<text x="514" y="288" class="t-dim">Other std. (F·A·V …)</text>
+<rect x="692" y="275" width="16" height="16" rx="4" class="f-gold-soft"/>
+<text x="714" y="288" class="t-dim">User custom-0~3</text>
+</svg></div>
+      <figcaption><b>Figure 4-7.</b> The RVG major opcode map (from the spec's “RISC-V base opcode map, inst[1:0]=11”). The number under each cell is the 7-bit opcode value including the low 2 bits <code>11</code>. All 40 RV32I instructions fit into the 11 blue cells. custom-0 through custom-3 are slots that standard extensions have promised never to use, which makes them a good home for a company's or lab's own instructions; the reserved cells belong to future standard extensions and should be avoided.</figcaption>
+    </figure>
+
+    <p>Once the opcode picks a broad group, <b>funct3</b> (inst[14:12]) picks the operation within it, and in the R format <b>funct7</b> (inst[31:25]) narrows it down once more. In RV32I funct7 actually takes only two values, <code>0000000</code> and <code>0100000</code>, which differ in <b>a single bit, inst[30]</b>. That one bit separates add from sub, srl from sra, and srli from srai. The adder can use inst[30] directly as the signal “invert the second operand and add 1,” and the shifter can use it as “fill the vacated bits with the sign.”</p>
+
+    <div class="table-wrap"><table class="compact instruction-table opcode-table">
+      <thead><tr><th>Instruction</th><th>Format</th><th>opcode</th><th>funct3</th><th>funct7 / imm[11:5]</th></tr></thead>
+      <tbody>
+        <tr><td>lui</td><td>U</td><td><code>0110111</code> LUI</td><td>—</td><td>—</td></tr>
+        <tr><td>auipc</td><td>U</td><td><code>0010111</code> AUIPC</td><td>—</td><td>—</td></tr>
+        <tr><td>jal</td><td>J</td><td><code>1101111</code> JAL</td><td>—</td><td>—</td></tr>
+        <tr><td>jalr</td><td>I</td><td><code>1100111</code> JALR</td><td><code>000</code></td><td>—</td></tr>
+        <tr><td>beq · bne · blt · bge · bltu · bgeu</td><td>B</td><td><code>1100011</code> BRANCH</td><td><code>000 001 100 101 110 111</code></td><td>—</td></tr>
+        <tr><td>lb · lh · lw · lbu · lhu</td><td>I</td><td><code>0000011</code> LOAD</td><td><code>000 001 010 100 101</code></td><td>—</td></tr>
+        <tr><td>sb · sh · sw</td><td>S</td><td><code>0100011</code> STORE</td><td><code>000 001 010</code></td><td>—</td></tr>
+        <tr><td>addi · slti · sltiu · xori · ori · andi</td><td>I</td><td><code>0010011</code> OP-IMM</td><td><code>000 010 011 100 110 111</code></td><td>—</td></tr>
+        <tr><td>slli</td><td>I</td><td><code>0010011</code> OP-IMM</td><td><code>001</code></td><td><code>0000000</code></td></tr>
+        <tr><td>srli · srai</td><td>I</td><td><code>0010011</code> OP-IMM</td><td><code>101 101</code></td><td><code>0000000 0100000</code></td></tr>
+        <tr><td>add · sub</td><td>R</td><td><code>0110011</code> OP</td><td><code>000 000</code></td><td><code>0000000 0100000</code></td></tr>
+        <tr><td>sll · slt · sltu · xor · or · and</td><td>R</td><td><code>0110011</code> OP</td><td><code>001 010 011 100 110 111</code></td><td><code>0000000</code></td></tr>
+        <tr><td>srl · sra</td><td>R</td><td><code>0110011</code> OP</td><td><code>101 101</code></td><td><code>0000000 0100000</code></td></tr>
+        <tr><td>fence</td><td>I</td><td><code>0001111</code> MISC-MEM</td><td><code>000</code></td><td>(fm·pred·succ)</td></tr>
+        <tr><td>ecall · ebreak</td><td>I</td><td><code>1110011</code> SYSTEM</td><td><code>000</code></td><td>imm = 0 / 1</td></tr>
+      </tbody>
+    </table></div>
+    <p>Counting the table gives 4 + 6 + 5 + 3 + 9 + 10 + 1 + 2 = <b>40</b>, matching the “40 unique RV32I instructions” the spec mentions. We will run each instruction and examine what it means in <a href="rv32i.html">Chapter 5</a>.</p>
+
+    <div class="callout tip"><strong>Shift immediates are a special case of the I format</strong><p>There is never a reason to shift a 32-bit value by more than 31 positions, so RV32I's slli, srli, and srai use only the low 5 bits of the I format's 12-bit immediate as the shift amount (shamt). The remaining upper 7 bits are used like the R format's funct7, so the kind of right shift is again chosen by inst[30]. In RV64, shamt grows to 6 bits (<a href="rv64.html">Chapter 6</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="encoder-lab">
+    <h2>Encoding and Decoding by Hand</h2>
+    <p>Now try it yourself. The first simulator does what an assembler does; the second does what the CPU's decoder does. If an immediate is out of range or a branch offset is odd, it reports an error just like an assembler.</p>
+
+    <div class="sim" id="encoder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Instruction Encoder</h3></div>
+      <div class="sim-pad">
+        <div class="encoder-assembly" id="encoder-assembly">add a0, a1, a2</div>
+        <div class="scroll-x" id="encoder-bitfield-wrap"><div class="bitfield" id="encoder-bitfield"></div></div>
+        <div class="binary-line" id="encoder-binary"></div>
+        <div class="message-error" id="encoder-error" hidden></div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Instruction</span><select id="encoder-instruction"></select></label>
+        <label class="control" id="encoder-rd-control"><span>rd</span><select id="encoder-rd"></select></label>
+        <label class="control" id="encoder-rs1-control"><span>rs1</span><select id="encoder-rs1"></select></label>
+        <label class="control" id="encoder-rs2-control"><span>rs2</span><select id="encoder-rs2"></select></label>
+        <label class="control" id="encoder-immediate-control"><span id="encoder-immediate-label">Immediate</span><input type="text" id="encoder-immediate" value="0" size="10" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Format</span><span class="value" id="encoder-format">R</span></div>
+        <div class="stat"><span class="key">Hex</span><span class="value" id="encoder-hex">0x00000000</span></div>
+        <div class="stat"><span class="key">Allowed immediate range</span><span class="value" id="encoder-range">—</span></div>
+      </div>
+      <div class="sim-note">Pick <code>beq</code> and try offsets of <code>-8</code>, <code>2048</code>, <code>4094</code>, <code>4096</code>, and <code>7</code>. Out-of-range or odd values produce an error. Also check that with <code>addi</code>, changing only rd changes only inst[11:7], and changing only rs1 changes only inst[19:15].</div>
+    </div>
+
+    <div class="sim" id="decoder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Instruction Decoder</h3></div>
+      <div class="sim-pad">
+        <div class="decoder-bits" id="decoder-bits" aria-label="Instruction bits. Click to toggle between 0 and 1"></div>
+        <div class="scroll-x"><div class="bitfield" id="decoder-bitfield"></div></div>
+        <div class="message-note" id="decoder-note" hidden></div>
+        <div class="table-wrap" style="margin-bottom:0"><table class="compact field-table">
+          <thead><tr><th>Field</th><th>Bits</th><th>Binary</th><th>Value</th><th>Meaning</th></tr></thead>
+          <tbody id="decoder-table"></tbody>
+        </table></div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Hex instruction</span><input type="text" id="decoder-hex" value="0x00c58533" size="12" spellcheck="false" autocomplete="off"></label>
+        <div class="control"><span>Random</span><div class="button-row"><button class="button primary" id="decoder-random">Random instruction</button></div></div>
+        <div class="control wide"><span>Examples</span><div class="example-row" id="decoder-examples"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Disassembly</span><span class="value" id="decoder-assembly">—</span></div>
+        <div class="stat"><span class="key">Format · opcode</span><span class="value" id="decoder-format">—</span></div>
+        <div class="stat"><span class="key">Assembled immediate</span><span class="value" id="decoder-immediate">—</span></div>
+      </div>
+      <div class="sim-note">Click the bits above to flip them one at a time. Changing inst[30] turns <code>add</code> into <code>sub</code>. Setting inst[0] to 0 makes it no longer a 32-bit instruction. Press <b>Random instruction</b> several times to see how the immediate is scattered differently in each format.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="constants">
+    <h2>Building 32-Bit Constants: lui + addi, and auipc</h2>
+    <p>A 12-bit immediate only covers −2048 to 2047. Larger constants take two instructions. <code>lui rd, imm20</code> places a 20-bit value in the upper 20 bits of the register and fills the low 12 bits with 0. Then <code>addi rd, rd, imm12</code> adds the low 12 bits. This is exactly what the assembler's <code>li</code> pseudoinstruction does.</p>
+    <p>There is one trap. <b>addi's immediate is sign-extended.</b> If the top bit of the low 12 bits (bit 11) is 1, addi treats it as negative, which effectively subtracts 4096 from the upper part. So in that case the upper value given to lui is <b>increased by 1</b> in advance. As formulas: upper = (value + 0x800) &gt;&gt; 12, lower = value − (upper &lt;&lt; 12).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 340" role="img" aria-label="Building 0x12345FFF: without correction the result is wrong; adding 1 to the upper part makes it right">
+        <defs><marker id="constant-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <text x="440" y="22" text-anchor="middle" class="t t-bold">Goal: a0 = 0x12345FFF</text>
+        <rect x="170" y="34" width="360" height="40" rx="8" class="f-gold-soft"/>
+        <text x="350" y="59" text-anchor="middle" class="t-mono">upper 20 bits 0x12345</text>
+        <rect x="530" y="34" width="180" height="40" rx="8" class="f-accent-soft"/>
+        <text x="620" y="59" text-anchor="middle" class="t-mono">low 12 bits 0xFFF</text>
+        <text x="620" y="96" text-anchor="middle" class="t-bad" style="font-size:13px">to addi, 0xFFF means −1</text>
+        <text x="225" y="126" text-anchor="middle" class="t-bad">① No correction</text>
+        <text x="655" y="126" text-anchor="middle" class="t-ok">② Upper +1 correction</text>
+        <g>
+          <rect x="60" y="138" width="330" height="36" rx="8" class="f-surface"/><text x="225" y="161" text-anchor="middle" class="t-mono">lui  a0, 0x12345</text>
+          <path d="M225 174 V184" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="60" y="186" width="330" height="36" rx="8" class="f-elev"/><text x="225" y="209" text-anchor="middle" class="t-mono">a0 = 0x12345000</text>
+          <path d="M225 222 V232" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="60" y="234" width="330" height="36" rx="8" class="f-surface"/><text x="225" y="257" text-anchor="middle" class="t-mono">addi a0, a0, -1</text>
+          <path d="M225 270 V280" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="60" y="282" width="330" height="40" rx="8" class="f-bad-soft"/><text x="225" y="307" text-anchor="middle" class="t-mono">a0 = 0x12344FFF ✗</text>
+        </g>
+        <g>
+          <rect x="490" y="138" width="330" height="36" rx="8" class="f-surface"/><text x="655" y="161" text-anchor="middle" class="t-mono">lui  a0, 0x12346</text>
+          <path d="M655 174 V184" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="490" y="186" width="330" height="36" rx="8" class="f-elev"/><text x="655" y="209" text-anchor="middle" class="t-mono">a0 = 0x12346000</text>
+          <path d="M655 222 V232" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="490" y="234" width="330" height="36" rx="8" class="f-surface"/><text x="655" y="257" text-anchor="middle" class="t-mono">addi a0, a0, -1</text>
+          <path d="M655 270 V280" class="s-line" marker-end="url(#constant-arrow)"/>
+          <rect x="490" y="282" width="330" height="40" rx="8" class="f-ok-soft"/><text x="655" y="307" text-anchor="middle" class="t-mono">a0 = 0x12345FFF ✓</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 4-8.</b> Building 0x12345FFF. Bit 11 of the low 12 bits 0xFFF is 1, so addi adds it as −1. Using the upper value as is leaves the result exactly 4096 (0x1000) short. Adding 1 to the upper part and doing lui with 0x12346 makes the result after adding −1 equal to the goal.</figcaption>
+    </figure>
+
+    <div class="sim" id="constant-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>32-Bit Constant Builder</h3></div>
+      <div class="sim-pad">
+        <div class="constant-steps" id="constant-steps"></div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Constant to build (decimal or 0x…)</span><input type="text" id="constant-input" value="0x12345FFF" size="14" spellcheck="false" autocomplete="off"></label>
+        <div class="control wide"><span>Examples</span><div class="example-row" id="constant-examples"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Instructions needed</span><span class="value" id="constant-count">2</span></div>
+        <div class="stat"><span class="key">lui immediate</span><span class="value" id="constant-upper">—</span></div>
+        <div class="stat"><span class="key">addi immediate</span><span class="value" id="constant-lower">—</span></div>
+        <div class="stat"><span class="key">Emulator check</span><span class="value" id="constant-verify">—</span></div>
+      </div>
+      <div class="sim-note">Try values whose low 12 bits sit on a boundary, such as <code>0x800</code>, <code>0x7FFFF800</code>, and <code>0xFFFFF000</code>. The +1 correction appears only when the top bit of the low 12 bits (underlined) is 1. The last field shows the result of actually running the same <code>li</code> on this book's RV32 emulator and checking that a0 matches the goal.</div>
+    </div>
+
+    <h3>auipc: Addresses Relative to pc</h3>
+    <p><code>auipc rd, imm20</code> (add upper immediate to pc) uses the same U format as lui, but after placing the 20-bit value in the upper bits, it <b>adds the address of the instruction itself (pc)</b>. Pair it with one more instruction that has a 12-bit immediate, and you can point anywhere within a 32-bit range of pc. Add an <code>addi</code> and you get an address (<code>la</code>); add a load or store and you read or write that address directly; add a <code>jalr</code> and you jump there (<code>call</code>). Because relative distances do not change no matter where in memory the program is loaded, it is the key tool for building <b>position-independent code</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 272" role="img" aria-label="Forming a pc-relative address with auipc and addi">
+        <defs><path id="auipc-motion-path" d="M140 170 Q420 50 700 170 Q664 236 628 170"/></defs>
+        <text x="440" y="22" text-anchor="middle" class="t-mono">la t0, msg   ⇒   auipc t0, 0x3   ;   addi t0, t0, -1584</text>
+        <line x1="40" y1="170" x2="840" y2="170" class="s-line"/>
+        <path d="M140 170 Q420 50 700 170" class="s-accent flow-dash"/>
+        <path d="M700 170 Q664 236 628 170" class="s-gold flow-dash"/>
+        <circle cx="140" cy="170" r="7" class="f-accent"/>
+        <circle cx="700" cy="170" r="6" fill="var(--bg-elev)" stroke="var(--accent)" stroke-width="2"/>
+        <circle cx="628" cy="170" r="7" class="f-gold pulse"/>
+        <text x="140" y="196" text-anchor="middle" class="t-mono">pc = 0x00010040</text>
+        <text x="620" y="196" text-anchor="end" class="t-mono">msg = 0x00012A10</text>
+        <text x="708" y="196" class="t-mono">0x00013040</text>
+        <text x="420" y="98" text-anchor="middle" class="t-accent">auipc: pc + (0x3 &lt;&lt; 12) = pc + 0x3000</text>
+        <text x="664" y="240" text-anchor="middle" class="t-gold">addi: −1584 (−0x630)</text>
+        <text x="40" y="240" class="t-faint">Offset 0x29D0: low 12 bits 0x9D0 have</text>
+        <text x="40" y="256" class="t-faint">bit 11 = 1 → upper 2 gets +1 → 3</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="4s" begin="-1s" repeatCount="indefinite"><mpath href="#auipc-motion-path"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 4-9.</b> How <code>la t0, msg</code> expands. auipc adds 0x3000 to pc, taking a big jump to near the target, and addi adjusts the remaining distance (−1584). Here too, bit 11 of the low 12 bits is 1, so the upper value received the +1 correction. The assembler hands this calculation to the linker through relocation operators such as <code>%pcrel_hi(msg)</code> and <code>%pcrel_lo(...)</code>.</figcaption>
+    </figure>
+
+    <div class="callout deep"><strong>%hi and %lo apply the same correction</strong><p>In <code>lui a0, %hi(symbol)</code> · <code>addi a0, a0, %lo(symbol)</code>, used to build absolute addresses, %hi does not simply cut off the upper 20 bits; it adds 0x800 first, anticipating that %lo may be negative, and then cuts. This correction rule is part of the psABI's relocation definitions (<a href="abi.html">Chapter 7</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="ranges">
+    <h2>How Far Can Branches and Jumps Reach?</h2>
+    <p>The number of immediate bits is the reach. The B format holds a 13-bit signed value, the 12 bits of imm[12:1] plus an implicit imm[0]=0, so it covers −4096 to +4094 bytes, or <b>±4 KiB</b> in the spec's words. The J format, with imm[20:1], covers −1,048,576 to +1,048,574 bytes, or <b>±1 MiB</b>. In both cases the offset is relative to <b>the address of the branch or jump instruction itself</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 250" role="img" aria-label="Comparison of the reach of branches, jal, and the auipc+jalr pair">
+        <path d="M440 32 V46 M440 86 V100 M440 140 V154 M440 194 V208" class="s-accent"/>
+        <text x="440" y="24" text-anchor="middle" class="t-accent">pc</text>
+        <rect x="40" y="46" width="800" height="40" rx="10" class="f-violet-soft"/>
+        <text x="440" y="71" text-anchor="middle" class="t">auipc + jalr : anywhere within 32-bit pc-relative range (about ±2 GiB)</text>
+        <rect x="220" y="100" width="440" height="40" rx="10" class="f-teal-soft"/>
+        <text x="440" y="125" text-anchor="middle" class="t">jal : ±1 MiB (−1,048,576 … +1,048,574)</text>
+        <rect x="350" y="154" width="180" height="40" rx="10" class="f-gold-soft"/>
+        <text x="440" y="179" text-anchor="middle" class="t">branch : ±4 KiB</text>
+        <circle cx="440" cy="214" r="6" class="f-accent pulse"/>
+        <text x="440" y="240" text-anchor="middle" class="t-dim">Branch: −4096 … +4094 bytes · all in 2-byte units (not to scale)</text>
+      </svg></div>
+      <figcaption><b>Figure 4-10.</b> The reach of control-transfer instructions. At true scale, the ±4 KiB bar would be only 1/256 the length of the ±1 MiB bar. For anything farther, auipc builds the upper part and jalr's 12 bits finish the job.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Instruction</th><th>Immediate</th><th>Unit</th><th>Range</th><th>Relative to</th></tr></thead>
+      <tbody>
+        <tr><td><code>beq</code> and other branches</td><td>B: 12 bits + implicit 0</td><td>2 bytes</td><td>−4096 … +4094</td><td>address of the branch</td></tr>
+        <tr><td><code>jal</code></td><td>J: 20 bits + implicit 0</td><td>2 bytes</td><td>−1,048,576 … +1,048,574</td><td>address of the jal</td></tr>
+        <tr><td><code>jalr</code></td><td>I: 12 bits</td><td>1 byte (bit 0 of the result cleared)</td><td>rs1 −2048 … rs1 +2047</td><td>register rs1</td></tr>
+        <tr><td><code>auipc</code> + <code>jalr</code></td><td>U 20 bits + I 12 bits</td><td>1 byte</td><td>full 32-bit pc-relative range</td><td>address of the auipc</td></tr>
+      </tbody>
+    </table></div>
+
+    <p>jalr does not multiply its immediate by 2. The spec explains that this is “to avoid adding yet another immediate format.” jalr usually has an immediate of 0 or is paired with lui or auipc, so the slightly smaller range is no problem. Instead, it clears bit 0 of the computed address, leaving room to use the lowest bit of a function pointer for other information.</p>
+
+    <div class="callout warn"><strong>2-byte units but 4-byte alignment?</strong><p>The encoding allows offsets in 2-byte units, but on an implementation without compressed instructions (IALIGN=32), instructions must sit on 4-byte boundaries. If a branch is <b>actually taken</b> to an address that is not a multiple of 4, an instruction-address-misaligned exception is raised. The spec says this exception is reported on <b>the branch or jump instruction itself</b>, not on the target, and a branch that is not taken raises no exception.</p></div>
+
+    <div class="callout tip"><strong>Linker relaxation</strong><p>The compiler does not know how far away a function will be, so it first emits <code>call</code> as two instructions, <code>auipc ra, …</code> + <code>jalr ra, …(ra)</code>. At link time, if the actual distance is within ±1 MiB, the linker shrinks this to the single instruction <code>jal ra, …</code>. This optimization exists because immediate range translates directly into code size.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>Every base ISA instruction is 32 bits with <code>11</code> in its low 2 bits. These bits reserve room in advance for 16-bit compressed instructions and longer instructions.</li>
+      <li>There are four formats, R, I, S, and U, plus two variants, B and J, that differ only in immediate handling. The opcode is always at [6:0] and funct3 at [14:12].</li>
+      <li><b>rs1, rs2, and rd sit in the same place in every format</b>, so the register file can be read before decoding finishes.</li>
+      <li>Apart from the 5-bit CSR immediates, every immediate is sign-extended, and <b>the sign bit is always inst[31]</b>, so sign extension can proceed in parallel with decoding.</li>
+      <li>B “rotates” its bits to overlap S as much as possible, and J to overlap U and I. Compared with S, the only bit whose meaning changes in B (besides the sign bit) is inst[7] (imm[11]), and imm[0] is always 0 so it is not encoded.</li>
+      <li>The opcode selects a broad group; funct3 and funct7 select the specific operation. add/sub and srl/sra are distinguished by the single bit inst[30].</li>
+      <li>32-bit constants are built with <code>lui</code>+<code>addi</code>; if bit 11 of the low 12 bits is 1, add 1 to the upper value. <code>auipc</code> builds pc-relative addresses the same way.</li>
+      <li>Branches reach ±4 KiB, jal reaches ±1 MiB, and auipc+jalr covers the full 32-bit pc-relative range.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>The first byte of an instruction read from memory is <code>0x13</code>. How long is this instruction?</p><div class="options">
+        <button class="option">16 bits</button>
+        <button class="option" data-correct>32 bits</button>
+        <button class="option">48 bits</button>
+        <button class="option">You cannot tell from the first byte alone</button>
+      </div><div class="quiz-explanation">0x13 = 0b0001_0011. The low 2 bits are 11 and inst[4:2] is 100 (≠111), so it is a 32-bit instruction. In fact, it is the OP-IMM (addi etc.) opcode.</div></div>
+      <div class="quiz-question"><p>What is the main reason rs1, rs2, and rd are placed in the same position in every format?</p><div class="options">
+        <button class="option">To make the assembler easier to write</button>
+        <button class="option" data-correct>So the register file read can start before the format is decoded</button>
+        <button class="option">To increase the number of registers to 32</button>
+        <button class="option">To make immediates larger</button>
+      </div><div class="quiz-explanation">Decoding register specifiers is on an implementation's critical path. With fixed positions, decoding and register reading can happen in parallel. The price is that immediate bits move around between formats.</div></div>
+      <div class="quiz-question"><p>What does inst[7] hold in the B format?</p><div class="options">
+        <button class="option">imm[0]</button>
+        <button class="option">imm[12]</button>
+        <button class="option" data-correct>imm[11]</button>
+        <button class="option">The lowest bit of rd</button>
+      </div><div class="quiz-explanation">B puts imm[11] where the S format has imm[0]. A branch offset's imm[0] is always 0 and need not be encoded, and the remaining bits stay in the same places as in S.</div></div>
+      <div class="quiz-question"><p>What is the best reason for putting the sign bit of every immediate at inst[31]?</p><div class="options">
+        <button class="option">To keep it as far from the opcode as possible</button>
+        <button class="option" data-correct>So sign extension can start in parallel with decoding, without knowing the format</button>
+        <button class="option">For compatibility with big-endian memory</button>
+        <button class="option">To forbid negative immediates</button>
+      </div><div class="quiz-explanation">Sign extension is one of the slowest parts of immediate handling. With the sign bit in a fixed position, there is no need to wait for the decode result.</div></div>
+      <div class="quiz-question"><p>If <code>li a0, 0x00012800</code> is expanded into lui+addi, what is lui's immediate?</p><div class="options">
+        <button class="option"><code>0x12</code></button>
+        <button class="option" data-correct><code>0x13</code></button>
+        <button class="option"><code>0x128</code></button>
+        <button class="option"><code>0x11</code></button>
+      </div><div class="quiz-explanation">The low 12 bits 0x800 have bit 11 set, so to addi they mean −2048. Setting the upper value to 0x12+1 = 0x13 gives 0x13000 − 2048 = 0x12800.</div></div>
+      <div class="quiz-question"><p>Which bit distinguishes add from sub?</p><div class="options">
+        <button class="option">bit 5 of the opcode</button>
+        <button class="option">bit 0 of funct3</button>
+        <button class="option" data-correct>inst[30] (bit 5 of funct7)</button>
+        <button class="option">bit 4 of rd</button>
+      </div><div class="quiz-explanation">funct7 = 0000000 means add and 0100000 means sub. The same bit also distinguishes srl/sra and srli/srai.</div></div>
+      <div class="quiz-question"><p>How many bytes from the branch instruction is the farthest forward target <code>beq</code> can reach directly?</p><div class="options">
+        <button class="option">+2047</button>
+        <button class="option">+4095</button>
+        <button class="option" data-correct>+4094</button>
+        <button class="option">+1,048,574</button>
+      </div><div class="quiz-explanation">The B immediate is a 13-bit signed even value, so its maximum is 2<sup>12</sup> − 2 = 4094. +1,048,574 is jal's maximum forward distance.</div></div>
+      <div class="quiz-question"><p>What do the cells marked custom-0~3 in the opcode map mean?</p><div class="options">
+        <button class="option">Slots that future standard extensions plan to use</button>
+        <button class="option" data-correct>Slots that standard extensions promise not to use, recommended for custom extensions</button>
+        <button class="option">Slots for 16-bit compressed instructions</button>
+        <button class="option">Slots reserved for privileged instructions</button>
+      </div><div class="quiz-explanation">The reserved cells are the ones held for future standard extensions. The standard has promised to avoid the custom cells, so they are a safe place for a company or lab to add its own instructions.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — RV32I Base Integer Instruction Set</a> (v20260120): Base Instruction Formats, Immediate Encoding Variants, Control Transfer Instructions</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Volume I — RV32/64G Instruction Set Listings</a>: the opcode map and complete encoding tables</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I — Introduction</a>: Base Instruction-Length Encoding, instruction storage order</li>
+      <li><a href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V psABI</a>: %hi, %lo, %pcrel_hi, %pcrel_lo relocations and linker relaxation</li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture”, PhD dissertation, UC Berkeley (2016) — background on the instruction format design decisions</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Simulator 1: instruction encoder
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const REGISTER_COUNT = 32;
+  // The fence family stores ordering bits in the immediate field, and CSR instructions are covered separately in Chapter 16, so this encoder leaves them out
+  const SUPPORTED_FORMATS = new Set(["R", "I", "I-shift", "S", "B", "U", "J"]);
+  const EXCLUDED_NAMES = new Set(["fence", "fence.i"]);
+  const FORMAT_TITLES = { R: "R", I: "I", "I-shift": "I (shift)", S: "S", B: "B", U: "U", J: "J" };
+  const DEFAULT_IMMEDIATES = { I: "42", "I-shift": "3", S: "8", B: "-8", U: "0x12345", J: "2048" };
+  const IMMEDIATE_LABELS = { I: "Immediate (12 bits)", "I-shift": "shamt (shift amount)", S: "Offset (12 bits)", B: "Branch offset (bytes)", U: "Upper 20-bit immediate", J: "Jump offset (bytes)" };
+  const RANGE_TEXTS = { R: "no immediate", I: "−2048 … 2047", "I-shift": "0 … 31", S: "−2048 … 2047", B: "−4096 … 4094, even", U: "0 … 0xfffff", J: "±1 MiB, even" };
+  const OPERANDS_BY_FORMAT = {
+    R: ["rd", "rs1", "rs2"], I: ["rd", "rs1", "immediate"], "I-shift": ["rd", "rs1", "immediate"],
+    S: ["rs1", "rs2", "immediate"], B: ["rs1", "rs2", "immediate"], U: ["rd", "immediate"], J: ["rd", "immediate"],
+  };
+
+  const instructionSelect = document.getElementById("encoder-instruction");
+  const registerSelects = { rd: document.getElementById("encoder-rd"), rs1: document.getElementById("encoder-rs1"), rs2: document.getElementById("encoder-rs2") };
+  const immediateInput = document.getElementById("encoder-immediate");
+  const errorBox = document.getElementById("encoder-error");
+  const bitfieldWrap = document.getElementById("encoder-bitfield-wrap");
+
+  const instructions = Riscv.INSTRUCTIONS.filter((instruction) =>
+    !instruction.isRv64Only && !EXCLUDED_NAMES.has(instruction.name) && SUPPORTED_FORMATS.has(instruction.format) && (instruction.extension === "I" || instruction.extension === "M"));
+
+  // Grouping by format makes "which instructions share the same shape" visible right in the list
+  ["R", "I", "I-shift", "S", "B", "U", "J"].forEach((format) => {
+    const group = document.createElement("optgroup");
+    group.label = FORMAT_TITLES[format] + " format";
+    instructions.filter((instruction) => instruction.format === format).forEach((instruction) => {
+      const option = document.createElement("option");
+      option.value = instruction.name;
+      option.textContent = instruction.name + (instruction.extension === "M" ? " (M)" : "");
+      group.appendChild(option);
+    });
+    instructionSelect.appendChild(group);
+  });
+  Object.values(registerSelects).forEach((select) => {
+    for (let number = 0; number < REGISTER_COUNT; number += 1) {
+      const option = document.createElement("option");
+      option.value = String(number);
+      option.textContent = "x" + number + " · " + Riscv.ABI_NAMES[number];
+      select.appendChild(option);
+    }
+  });
+  instructionSelect.value = "add";
+  registerSelects.rd.value = "10";
+  registerSelects.rs1.value = "11";
+  registerSelects.rs2.value = "12";
+  let currentFormat = "R";
+
+  function bitfieldHtml(word, fields) {
+    return fields.map(([name, high, low, kind]) => {
+      const width = high - low + 1;
+      const value = Riscv.bits(word, high, low);
+      const rangeHtml = width === 1 ? "<span>" + high + "</span>" : "<span>" + high + "</span><span>" + low + "</span>";
+      return '<div class="field ' + kind + '" style="flex-grow:' + width + '"><div class="range">' + rangeHtml + '</div><div class="name" title="' + name + '">' + name + '</div><div class="value">' + book.toBinary(value, width) + "</div></div>";
+    }).join("");
+  }
+  function binaryLineHtml(word, fields) {
+    return fields.map(([name, high, low, kind]) => '<span class="group ' + kind + '" title="' + name + '">' + book.toBinary(Riscv.bits(word, high, low), high - low + 1) + "</span>").join("");
+  }
+
+  function selectedInstruction() {
+    return Riscv.INSTRUCTIONS_BY_NAME[instructionSelect.value];
+  }
+
+  function updateControlVisibility(instruction) {
+    const hasFixedImmediate = instruction.fixedImmediate !== undefined;
+    const operands = hasFixedImmediate ? [] : OPERANDS_BY_FORMAT[instruction.format];
+    ["rd", "rs1", "rs2", "immediate"].forEach((operand) => {
+      document.getElementById("encoder-" + operand + "-control").hidden = !operands.includes(operand);
+    });
+    document.getElementById("encoder-immediate-label").textContent = IMMEDIATE_LABELS[instruction.format] || "Immediate";
+    document.getElementById("encoder-range").textContent = hasFixedImmediate ? "fixed (" + instruction.fixedImmediate + ")" : RANGE_TEXTS[instruction.format];
+  }
+
+  function render() {
+    const instruction = selectedInstruction();
+    if (instruction.format !== currentFormat) {
+      // When the format changes, the previous immediate may not fit the new format's range, so switch to a suitable default
+      currentFormat = instruction.format;
+      immediateInput.value = DEFAULT_IMMEDIATES[currentFormat] || "0";
+    }
+    updateControlVisibility(instruction);
+    const operandValues = {
+      rd: Number(registerSelects.rd.value),
+      rs1: Number(registerSelects.rs1.value),
+      rs2: Number(registerSelects.rs2.value),
+      immediate: 0,
+    };
+    const usesImmediate = instruction.fixedImmediate === undefined && OPERANDS_BY_FORMAT[instruction.format].includes("immediate");
+    if (instruction.fixedImmediate !== undefined) {
+      operandValues.rd = 0;
+      operandValues.rs1 = 0;
+    }
+    let word = null;
+    let errorMessage = "";
+    if (usesImmediate) {
+      const parsed = Riscv.parseInteger(immediateInput.value);
+      if (parsed === null) errorMessage = "Enter the immediate as a number (e.g. 42, -8, 0x1f).";
+      else operandValues.immediate = parsed;
+    }
+    if (!errorMessage) {
+      try {
+        word = Riscv.encode(instruction.name, operandValues);
+      } catch (error) {
+        errorMessage = error.message;
+      }
+    }
+    const fields = Riscv.FORMAT_FIELDS[instruction.format];
+    document.getElementById("encoder-format").textContent = FORMAT_TITLES[instruction.format];
+    if (errorMessage) {
+      errorBox.hidden = false;
+      errorBox.textContent = "⚠️ " + errorMessage;
+      bitfieldWrap.classList.add("is-invalid");
+      document.getElementById("encoder-binary").classList.add("is-invalid");
+      document.getElementById("encoder-hex").textContent = "—";
+      document.getElementById("encoder-assembly").textContent = instruction.name + " …";
+      return;
+    }
+    errorBox.hidden = true;
+    bitfieldWrap.classList.remove("is-invalid");
+    document.getElementById("encoder-binary").classList.remove("is-invalid");
+    document.getElementById("encoder-bitfield").innerHTML = bitfieldHtml(word, fields);
+    document.getElementById("encoder-binary").innerHTML = binaryLineHtml(word, fields);
+    document.getElementById("encoder-hex").textContent = book.toHex(word);
+    document.getElementById("encoder-assembly").textContent = Riscv.disassemble(word);
+  }
+
+  instructionSelect.addEventListener("change", render);
+  Object.values(registerSelects).forEach((select) => select.addEventListener("change", render));
+  immediateInput.addEventListener("input", render);
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Simulator 2: instruction decoder (hex input or bit clicks)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const BITS_PER_WORD = 32;
+  const BITS_PER_BYTE = 8;
+  const LENGTH_MARK_32_BIT = 0b11;
+  const LONGER_INSTRUCTION_MARK = 0b111;
+  const ALL_ONES = 0xffffffff;
+  const SHAMT_HIGH_BIT = 25;
+  const MAXIMUM_HEX_DIGITS = 8;
+  const EXAMPLES = [
+    { label: "add a0, a1, a2", word: 0x00c58533 },
+    { label: "sub a0, a1, a2", word: Riscv.encode("sub", { rd: 10, rs1: 11, rs2: 12 }) },
+    { label: "lw ra, 12(sp)", word: Riscv.encode("lw", { rd: 1, rs1: 2, immediate: 12 }) },
+    { label: "sw a0, -4(s0)", word: Riscv.encode("sw", { rs1: 8, rs2: 10, immediate: -4 }) },
+    { label: "bne t0, t1, -16", word: Riscv.encode("bne", { rs1: 5, rs2: 6, immediate: -16 }) },
+    { label: "jal ra, +2048", word: Riscv.encode("jal", { rd: 1, immediate: 2048 }) },
+    { label: "lui a0, 0x12345", word: Riscv.encode("lui", { rd: 10, immediate: 0x12345 }) },
+    { label: "0x00000000", word: 0 },
+  ];
+  // Range from which each format picks an immediate when generating a random instruction (the same range the encoder accepts)
+  const RANDOM_IMMEDIATE_RANGES = {
+    I: { minimum: -2048, maximum: 2047, step: 1 }, S: { minimum: -2048, maximum: 2047, step: 1 },
+    "I-shift": { minimum: 0, maximum: 31, step: 1 }, B: { minimum: -2048, maximum: 2047, step: 2 },
+    U: { minimum: 0, maximum: 0xfffff, step: 1 }, J: { minimum: -524288, maximum: 524287, step: 2 },
+  };
+  const RANDOM_CANDIDATES = Riscv.INSTRUCTIONS.filter((instruction) => !instruction.isRv64Only && instruction.extension !== "Zicsr" && instruction.extension !== "Zifencei" && instruction.name !== "fence");
+
+  const bitContainer = document.getElementById("decoder-bits");
+  const hexInput = document.getElementById("decoder-hex");
+  const noteBox = document.getElementById("decoder-note");
+  let word = 0x00c58533;
+  const bitElements = [];
+
+  // Group the 32 bit buttons by byte, so that on narrow screens lines wrap only at byte boundaries.
+  for (let byteIndex = 0; byteIndex < BITS_PER_WORD / BITS_PER_BYTE; byteIndex += 1) {
+    const group = document.createElement("div");
+    group.className = "byte-group";
+    for (let offset = 0; offset < BITS_PER_BYTE; offset += 1) {
+      const bitNumber = BITS_PER_WORD - 1 - (byteIndex * BITS_PER_BYTE + offset);
+      const element = document.createElement("span");
+      element.className = "bit";
+      element.title = "inst[" + bitNumber + "]";
+      element.setAttribute("role", "button");
+      element.setAttribute("tabindex", "0");
+      const toggle = () => { word = (word ^ (1 << bitNumber)) >>> 0; hexInput.value = book.toHex(word); render(); };
+      element.addEventListener("click", toggle);
+      element.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } });
+      group.appendChild(element);
+      bitElements[bitNumber] = element;
+    }
+    bitContainer.appendChild(group);
+  }
+
+  const examplesRow = document.getElementById("decoder-examples");
+  EXAMPLES.forEach((example) => {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.textContent = example.label;
+    button.addEventListener("click", () => { word = example.word >>> 0; hexInput.value = book.toHex(word); render(); });
+    examplesRow.appendChild(button);
+  });
+
+  function randomInteger(minimum, maximum) {
+    return minimum + Math.floor(Math.random() * (maximum - minimum + 1));
+  }
+  function randomWord() {
+    const instruction = RANDOM_CANDIDATES[randomInteger(0, RANDOM_CANDIDATES.length - 1)];
+    const operands = { rd: randomInteger(0, 31), rs1: randomInteger(0, 31), rs2: randomInteger(0, 31), immediate: 0 };
+    // ecall and ebreak are encoded correctly only when rd and rs1 are 0, so pin them
+    if (instruction.fixedImmediate !== undefined) { operands.rd = 0; operands.rs1 = 0; }
+    const range = RANDOM_IMMEDIATE_RANGES[instruction.format];
+    if (range) operands.immediate = randomInteger(range.minimum, range.maximum) * range.step;
+    return Riscv.encode(instruction.name, operands);
+  }
+
+  function meaningOf(field, decoded) {
+    if (field.kind === "register") return "x" + field.value + " (" + Riscv.ABI_NAMES[field.value] + ")";
+    if (field.kind === "opcode") return (Riscv.OPCODE_NAMES[field.value] || "?") + " group";
+    if (field.kind === "function") return "selects " + decoded.name;
+    if (field.name === "shamt") return "shift by " + field.value;
+    return "immediate piece";
+  }
+
+  function bitfieldHtml(fields) {
+    return fields.map((field) => {
+      const width = field.high - field.low + 1;
+      const rangeHtml = width === 1 ? "<span>" + field.high + "</span>" : "<span>" + field.high + "</span><span>" + field.low + "</span>";
+      return '<div class="field ' + field.kind + '" style="flex-grow:' + width + '"><div class="range">' + rangeHtml + '</div><div class="name" title="' + field.name + '">' + field.name + '</div><div class="value">' + book.toBinary(field.value, width) + "</div></div>";
+    }).join("");
+  }
+
+  function collectNotes(decoded) {
+    const notes = [];
+    if ((word & LENGTH_MARK_32_BIT) !== LENGTH_MARK_32_BIT) notes.push("The low 2 bits are not 11 → this is not a 32-bit instruction; it falls in the space of 16-bit compressed instructions (C extension).");
+    else if (((word >>> 2) & LONGER_INSTRUCTION_MARK) === LONGER_INSTRUCTION_MARK) notes.push("inst[4:2] = 111 → this space is set aside for instructions longer than 32 bits.");
+    if (word === 0) notes.push("An instruction with all bits 0 is always an illegal instruction by the spec.");
+    if (word === ALL_ONES) notes.push("An instruction with all bits 1 is also defined as illegal.");
+    if (decoded.instruction && decoded.instruction.isRv64Only) notes.push(decoded.name + " is an RV64-only instruction. On RV32 it is an illegal instruction (Chapter 6).");
+    if (decoded.format === "I-shift" && !decoded.instruction.isRv64Only && Riscv.bits(word, SHAMT_HIGH_BIT, SHAMT_HIGH_BIT) === 1) {
+      notes.push("On RV32, shift-immediate encodings with inst[25] (shamt[5]) set to 1 are reserved. Only RV64 uses them, as a 6-bit shamt.");
+    }
+    return notes;
+  }
+
+  function render() {
+    bitElements.forEach((element, bitNumber) => {
+      element.textContent = (word >>> bitNumber) & 1;
+      element.classList.toggle("on", ((word >>> bitNumber) & 1) === 1);
+      element.classList.remove("kind-opcode", "kind-register", "kind-immediate", "kind-function");
+    });
+    const decoded = Riscv.decode(word);
+    decoded.fields.forEach((field) => {
+      for (let bitNumber = field.low; bitNumber <= field.high; bitNumber += 1) bitElements[bitNumber].classList.add("kind-" + field.kind);
+    });
+    document.getElementById("decoder-bitfield").innerHTML = bitfieldHtml(decoded.fields);
+    const rows = decoded.fields.map((field) => {
+      const width = field.high - field.low + 1;
+      const bitsText = width === 1 ? "[" + field.high + "]" : "[" + field.high + ":" + field.low + "]";
+      const meaning = decoded.name ? meaningOf(field, decoded) : "unknown opcode";
+      return "<tr><td><span class=\"chip " + field.kind + "\"></span>" + field.name + '</td><td class="mono">' + bitsText + '</td><td class="mono">' + book.toBinary(field.value, width) + '</td><td class="mono">' + field.value + "</td><td>" + meaning + "</td></tr>";
+    });
+    document.getElementById("decoder-table").innerHTML = rows.join("");
+    const notes = collectNotes(decoded);
+    noteBox.hidden = notes.length === 0;
+    noteBox.innerHTML = notes.join("<br>");
+    document.getElementById("decoder-assembly").textContent = decoded.name ? Riscv.disassemble(word) : "unknown";
+    const opcodeName = Riscv.OPCODE_NAMES[decoded.opcode] || "0b" + book.toBinary(decoded.opcode, 7);
+    document.getElementById("decoder-format").textContent = decoded.name ? decoded.format + " · " + opcodeName : opcodeName;
+    const hasImmediate = decoded.name && decoded.format !== "R" && decoded.format !== "I-csr";
+    let immediateText = "—";
+    if (hasImmediate && decoded.format === "U") immediateText = book.toHex(decoded.immediate << 12);
+    else if (hasImmediate) immediateText = String(decoded.immediate);
+    document.getElementById("decoder-immediate").textContent = immediateText;
+  }
+
+  hexInput.addEventListener("input", () => {
+    const cleaned = hexInput.value.trim().replace(/^0x/i, "").replace(/[\s_]/g, "");
+    const isValid = /^[0-9a-f]+$/i.test(cleaned) && cleaned.length <= MAXIMUM_HEX_DIGITS;
+    hexInput.setAttribute("aria-invalid", isValid ? "false" : "true");
+    if (!isValid) {
+      noteBox.hidden = false;
+      noteBox.textContent = "Enter at most 8 hex digits (e.g. 0x00c58533).";
+      return;
+    }
+    word = parseInt(cleaned, 16) >>> 0;
+    render();
+  });
+  document.getElementById("decoder-random").addEventListener("click", () => {
+    word = randomWord() >>> 0;
+    hexInput.value = book.toHex(word);
+    render();
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Animation: how the B/J immediate bits gather from their instruction positions into immediate positions
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const BITS_PER_WORD = 32;
+  const MOVE_SECONDS = 1.3;
+  const ZERO_SECONDS = 0.8;
+  const SIGN_SECONDS = 1.6;
+  const HOLD_SECONDS = 2.2;
+  const MARGIN = 14;
+  const PERCENT = 100;
+  const FIELD_NAME_MINIMUM_CELL_WIDTH = 19;
+  // For each group, note "the other format that already uses this connection." Same order as the layout entries.
+  const SHARING_NOTES = {
+    B: [
+      "This is where the sign bit sits in every format.",
+      "The same connection as imm[10:5] in the I, S, and J formats.",
+      "The same connection as imm[4:1] in the S format.",
+      "A new connection unique to B. In the S format, this same inst[7] was imm[0].",
+    ],
+    J: [
+      "This is where the sign bit sits in every format.",
+      "The same connection as imm[10:1] in the I format.",
+      "A new connection unique to J. In the I format, this same inst[20] was imm[0].",
+      "The same connection as the U format, with identical bit numbers, so the bits land in place.",
+    ],
+  };
+  const SETTINGS = {
+    B: {
+      signBit: 12, minimum: -2048, maximum: 2047, defaultOffset: -24,
+      encodeWord: (offset) => Riscv.encode("beq", { rs1: 10, rs2: 11, immediate: offset }),
+    },
+    J: {
+      signBit: 20, minimum: -524288, maximum: 524287, defaultOffset: 0x1a2c,
+      encodeWord: (offset) => Riscv.encode("jal", { rd: 1, immediate: offset }),
+    },
+  };
+
+  const canvas = document.getElementById("unscramble-canvas");
+  const description = document.getElementById("unscramble-description");
+  const toggleButton = document.getElementById("unscramble-toggle");
+  let format = "B";
+  let offset = SETTINGS.B.defaultOffset;
+  let word = 0;
+  let immediate = 0;
+  let elapsed = 0;
+  let speed = 1;
+  let phases = [];
+  let lastDescription = "";
+
+  function buildPhases() {
+    const layout = Riscv.IMMEDIATE_LAYOUTS[format];
+    phases = layout.map((entry, index) => ({ kind: "move", entry, groupIndex: index, duration: MOVE_SECONDS }));
+    phases.push({ kind: "zero", duration: ZERO_SECONDS });
+    phases.push({ kind: "sign", duration: SIGN_SECONDS });
+    phases.push({ kind: "hold", duration: HOLD_SECONDS });
+  }
+  function totalDuration() {
+    return phases.reduce((sum, phase) => sum + phase.duration, 0);
+  }
+  function locatePhase() {
+    let remaining = elapsed % totalDuration();
+    for (let index = 0; index < phases.length; index += 1) {
+      if (remaining < phases[index].duration) return { index, fraction: remaining / phases[index].duration };
+      remaining -= phases[index].duration;
+    }
+    return { index: phases.length - 1, fraction: 1 };
+  }
+
+  function prepare() {
+    const settings = SETTINGS[format];
+    word = settings.encodeWord(offset);
+    immediate = Riscv.gatherImmediate(format, word);
+    buildPhases();
+    document.getElementById("unscramble-offset").textContent = offset;
+    document.getElementById("unscramble-word").textContent = book.toHex(word);
+    document.getElementById("unscramble-assembly").textContent = Riscv.disassemble(word);
+  }
+
+  function groupColors(colors) {
+    return [
+      { fill: colors.goldSoft, stroke: colors.gold },
+      { fill: colors.violetSoft, stroke: colors.violet },
+      { fill: colors.tealSoft, stroke: colors.teal },
+      { fill: colors.okSoft, stroke: colors.ok },
+    ];
+  }
+  function kindColor(kind, colors) {
+    if (kind === "immediate") return colors.goldSoft;
+    if (kind === "register") return colors.tealSoft;
+    if (kind === "function") return colors.violetSoft;
+    return colors.accentSoft;
+  }
+
+  // Precompute which group (layout entry) each immediate bit number belongs to in this format
+  function groupOfImmediateBit(bit) {
+    const layout = Riscv.IMMEDIATE_LAYOUTS[format];
+    for (let index = 0; index < layout.length; index += 1) {
+      const [immediateHigh, immediateLow] = layout[index];
+      if (bit >= immediateLow && bit <= immediateHigh) return index;
+    }
+    return -1;
+  }
+
+  function draw(context, width, height, colors) {
+    const settings = SETTINGS[format];
+    const cellWidth = (width - 2 * MARGIN) / BITS_PER_WORD;
+    const cellHeight = book.clamp(cellWidth * 1.3, 20, 32);
+    const fontSize = book.clamp(Math.floor(cellWidth * 0.55), 9, 14);
+    const topY = 46;
+    const bottomY = height - cellHeight - 64;
+    const columnX = (bit) => MARGIN + (BITS_PER_WORD - 1 - bit) * cellWidth;
+    const palette = groupColors(colors);
+    const { index: phaseIndex, fraction } = locatePhase();
+    const phase = phases[phaseIndex];
+    const isGroupDone = (groupIndex) => phaseIndex > groupIndex;
+
+    // Instruction row
+    book.drawText(context, "Instruction inst[31:0]", MARGIN, 16, { size: 13, bold: true, color: colors.text });
+    const fields = Riscv.FORMAT_FIELDS[format];
+    fields.forEach(([name, high, low, kind]) => {
+      const x = columnX(high);
+      const fieldWidth = (high - low + 1) * cellWidth;
+      context.fillStyle = kindColor(kind, colors);
+      book.roundedRectangle(context, x + 1, topY, fieldWidth - 2, cellHeight, 4);
+      context.fill();
+      if (cellWidth >= FIELD_NAME_MINIMUM_CELL_WIDTH && fieldWidth > name.length * 6.5) {
+        book.drawText(context, name, x + fieldWidth / 2, topY - 9, { size: 10.5, color: colors.dim, align: "center", mono: true });
+      }
+    });
+    for (let bit = 0; bit < BITS_PER_WORD; bit += 1) {
+      const bitValue = (word >>> bit) & 1;
+      book.drawText(context, String(bitValue), columnX(bit) + cellWidth / 2, topY + cellHeight / 2, { size: fontSize, color: colors.text, align: "center", mono: true });
+    }
+    // Outline the original position of the group currently moving
+    if (phase.kind === "move") {
+      const [, , instructionHigh, instructionLow] = phase.entry;
+      context.strokeStyle = palette[phase.groupIndex].stroke;
+      context.lineWidth = 2;
+      book.roundedRectangle(context, columnX(instructionHigh) + 1, topY - 1, (instructionHigh - instructionLow + 1) * cellWidth - 2, cellHeight + 2, 4);
+      context.stroke();
+    }
+    if (phase.kind === "sign") {
+      context.strokeStyle = colors.gold;
+      context.lineWidth = 2;
+      book.roundedRectangle(context, columnX(31) + 1, topY - 1, cellWidth - 2, cellHeight + 2, 4);
+      context.stroke();
+    }
+
+    // Immediate row
+    book.drawText(context, "Immediate imm[31:0]", MARGIN, bottomY - 14, { size: 13, bold: true, color: colors.text });
+    for (let bit = 0; bit < BITS_PER_WORD; bit += 1) {
+      const x = columnX(bit);
+      const groupIndex = groupOfImmediateBit(bit);
+      let isFilled = false;
+      let fill = colors.surface;
+      if (groupIndex >= 0 && isGroupDone(groupIndex)) { isFilled = true; fill = palette[groupIndex].fill; }
+      if (bit === 0 && (phaseIndex > phases.length - 3 || (phase.kind === "zero" && fraction > 0.5))) { isFilled = true; fill = colors.surface2; }
+      if (bit > settings.signBit) {
+        const signCount = BITS_PER_WORD - 1 - settings.signBit;
+        const order = bit - settings.signBit - 1;
+        const isSignDone = phase.kind === "hold" || (phase.kind === "sign" && fraction * 1.25 - (order / signCount) * 0.85 >= 0.4);
+        if (isSignDone) { isFilled = true; fill = colors.goldSoft; }
+      }
+      book.roundedRectangle(context, x + 1, bottomY, cellWidth - 2, cellHeight, 4);
+      if (isFilled) {
+        context.fillStyle = fill;
+        context.fill();
+        book.drawText(context, String((immediate >>> bit) & 1), x + cellWidth / 2, bottomY + cellHeight / 2, { size: fontSize, color: colors.text, align: "center", mono: true });
+      } else {
+        context.save();
+        context.setLineDash([3, 3]);
+        context.strokeStyle = colors.border;
+        context.lineWidth = 1;
+        context.stroke();
+        context.restore();
+      }
+    }
+    // Show only a few bit numbers to give a sense of position
+    [31, settings.signBit, 11, 0].forEach((bit) => {
+      book.drawText(context, String(bit), columnX(bit) + cellWidth / 2, bottomY + cellHeight + 11, { size: 10, color: colors.faint, align: "center", mono: true });
+    });
+
+    // Moving bits
+    const travel = (fromX, toX, progress, label, stroke) => {
+      const eased = book.easeInOut(book.clamp(progress, 0, 1));
+      const startY = topY + cellHeight / 2;
+      const endY = bottomY + cellHeight / 2;
+      const controlX = (fromX + toX) / 2;
+      const controlY = (startY + endY) / 2 + 10;
+      const oneMinus = 1 - eased;
+      const x = oneMinus * oneMinus * fromX + 2 * oneMinus * eased * controlX + eased * eased * toX;
+      const y = oneMinus * oneMinus * startY + 2 * oneMinus * eased * controlY + eased * eased * endY;
+      context.fillStyle = colors.elevated;
+      context.strokeStyle = stroke;
+      context.lineWidth = 2;
+      book.roundedRectangle(context, x - cellWidth / 2 + 1, y - cellHeight / 2, cellWidth - 2, cellHeight, 4);
+      context.fill();
+      context.stroke();
+      book.drawText(context, label, x, y, { size: fontSize, bold: true, color: colors.text, align: "center", mono: true });
+    };
+    let caption = "";
+    if (phase.kind === "move") {
+      const [immediateHigh, immediateLow, instructionHigh, instructionLow] = phase.entry;
+      for (let offsetIndex = 0; offsetIndex <= immediateHigh - immediateLow; offsetIndex += 1) {
+        const instructionBit = instructionLow + offsetIndex;
+        const immediateBit = immediateLow + offsetIndex;
+        // Stagger the bits slightly even within a group so they don't overlap as a single blob
+        const progress = fraction * 1.2 - offsetIndex * 0.02;
+        travel(columnX(instructionBit) + cellWidth / 2, columnX(immediateBit) + cellWidth / 2, progress, String((word >>> instructionBit) & 1), palette[phase.groupIndex].stroke);
+      }
+      const instructionRange = instructionHigh === instructionLow ? "inst[" + instructionHigh + "]" : "inst[" + instructionHigh + ":" + instructionLow + "]";
+      const immediateRange = immediateHigh === immediateLow ? "imm[" + immediateHigh + "]" : "imm[" + immediateHigh + ":" + immediateLow + "]";
+      const distance = Math.abs(instructionLow - immediateLow);
+      caption = instructionRange + " → " + immediateRange + (distance === 0 ? "  (stays put!)" : "  (moves " + distance + " bits)");
+      describe("<b>" + instructionRange + "</b> → immediate <b>" + immediateRange + "</b>. " + SHARING_NOTES[format][phase.groupIndex]);
+    } else if (phase.kind === "zero") {
+      travel(columnX(0) + cellWidth / 2, columnX(0) + cellWidth / 2, 1, "0", colors.faint);
+      caption = "imm[0] = 0 (not encoded)";
+      describe("The offset is always a multiple of 2, so <b>imm[0] is always 0</b>. It is not stored in the instruction; the hardware appends the 0.");
+    } else if (phase.kind === "sign") {
+      const signCount = BITS_PER_WORD - 1 - settings.signBit;
+      for (let order = 0; order < signCount; order += 1) {
+        const progress = (fraction * 1.25 - (order / signCount) * 0.85) / 0.4;
+        if (progress > 0 && progress < 1) travel(columnX(31) + cellWidth / 2, columnX(settings.signBit + 1 + order) + cellWidth / 2, progress, String((word >>> 31) & 1), colors.gold);
+      }
+      caption = "inst[31] → imm[31:" + (settings.signBit + 1) + "] sign-extend";
+      describe("Finally, the single bit <b>inst[31]</b> is copied into all of imm[31:" + (settings.signBit + 1) + "]. Because the sign bit's position is fixed, this can happen in parallel with decoding.");
+    } else {
+      caption = "Done: imm = " + immediate + " (" + book.toHex(immediate >>> 0) + ")";
+      describe("The finished immediate is <b>" + immediate + "</b>. Adding it to the address of the branch or jump instruction gives the target address.");
+    }
+    book.drawText(context, caption, width / 2, height - 22, { size: 14, bold: true, color: colors.accent, align: "center", mono: true });
+  }
+
+  function describe(html) {
+    if (html === lastDescription) return;
+    lastDescription = html;
+    description.innerHTML = html;
+  }
+
+  // Creating the canvas draws it once right away, so prepare the step list before that
+  prepare();
+  const view = book.createCanvas(canvas, draw, { aspectRatio: 0.34, minimumHeight: 250, maximumHeight: 300 });
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    elapsed += deltaSeconds * speed;
+    view.redraw();
+  });
+  function refreshToggleLabel() {
+    toggleButton.textContent = loop.isRunning() ? "Pause" : "Play";
+  }
+  toggleButton.addEventListener("click", () => {
+    if (loop.isRunning()) loop.stop();
+    else loop.start();
+    refreshToggleLabel();
+  });
+  document.getElementById("unscramble-restart").addEventListener("click", () => { elapsed = 0; view.redraw(); });
+  document.getElementById("unscramble-random").addEventListener("click", () => {
+    const settings = SETTINGS[format];
+    const half = settings.minimum + Math.floor(Math.random() * (settings.maximum - settings.minimum + 1));
+    offset = half * 2;
+    elapsed = 0;
+    prepare();
+    view.redraw();
+  });
+  book.segmented("unscramble-format", (value) => {
+    format = value;
+    offset = SETTINGS[format].defaultOffset;
+    elapsed = 0;
+    prepare();
+    view.redraw();
+  });
+  book.range("unscramble-speed", (value) => { speed = value / PERCENT; }, (value) => value + "%");
+  refreshToggleLabel();
+})();
+
+/* ---------------------------------------------------------------------------
+   Simulator 4: lui + addi 32-bit constant builder
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const LOWER_BIT_COUNT = 12;
+  const UPPER_BIT_COUNT = 20;
+  const LOWER_MASK = 0xfff;
+  const LOWER_SIGN_MASK = 0x800;
+  const SMALLEST_IMMEDIATE = -2048;
+  const LARGEST_IMMEDIATE = 2047;
+  const SMALLEST_SIGNED = -2147483648;
+  const LARGEST_UNSIGNED = 4294967295;
+  const MAXIMUM_STEPS = 10;
+  const RESULT_REGISTER = 10;
+  const EXAMPLES = ["0x12345FFF", "0x12345678", "0xDEADBEEF", "0x800", "0x7FFFF800", "0xFFFFF000", "-1", "1000"];
+
+  const input = document.getElementById("constant-input");
+  const steps = document.getElementById("constant-steps");
+  const examplesRow = document.getElementById("constant-examples");
+  EXAMPLES.forEach((example) => {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.textContent = example;
+    button.addEventListener("click", () => { input.value = example; render(); });
+    examplesRow.appendChild(button);
+  });
+
+  const hex = (value) => book.toHex(value >>> 0);
+  const row = (label, content) => '<div class="constant-row"><div class="label">' + label + '</div><div class="content">' + content + "</div></div>";
+
+  // Actually run li on the emulator, to confirm that the assembler's pseudoinstruction expansion and this chapter's explanation give the same answer.
+  function runOnEmulator(signedValue) {
+    const machine = new Riscv.Machine();
+    const program = machine.load("li a0, " + signedValue);
+    if (program.errors.length) return { isMatch: false, text: program.errors[0].message, words: [] };
+    machine.run(MAXIMUM_STEPS);
+    const result = machine.registers[RESULT_REGISTER];
+    return { isMatch: result === signedValue, text: hex(result), words: program.words };
+  }
+
+  function render() {
+    const parsed = Riscv.parseInteger(input.value);
+    if (parsed === null || parsed < SMALLEST_SIGNED || parsed > LARGEST_UNSIGNED) {
+      steps.innerHTML = '<div class="message-error">Enter an integer in the 32-bit range. You can use decimal (-1, 1000) or hexadecimal (0x12345678).</div>';
+      ["constant-count", "constant-upper", "constant-lower", "constant-verify"].forEach((id) => { document.getElementById(id).textContent = "—"; });
+      return;
+    }
+    const unsignedValue = parsed >>> 0;
+    const signedValue = parsed | 0;
+    const lowerBits = unsignedValue & LOWER_MASK;
+    const isLowerNegative = (lowerBits & LOWER_SIGN_MASK) !== 0;
+    const split = Riscv.splitUpperLower(signedValue);
+    const naiveUpper = unsignedValue >>> LOWER_BIT_COUNT;
+    const luiValue = (split.upper << LOWER_BIT_COUNT) | 0;
+    const finalValue = (luiValue + split.lower) | 0;
+    const naiveLuiValue = (naiveUpper << LOWER_BIT_COUNT) | 0;
+    const naiveFinal = (naiveLuiValue + split.lower) | 0;
+    const fitsInAddi = signedValue >= SMALLEST_IMMEDIATE && signedValue <= LARGEST_IMMEDIATE;
+
+    const binary = book.toBinary(unsignedValue, 32);
+    const upperText = binary.slice(0, UPPER_BIT_COUNT);
+    const lowerText = binary.slice(UPPER_BIT_COUNT);
+    const binaryHtml = '<span class="split-upper">' + upperText + '</span> <span class="split-lower"><span class="split-sign">' + lowerText[0] + "</span>" + lowerText.slice(1) + "</span>";
+
+    let html = "";
+    html += row("Target value", hex(unsignedValue) + " = " + signedValue + (signedValue < 0 ? " (unsigned " + unsignedValue + ")" : ""));
+    html += row("Split in binary", binaryHtml + '<span class="explain">gold = upper 20 bits handled by lui, blue = low 12 bits handled by addi, underline = bit 11 of the low 12 bits</span>');
+    html += row("Low 12 bits", "0x" + lowerBits.toString(16).padStart(3, "0") + " → addi immediate " + split.lower +
+      '<span class="explain">' + (isLowerNegative ? "Bit 11 is 1, so addi sign-extends this value as a <b>negative</b> number. That effectively subtracts 4096 from the upper part, so 1 is added to the upper part in advance to pay it back." : "Bit 11 is 0, so it is positive. No correction is needed.") + "</span>");
+    html += row("Upper 20 bits", "0x" + naiveUpper.toString(16) + (isLowerNegative ? " + 1 → <b>0x" + split.upper.toString(16) + "</b>" : " → unchanged 0x" + split.upper.toString(16)) +
+      (isLowerNegative && split.upper === 0 ? '<span class="explain">0xfffff + 1 overflows 20 bits and becomes 0. The 32-bit addition overflows too, so the result is still correct.</span>' : ""));
+    if (isLowerNegative) {
+      html += row("With vs. without correction", '<div class="lane-grid"><div class="lane"><h4 class="verdict-bad">① No correction</h4><div>lui → ' + hex(naiveLuiValue) + "</div><div>+ (" + split.lower + ") → " + hex(naiveFinal) + ' <span class="verdict-bad">✗</span></div></div>' +
+        '<div class="lane"><h4 class="verdict-ok">② +1 correction</h4><div>lui → ' + hex(luiValue) + "</div><div>+ (" + split.lower + ") → " + hex(finalValue) + ' <span class="verdict-ok">✓</span></div></div></div>');
+    }
+    const emulator = runOnEmulator(signedValue);
+    let sequence = "";
+    if (fitsInAddi) sequence = "addi a0, zero, " + signedValue + "    # fits in 12 bits, so one instruction";
+    else {
+      sequence = "lui  a0, 0x" + split.upper.toString(16) + "        # a0 = " + hex(luiValue);
+      if (split.lower !== 0) sequence += "\naddi a0, a0, " + split.lower + "      # a0 = " + hex(finalValue);
+      else sequence += "\n# low 12 bits are 0, so no addi is needed";
+    }
+    html += row("Instruction sequence", '<div class="codebox" style="margin:0">' + Riscv.highlightAssembly(sequence) + "</div>");
+    steps.innerHTML = html;
+    document.getElementById("constant-count").textContent = String(emulator.words.length || (fitsInAddi ? 1 : 2));
+    document.getElementById("constant-upper").textContent = fitsInAddi ? "(not needed)" : "0x" + split.upper.toString(16);
+    document.getElementById("constant-lower").textContent = fitsInAddi ? String(signedValue) : String(split.lower);
+    document.getElementById("constant-verify").textContent = emulator.isMatch ? "a0 = " + emulator.text + " ✓" : "mismatch: " + emulator.text;
+  }
+
+  input.addEventListener("input", render);
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1894 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17 Privilege Modes and CSRs · RISC-V Book</title>
+<meta name="description" content="Why RISC-V needs the M, S, and U privilege modes, how access rights are encoded in the 12-bit CSR address itself, misa, mstatus, sstatus and the WARL rules, counter access control, and Smstateen and Smcsrind, dissected with figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* CSR address decoder */
+  .decoder-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  .bit-groups { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: flex-start; }
+  .bit-group { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .bit-group .bit-row { flex-wrap: nowrap; }
+  .bit-group .bit-caption { font-size: 11.5px; font-family: var(--mono); color: var(--text-faint); border-top: 2px solid var(--border); padding-top: 2px; width: 100%; text-align: center; }
+  .bit-group.access .bit-caption { border-color: var(--accent-2); color: var(--accent-2); }
+  .bit-group.privilege .bit-caption { border-color: var(--accent); color: var(--accent); }
+  .bit-group .bit-number { font-size: 10px; color: var(--text-faint); font-family: var(--mono); display: flex; gap: 3px; }
+  .bit-group .bit-number span { width: 26px; text-align: center; }
+  @media (max-width: 520px) { .bit-group .bit, .bit-group .bit-number span { width: 22px; } }
+  .access-matrix { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .access-matrix th, .access-matrix td { text-align: center; padding: 7px 6px; border: 1px solid var(--border); }
+  .access-matrix th { background: var(--surface); }
+  .access-matrix td.allowed { background: var(--ok-soft); color: var(--ok); font-weight: 700; }
+  .access-matrix td.denied { background: var(--bad-soft); color: var(--bad); font-weight: 700; }
+  .access-matrix td.conditional { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+  .decoder-notes { font-size: 14.5px; color: var(--text-dim); line-height: 1.65; }
+  .decoder-notes b { color: var(--text); }
+  .csr-map-cell { cursor: pointer; }
+  .csr-map-cell:hover { stroke: var(--text); stroke-width: 2; }
+
+  /* mstatus explorer */
+  .mstatus-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .mstatus-field { cursor: pointer; transition: opacity 0.2s; }
+  .mstatus-field:hover rect, .mstatus-field.selected rect { stroke-width: 2.6; }
+  .mstatus-field.is-dimmed { opacity: 0.16; }
+  .field-detail { padding: 16px 18px; border-top: 1px solid var(--border); font-size: 15px; min-height: 150px; }
+  .field-detail h4 { margin: 0 0 4px; font-size: 18px; }
+  .field-detail .field-bits { font-family: var(--mono); font-size: 13px; color: var(--accent-2); font-weight: 700; }
+  .field-detail p { margin: 8px 0; color: var(--text-dim); }
+  .field-detail .pill { margin-right: 4px; }
+
+  /* misa builder */
+  .letter-grid { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+  .letter-button { font: inherit; font-family: var(--mono); font-weight: 700; font-size: 16px; padding: 6px 0 2px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); color: var(--text-dim); cursor: pointer; display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
+  .letter-button small { font-size: 10px; font-weight: 400; color: var(--text-faint); }
+  .letter-button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .letter-button.on small { color: var(--on-accent); opacity: 0.8; }
+  .letter-button:disabled { opacity: 0.35; cursor: not-allowed; }
+  .letter-button.is-forced { outline: 2px dashed var(--bad); outline-offset: 1px; }
+  .misa-binary { font-family: var(--mono); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; color: var(--text-dim); }
+  .misa-binary .one { color: var(--accent); font-weight: 700; }
+  .misa-binary .mxl { color: var(--accent-2); font-weight: 700; }
+  .warning-line { color: var(--bad); font-weight: 700; }
+
+  /* Counter gates */
+  .gate-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .gate-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-elev); }
+  .gate-box h4 { margin: 0 0 6px !important; font-size: 14px !important; font-family: var(--mono); }
+  .gate-box .checkbox { margin-right: 12px; }
+  .gate-result { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .gate-result th, .gate-result td { padding: 6px 8px; border: 1px solid var(--border); text-align: center; }
+  .gate-result th { background: var(--surface); }
+  .gate-result td.allowed { background: var(--ok-soft); color: var(--ok); font-weight: 700; }
+  .gate-result td.denied { background: var(--bad-soft); color: var(--bad); font-weight: 700; }
+  .gate-result td.stopped { color: var(--warn); font-weight: 700; }
+</style>
+</head>
+<body data-chapter="privilege">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 17</div>
+    <h1>Privilege Modes and CSRs</h1>
+    <p class="lead">An application must not be allowed to meddle with the operating system, and the operating system must not be allowed to meddle with the firmware, because everyone makes mistakes and someone will always have bad intentions. RISC-V divides how much authority a hart has while executing instructions into <strong>privilege modes</strong>, and it gathers the switches and gauges that control the hart into a separate 4096-entry address space called the <strong>CSRs (control and status registers)</strong>. This chapter explains why the three modes M, S, and U are needed, how access rights are engraved into the CSR address itself, and then dissects key registers such as misa and mstatus field by field.</p>
+    <ul class="objectives">
+      <li>Explain why privilege levels are needed, the roles of the M, S, and U modes, and which combinations are allowed.</li>
+      <li>Understand that a hart runs in exactly one mode at a time, and that the mode changes only through traps and xRET.</li>
+      <li>Determine the minimum privilege and read-only status of a CSR from just the top 4 bits of its 12-bit address.</li>
+      <li>Read a hart's ISA from misa, and know what each field of mstatus and sstatus does.</li>
+      <li>Know the differences among the WPRI, WLRL, and WARL rules, and how to use them to discover hardware features.</li>
+      <li>Know the purpose of counter access control (mcounteren, scounteren, mcountinhibit), Smstateen, and Smcsrind.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-intro.html" target="_blank" rel="noopener">Privileged · Introduction</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Ch.1 CSRs</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Ch.2 Machine-Level ISA 1.13</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html" target="_blank" rel="noopener">Ch.11 Supervisor-Level ISA 1.13</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/smstateen.html" target="_blank" rel="noopener">Smstateen</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/indirect-csr.html" target="_blank" rel="noopener">Smcsrind</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="levels">
+    <h2>Why Privilege Levels Are Needed</h2>
+    <p>A web browser, an operating system kernel, and boot firmware all run together on a single computer. If a bug in the browser could overwrite kernel memory, or a malicious app could drive the disk controller directly, the whole system would be at risk. So the hardware must distinguish <b>“what the currently running code is allowed to do.”</b> This distinction is the <span class="term">privilege level</span>. The specification defines privilege levels as a means of protecting the components of the software stack from one another, and states that attempting an operation not permitted by the current mode raises an exception.</p>
+    <p>A RISC-V hart always runs at some privilege level, encoded in 2 bits. Three levels are currently defined.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th class="number">Level</th><th>Encoding</th><th>Name</th><th>Abbreviation</th><th>Typically runs</th></tr></thead>
+      <tbody>
+        <tr><td class="number">0</td><td><code>00</code></td><td>User/Application</td><td><b>U</b></td><td>Application programs</td></tr>
+        <tr><td class="number">1</td><td><code>01</code></td><td>Supervisor</td><td><b>S</b></td><td>Operating system kernel</td></tr>
+        <tr><td class="number">2</td><td><code>10</code></td><td><i>Reserved</i></td><td>—</td><td>Reserved (not used as a mode)</td></tr>
+        <tr><td class="number">3</td><td><code>11</code></td><td>Machine</td><td><b>M</b></td><td>Firmware, SBI implementation, security monitor</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 400" role="img" aria-label="The privilege-mode ladder. Traps climb from U at the bottom toward M at the top, and sret and mret come back down.">
+        <defs>
+          <marker id="ladder-arrow-up" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="ladder-arrow-down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="ladder-path-u-to-s" d="M672 332 C 740 332, 740 232, 676 232"/>
+          <path id="ladder-path-s-to-m" d="M672 222 C 740 222, 740 122, 676 122"/>
+          <path id="ladder-path-s-to-u" d="M168 232 C 100 232, 100 332, 164 332"/>
+          <path id="ladder-path-m-to-s" d="M168 122 C 100 122, 100 222, 164 222"/>
+        </defs>
+        <text x="20" y="44" class="t-faint">More privilege ▲</text>
+        <text x="20" y="390" class="t-faint">Less privilege ▼</text>
+        <!-- Debug mode -->
+        <rect x="170" y="14" width="500" height="50" rx="10" fill="none" stroke="var(--violet)" stroke-dasharray="6 5" stroke-width="1.5"/>
+        <text x="420" y="36" text-anchor="middle" class="t-violet" style="font-size:14px">D mode (Debug) — optional</text>
+        <text x="420" y="54" text-anchor="middle" class="t-faint">Entered only when a debugger halts the hart; more access than M</text>
+        <!-- M -->
+        <rect x="170" y="82" width="500" height="80" rx="12" class="f-gold-soft"/>
+        <rect x="186" y="104" width="58" height="36" rx="8" class="f-gold"/>
+        <text x="215" y="127" text-anchor="middle" class="t-mono t-bold" style="fill:var(--on-accent)">11</text>
+        <text x="262" y="114" class="t t-bold">M mode · Machine</text>
+        <text x="262" y="136" class="t-dim">Firmware · SBI impl. (e.g. OpenSBI) · security monitor</text>
+        <text x="262" y="154" class="t-faint">The only mode every hart must have</text>
+        <!-- S -->
+        <rect x="170" y="182" width="500" height="80" rx="12" class="f-violet-soft"/>
+        <rect x="186" y="204" width="58" height="36" rx="8" fill="var(--violet)"/>
+        <text x="215" y="227" text-anchor="middle" class="t-mono t-bold" style="fill:var(--on-accent)">01</text>
+        <text x="262" y="214" class="t t-bold">S mode · Supervisor</text>
+        <text x="262" y="236" class="t-dim">OS kernel · virtual memory management</text>
+        <text x="262" y="254" class="t-faint">With H, also runs a hypervisor as HS mode (Ch. 21)</text>
+        <!-- U -->
+        <rect x="170" y="282" width="500" height="80" rx="12" class="f-teal-soft"/>
+        <rect x="186" y="304" width="58" height="36" rx="8" fill="var(--teal)"/>
+        <text x="215" y="327" text-anchor="middle" class="t-mono t-bold" style="fill:var(--on-accent)">00</text>
+        <text x="262" y="314" class="t t-bold">U mode · User</text>
+        <text x="262" y="336" class="t-dim">Application programs — least privilege</text>
+        <text x="262" y="354" class="t-faint">Can access only a few CSRs, e.g. counters and FP status</text>
+        <!-- Traps go up, xRET goes down -->
+        <use href="#ladder-path-u-to-s" class="s-gold flow-dash" marker-end="url(#ladder-arrow-up)"/>
+        <use href="#ladder-path-s-to-m" class="s-gold flow-dash" marker-end="url(#ladder-arrow-up)"/>
+        <use href="#ladder-path-s-to-u" class="s-accent flow-dash" marker-end="url(#ladder-arrow-down)"/>
+        <use href="#ladder-path-m-to-s" class="s-accent flow-dash" marker-end="url(#ladder-arrow-down)"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite"><mpath href="#ladder-path-u-to-s"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite"><mpath href="#ladder-path-s-to-m"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.4s" begin="-1.0s" repeatCount="indefinite"><mpath href="#ladder-path-s-to-u"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite"><mpath href="#ladder-path-m-to-s"/></animateMotion></circle>
+        <text x="748" y="268" class="t-gold" style="font-size:13px">Trap</text>
+        <text x="748" y="286" class="t-faint">ecall · exc.</text>
+        <text x="748" y="302" class="t-faint">· interrupt</text>
+        <text x="748" y="168" class="t-gold" style="font-size:13px">Trap</text>
+        <text x="748" y="186" class="t-faint">ecall in S,</text>
+        <text x="748" y="202" class="t-faint">undelegated</text>
+        <text x="42" y="282" class="t-accent" style="font-size:13px">sret</text>
+        <text x="42" y="182" class="t-accent" style="font-size:13px">mret</text>
+      </svg></div>
+      <figcaption><b>Figure 17-1.</b> The privilege-mode ladder. The gold dots trace the path by which traps (ecall, exceptions, interrupts) climb to a higher privilege, and the navy dots trace the path back down via <code>sret</code> and <code>mret</code>. These are the only two ways to change mode. The number on each chip at the left is that mode's 2-bit encoding.</figcaption>
+    </figure>
+
+    <p>The specification makes M mode <b>the highest-privileged mode and the only mandatory one</b>. Code running in M mode has low-level access to the machine's implementation details and is therefore inherently trusted. How many modes to provide on top of it is the implementation's choice. Fewer modes make the hardware cheaper but weaken isolation.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th class="number">Number of modes</th><th>Supported modes</th><th>Intended use (per the spec)</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td class="number">1</td><td><b>M</b></td><td>Simple embedded systems</td><td>An MCU in a sensor node running a single firmware image</td></tr>
+        <tr><td class="number">2</td><td><b>M, U</b></td><td>Secure embedded systems</td><td>RTOS kernel (M) + isolated tasks (U)</td></tr>
+        <tr><td class="number">3</td><td><b>M, S, U</b></td><td>Systems running Unix-like operating systems</td><td>OpenSBI (M) + Linux (S) + apps (U)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Protection is possible even with only M mode</strong><p>If M is the only mode, nothing can be protected from faulty application code. Even so, the PMP (physical memory protection) <b>lock (L) bit</b> can restrict accesses by M mode itself, providing limited protection for regions such as a boot ROM (<a href="memory-protection.html">Chapter 20</a>).</p></div>
+
+    <h3>“Level” and “Mode” Are Not the Same</h3>
+    <p>The specification distinguishes <b>which level code was written for</b> from <b>which mode it actually runs in</b>. Usually they are the same, but a classic virtual machine monitor runs a guest operating system written for S level in U mode. Whenever the guest uses an S-level instruction or CSR, it traps, and a monitor in a higher mode emulates it. The same binary can run in both environments because the operating system is written against <b>a contract called the SBI</b>, not against the hardware.</p>
+    <div class="callout deep"><strong>A fourth mode: Debug mode</strong><p>An implementation may provide <b>D mode</b> for off-chip debugging and manufacturing test. It can be viewed as an additional privilege mode with even more access than M, and a few CSR addresses (0x7B0–0x7BF) are reserved for D mode only. The detailed behavior is defined by the separate debug specification (<a href="platform.html">Chapter 22</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="execution-environment">
+    <h2>One Mode at a Time: Execution Environments and Mode Switching</h2>
+    <p>The privileged specification describes the software stack as pairs: an <b>interface</b> through which the software above talks to what is below, and an <b>execution environment</b> that implements that interface. An application talks to the application execution environment (AEE) through the <span class="term">ABI</span><span class="english">(Application Binary Interface)</span>, and an operating system talks to the supervisor execution environment (SEE) through the <span class="term">SBI</span><span class="english">(Supervisor Binary Interface)</span>. When a hypervisor is present, one more layer, the HBI and HEE, appears beneath them.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 330" role="img" aria-label="Three privileged software stacks: a single application, an operating system, and a hypervisor">
+        <g>
+          <text x="130" y="22" text-anchor="middle" class="t t-bold">① Single app</text>
+          <rect x="40" y="40" width="180" height="44" rx="8" class="f-elev"/><text x="130" y="67" text-anchor="middle" class="t">Application</text>
+          <rect x="40" y="92" width="180" height="30" rx="6" class="f-accent"/><text x="130" y="112" text-anchor="middle" class="t-on-accent">ABI</text>
+          <rect x="40" y="130" width="180" height="44" rx="8" class="f-teal-soft"/><text x="130" y="157" text-anchor="middle" class="t">AEE</text>
+        </g>
+        <g>
+          <text x="420" y="22" text-anchor="middle" class="t t-bold">② Operating system</text>
+          <rect x="310" y="40" width="82" height="44" rx="8" class="f-elev"/><text x="351" y="67" text-anchor="middle" class="t">App</text>
+          <rect x="448" y="40" width="82" height="44" rx="8" class="f-elev"/><text x="489" y="67" text-anchor="middle" class="t">App</text>
+          <rect x="310" y="92" width="82" height="30" rx="6" class="f-accent"/><text x="351" y="112" text-anchor="middle" class="t-on-accent">ABI</text>
+          <rect x="448" y="92" width="82" height="30" rx="6" class="f-accent"/><text x="489" y="112" text-anchor="middle" class="t-on-accent">ABI</text>
+          <rect x="310" y="130" width="220" height="44" rx="8" class="f-violet-soft"/><text x="420" y="157" text-anchor="middle" class="t">OS (acts as AEE)</text>
+          <rect x="310" y="182" width="220" height="30" rx="6" class="f-accent"/><text x="420" y="202" text-anchor="middle" class="t-on-accent">SBI</text>
+          <rect x="310" y="220" width="220" height="44" rx="8" class="f-gold-soft"/><text x="420" y="247" text-anchor="middle" class="t">SEE (e.g. firmware)</text>
+        </g>
+        <g>
+          <text x="710" y="22" text-anchor="middle" class="t t-bold">③ Hypervisor</text>
+          <rect x="604" y="40" width="100" height="30" rx="6" class="f-elev"/><text x="654" y="60" text-anchor="middle" class="t-dim">App · ABI</text>
+          <rect x="716" y="40" width="100" height="30" rx="6" class="f-elev"/><text x="766" y="60" text-anchor="middle" class="t-dim">App · ABI</text>
+          <rect x="604" y="78" width="100" height="40" rx="8" class="f-violet-soft"/><text x="654" y="103" text-anchor="middle" class="t">OS</text>
+          <rect x="716" y="78" width="100" height="40" rx="8" class="f-violet-soft"/><text x="766" y="103" text-anchor="middle" class="t">OS</text>
+          <rect x="604" y="126" width="100" height="26" rx="6" class="f-accent"/><text x="654" y="144" text-anchor="middle" class="t-on-accent">SBI</text>
+          <rect x="716" y="126" width="100" height="26" rx="6" class="f-accent"/><text x="766" y="144" text-anchor="middle" class="t-on-accent">SBI</text>
+          <rect x="604" y="160" width="212" height="44" rx="8" class="f-gold-soft"/><text x="710" y="187" text-anchor="middle" class="t">Hypervisor (as SEE)</text>
+          <rect x="604" y="212" width="212" height="30" rx="6" class="f-accent"/><text x="710" y="232" text-anchor="middle" class="t-on-accent">HBI</text>
+          <rect x="604" y="250" width="212" height="44" rx="8" class="f-surface"/><text x="710" y="277" text-anchor="middle" class="t">HEE</text>
+        </g>
+        <text x="420" y="318" text-anchor="middle" class="t-faint">Dark boxes = abstract interfaces (contracts); light boxes = concrete software or hardware implementing them</text>
+      </svg></div>
+      <figcaption><b>Figure 17-2.</b> The three software stacks from the specification's introduction. As in the spec, interfaces are drawn as dark boxes and actual components as light boxes. If an operating system is written only against the SBI, the same binary runs unchanged whether the SEE beneath it is a simple boot loader or a virtual machine created by a hypervisor.</figcaption>
+    </figure>
+
+    <p>Turn this stack into a timeline for a single hart and the basic rule of the privileged architecture emerges: <b>at any moment, a hart runs in exactly one privilege mode.</b> And the mode changes in only two ways.</p>
+    <ol>
+      <li><b>Traps</b> — When an <code>ecall</code>, exception, or interrupt occurs, the hart jumps to a handler and enters <b>the same or a higher</b> privilege mode. A trap that raises privilege is called a <span class="term">vertical trap</span>, and one that stays at the same level a <span class="term">horizontal trap</span>. The spec states plainly that “traps never transition from a more-privileged mode to a less-privileged mode.”</li>
+      <li><b>xRET</b> — When the handler finishes, <code>mret</code> or <code>sret</code> returns to the previous mode saved at trap time (mstatus.MPP or SPP). This is the only regular path for lowering privilege.</li>
+    </ol>
+    <p>We will follow step by step what is saved and restored on a trap, and how, in <a href="trap.html">Chapter 18</a>. For now, just get used to how the mode rises and falls over time.</p>
+
+    <div class="sim" id="mode-timeline-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Privilege-Mode Timeline of a Single Hart</h3></div>
+      <div class="sim-view"><canvas id="mode-timeline-canvas" aria-label="Timeline of a hart moving among U, S, and M modes over time"></canvas></div>
+      <div class="step-description" id="mode-timeline-description">Press play and the hart starts out in an application (U).</div>
+      <div class="sim-controls">
+        <div class="control"><span>Playback</span><div class="button-row"><button class="button primary" id="mode-timeline-play">Pause</button><button class="button" id="mode-timeline-restart">Restart</button></div></div>
+        <label class="control"><span>Speed <output id="mode-timeline-speed-output"></output></span><input type="range" id="mode-timeline-speed" min="1" max="4" value="2"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Current mode</span><span class="value" id="mode-timeline-mode">U</span></div>
+        <div class="stat"><span class="key">Last transition</span><span class="value" id="mode-timeline-event">—</span></div>
+      </div>
+      <div class="sim-note">Watch how, on a traditional system without the Sstc extension, a timer interrupt is delivered to S mode by way of M mode. Gold arrows (traps) always go up; navy arrows (xRET) always go down.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="csr-address-space">
+    <h2>The 4096-Entry CSR Address Space</h2>
+    <p>The <span class="term">CSRs</span><span class="english">(Control and Status Registers)</span> are a storage space separate from the integer registers x0–x31. A CSR instruction selects one with its 12-bit <code>csr</code> field (instruction bits 31–20), so there can be up to 4096 of them. The entire privileged architecture is built on top of this space: the trap handler address (mtvec), the interrupt-enable bits (mie), and the page-table location (satp) are all CSRs.</p>
+    <p>What is clever about RISC-V is that <b>the access rules are engraved into the address itself</b>. The top 2 bits of the address, <code>csr[11:10]</code>, say whether the register is read/write (00, 01, 10) or read-only (11), and the next 2 bits, <code>csr[9:8]</code>, give the <b>lowest privilege</b> that may access that CSR. The hardware can finish a first-pass check by looking at just 4 bits, without searching any table.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 345" role="img" aria-label="The 12-bit CSR address divided into three parts, with four examples">
+        <g transform="translate(60,20)">
+          <!-- Twelve bit cells -->
+          <g id="csr-bits-boxes">
+            <rect x="0" y="20" width="110" height="44" rx="6" class="f-gold-soft"/>
+            <rect x="120" y="20" width="110" height="44" rx="6" class="f-accent-soft"/>
+            <rect x="240" y="20" width="480" height="44" rx="6" class="f-surface"/>
+          </g>
+          <text x="27" y="14" text-anchor="middle" class="t-faint">11</text><text x="83" y="14" text-anchor="middle" class="t-faint">10</text>
+          <text x="147" y="14" text-anchor="middle" class="t-faint">9</text><text x="203" y="14" text-anchor="middle" class="t-faint">8</text>
+          <text x="260" y="14" text-anchor="middle" class="t-faint">7</text><text x="700" y="14" text-anchor="middle" class="t-faint">0</text>
+          <text x="55" y="47" text-anchor="middle" class="t t-bold">[11:10]</text>
+          <text x="175" y="47" text-anchor="middle" class="t t-bold">[9:8]</text>
+          <text x="480" y="47" text-anchor="middle" class="t t-bold">[7:0] index within the region</text>
+          <text x="55" y="90" text-anchor="middle" class="t-gold">Read/write</text>
+          <text x="55" y="108" text-anchor="middle" class="t-dim">00·01·10 = R/W</text>
+          <text x="55" y="125" text-anchor="middle" class="t-dim">11 = read-only</text>
+          <text x="175" y="90" text-anchor="middle" class="t-accent">Min. privilege</text>
+          <text x="175" y="108" text-anchor="middle" class="t-dim">00 U · 01 S</text>
+          <text x="175" y="125" text-anchor="middle" class="t-dim">10 HS · 11 M</text>
+          <text x="480" y="90" text-anchor="middle" class="t-dim">Some [7:4] patterns are for nonstandard “custom” use</text>
+          <text x="480" y="108" text-anchor="middle" class="t-dim">e.g. 0x7C0–0x7FF, 0xBC0–0xBFF: M-level custom R/W</text>
+        </g>
+        <!-- Examples -->
+        <g transform="translate(60,176)" class="t-mono">
+          <text x="0" y="0" class="t-faint">Examples</text>
+          <g transform="translate(0,22)">
+            <text x="0" y="0" class="t-mono t-bold">0x300 mstatus</text>
+            <text x="190" y="0" class="t-mono"><tspan class="t-gold" style="font-size:13px">00</tspan> <tspan class="t-accent" style="font-size:13px">11</tspan> 0000 0000</text>
+            <text x="420" y="0" class="t-dim">Read/write, M mode and above</text>
+          </g>
+          <g transform="translate(0,52)">
+            <text x="0" y="0" class="t-mono t-bold">0x100 sstatus</text>
+            <text x="190" y="0" class="t-mono"><tspan class="t-gold" style="font-size:13px">00</tspan> <tspan class="t-accent" style="font-size:13px">01</tspan> 0000 0000</text>
+            <text x="420" y="0" class="t-dim">Read/write, S mode and above</text>
+          </g>
+          <g transform="translate(0,82)">
+            <text x="0" y="0" class="t-mono t-bold">0xC00 cycle</text>
+            <text x="190" y="0" class="t-mono"><tspan class="t-gold" style="font-size:13px">11</tspan> <tspan class="t-accent" style="font-size:13px">00</tspan> 0000 0000</text>
+            <text x="420" y="0" class="t-dim">Read-only, from U (counter gates must be open)</text>
+          </g>
+          <g transform="translate(0,112)">
+            <text x="0" y="0" class="t-mono t-bold">0xF14 mhartid</text>
+            <text x="190" y="0" class="t-mono"><tspan class="t-gold" style="font-size:13px">11</tspan> <tspan class="t-accent" style="font-size:13px">11</tspan> 0001 0100</text>
+            <text x="420" y="0" class="t-dim">Read-only, M mode only</text>
+          </g>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 17-3.</b> The structure of the 12-bit CSR address. The top 4 bits alone decide “who may read and who may write.” This keeps the hardware's permission check simple, at the cost of constraining how CSRs can be laid out in the address space.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“The top two bits (csr[11:10]) indicate whether the register is read/write (00,01, or 10) or read-only (11). The next two bits (csr[9:8]) encode the lowest privilege level that can access the CSR, with the pattern 10 representing hypervisor CSRs.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Privileged Vol. II, §1.1.1 CSR Address Mapping Conventions</a> — Note that the pattern 10, which is reserved in the privilege-level encoding, means the hypervisor (HS) level in a CSR address.</p></div>
+
+    <p>On top of this rule, the specification defines an allocation table that separates standard and custom regions. CSRs defined in the custom regions are guaranteed never to be redefined by future standard extensions, so chip vendors can safely place their own CSRs there.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Min. privilege [9:8]</th><th>Standard read/write</th><th>Custom read/write</th><th>Standard read-only</th><th>Custom read-only</th></tr></thead>
+      <tbody>
+        <tr><td><b>U</b> (00)</td><td><code>0x000–0x0FF</code> <code>0x400–0x4FF</code></td><td><code>0x800–0x8FF</code></td><td><code>0xC00–0xCBF</code></td><td><code>0xCC0–0xCFF</code></td></tr>
+        <tr><td><b>S</b> (01)</td><td><code>0x100–0x1FF</code> <code>0x500–0x5BF</code> <code>0x900–0x9BF</code></td><td><code>0x5C0–0x5FF</code> <code>0x9C0–0x9FF</code></td><td><code>0xD00–0xDBF</code></td><td><code>0xDC0–0xDFF</code></td></tr>
+        <tr><td><b>HS</b> (10)</td><td><code>0x200–0x2FF</code> <code>0x600–0x6BF</code> <code>0xA00–0xABF</code></td><td><code>0x6C0–0x6FF</code> <code>0xAC0–0xAFF</code></td><td><code>0xE00–0xEBF</code></td><td><code>0xEC0–0xEFF</code></td></tr>
+        <tr><td><b>M</b> (11)</td><td><code>0x300–0x3FF</code> <code>0x700–0x79F</code> <code>0xB00–0xBBF</code><br>Debug: <code>0x7A0–0x7AF</code></td><td><code>0x7C0–0x7FF</code> <code>0xBC0–0xBFF</code></td><td><code>0xF00–0xFBF</code></td><td><code>0xFC0–0xFFF</code></td></tr>
+      </tbody>
+    </table></div>
+    <p><code>0x7B0–0x7BF</code> holds debug-only CSRs (dcsr, dpc, and so on) visible only in D mode, and the specification recommends that M-mode accesses to this range raise an illegal-instruction exception. The figure below is a map of all 4096 entries, grouped 16 at a time and colored. Click a cell to send that address to the decoder below.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg id="csr-map-svg" viewBox="0 0 840 500" role="img" aria-label="Map of the CSR address space. Columns are address bits 7-4; rows are bits 11-8."></svg></div>
+      <figcaption><b>Figure 17-4.</b> Map of the CSR address space. Each cell holds 16 CSRs. Rows are the top 4 bits (<code>csr[11:8]</code>) and columns are <code>csr[7:4]</code>. You can see at a glance that permissions are the same across a row, and that the right end of each row (<code>[7:6]=11</code>) is usually a custom region.</figcaption>
+    </figure>
+
+    <div class="callout deep"><strong>“Shadow” CSRs exist only for counters</strong><p>When the specification wants a CSR that is read-only at a lower level to be read/write at a higher level, it <b>gives it a separate address</b>. For example, <code>cycle</code> (0xC00, U read-only) is a shadow of <code>mcycle</code> (0xB00, M read/write). This way, permitted reads execute immediately without trapping, and only forbidden writes are filtered out. Currently, only the counters have such shadow CSRs.</p></div>
+
+    <div class="sim" id="csr-decoder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>CSR Address Decoder</h3></div>
+      <div class="sim-pad">
+        <div class="decoder-layout">
+          <div class="bit-groups" id="csr-decoder-bits" aria-label="The 12 bits of the CSR address. Click to flip a bit."></div>
+          <div class="table-wrap" style="margin:0"><table class="access-matrix" id="csr-decoder-matrix" aria-live="polite"></table></div>
+          <div class="decoder-notes" id="csr-decoder-notes"></div>
+        </div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>Address (hex)</span><input type="text" id="csr-decoder-address" value="0x300" size="7" spellcheck="false" autocomplete="off"></label>
+        <label class="control"><span>Pick by name</span><select id="csr-decoder-select"></select></label>
+        <div class="control"><span>XLEN</span><div class="segmented" id="csr-decoder-xlen"><button data-value="32">RV32</button><button data-value="64" class="on">RV64</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Name</span><span class="value" id="csr-decoder-name">mstatus</span></div>
+        <div class="stat"><span class="key">[11:10] Access</span><span class="value" id="csr-decoder-access">Read/write</span></div>
+        <div class="stat"><span class="key">[9:8] Min. privilege</span><span class="value" id="csr-decoder-privilege">M</span></div>
+        <div class="stat"><span class="key">Allocation</span><span class="value" id="csr-decoder-category">Standard</span></div>
+      </div>
+      <div class="sim-note">Click bits to change <code>0x300</code> (mstatus) into <code>0xF14</code> (mhartid). The moment the top two bits become 11, every “write” cell turns red. Also try picking <code>0xC80</code> (cycleh) and switching XLEN to RV64 to see what happens. In the table, “read” means <code>csrr</code> (= <code>csrrs rd, csr, x0</code>), and “write” means an instruction that actually writes a value to the CSR, such as <code>csrw</code>.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="csr-access">
+    <h2>CSR Instructions and the Illegal-Instruction Exception</h2>
+    <p>CSRs are read and written only by the six instructions of the Zicsr extension (<a href="small-extensions.html">Chapter 16</a>). All six perform an atomic read-modify-write, but depending on their operands they <b>may skip the read or the write entirely</b>. This difference feeds directly into the permission check: an instruction that only reads a read-only CSR is fine, but an instruction that “attempts” to write the same CSR raises an exception even if the value is 0.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>Condition</th><th>Reads CSR</th><th>Writes CSR</th><th>Common pseudoinstruction</th></tr></thead>
+      <tbody>
+        <tr><td rowspan="2"><code>csrrw</code></td><td>rd = x0</td><td>No</td><td>Yes</td><td><code>csrw csr, rs</code></td></tr>
+        <tr><td>rd ≠ x0</td><td>Yes</td><td>Yes</td><td><code>csrrw rd, csr, rs</code></td></tr>
+        <tr><td rowspan="2"><code>csrrs</code> · <code>csrrc</code></td><td>rs1 = x0</td><td>Yes</td><td><b>No</b></td><td><code>csrr rd, csr</code></td></tr>
+        <tr><td>rs1 ≠ x0</td><td>Yes</td><td>Yes (even if the register value is 0)</td><td><code>csrs</code> · <code>csrc</code></td></tr>
+        <tr><td><code>csrrwi</code></td><td>rd = x0</td><td>No</td><td>Yes</td><td><code>csrwi</code></td></tr>
+        <tr><td><code>csrrsi</code> · <code>csrrci</code></td><td>uimm = 0</td><td>Yes</td><td><b>No</b></td><td>—</td></tr>
+      </tbody>
+    </table></div>
+    <p>The specification defines the following cases in which a CSR access fails.</p>
+    <ul>
+      <li>An instruction that accesses a <b>nonexistent CSR</b> is reserved. In practice, implementations usually raise an illegal-instruction exception.</li>
+      <li>An access with <b>insufficient privilege</b> raises an illegal-instruction exception. (With the hypervisor extension, some cases become virtual-instruction exceptions instead.)</li>
+      <li>Attempting to <b>write a read-only CSR</b> raises an illegal-instruction exception.</li>
+      <li>If only <b>some bits of a read/write CSR are read-only</b>, writes to those bits are <b>ignored</b> without an exception.</li>
+    </ul>
+    <p>On top of this there is a “second gatekeeper” that the address rules alone cannot express. If mstatus.TVM is 1, S-mode access to <code>satp</code> is blocked; if an mcounteren bit is 0, S-mode counter reads are blocked; if an mstateen bit is 0, access to a new extension's state is blocked. On RV64, the addresses of the RV32-only upper-half CSRs (<code>cycleh</code> and so on) are reserved, so accessing them usually raises an illegal-instruction exception.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 280" role="img" aria-label="Flowchart of the CSR access check">
+        <defs><marker id="access-flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="access-flow-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <marker id="access-flow-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker></defs>
+        <rect x="10" y="40" width="110" height="64" rx="10" class="f-elev"/>
+        <text x="65" y="66" text-anchor="middle" class="t t-bold">CSR instr.</text>
+        <text x="65" y="86" text-anchor="middle" class="t-faint">csr = 12 bits</text>
+        <path d="M122 72 H136" class="s-line" marker-end="url(#access-flow-arrow)"/>
+        <rect x="140" y="32" width="130" height="80" rx="10" class="f-surface"/>
+        <text x="205" y="58" text-anchor="middle" class="t t-bold">① Exists?</text>
+        <text x="205" y="78" text-anchor="middle" class="t-faint">Is it implemented?</text>
+        <text x="205" y="96" text-anchor="middle" class="t-faint">…h reserved on RV64</text>
+        <path d="M272 72 H286" class="s-line" marker-end="url(#access-flow-arrow)"/>
+        <rect x="290" y="32" width="140" height="80" rx="10" class="f-accent-soft"/>
+        <text x="360" y="58" text-anchor="middle" class="t t-bold">② Privilege OK?</text>
+        <text x="360" y="78" text-anchor="middle" class="t-dim">current mode ≥ csr[9:8]</text>
+        <text x="360" y="96" text-anchor="middle" class="t-faint">0x7B0–0x7BF: D only</text>
+        <path d="M432 72 H446" class="s-line" marker-end="url(#access-flow-arrow)"/>
+        <rect x="450" y="32" width="140" height="80" rx="10" class="f-gold-soft"/>
+        <text x="520" y="58" text-anchor="middle" class="t t-bold">③ Write allowed?</text>
+        <text x="520" y="78" text-anchor="middle" class="t-dim">✗ if writing and</text>
+        <text x="520" y="96" text-anchor="middle" class="t-dim">csr[11:10]=11</text>
+        <path d="M592 72 H606" class="s-line" marker-end="url(#access-flow-arrow)"/>
+        <rect x="610" y="32" width="120" height="80" rx="10" class="f-violet-soft"/>
+        <text x="670" y="58" text-anchor="middle" class="t t-bold">④ Extra gates</text>
+        <text x="670" y="78" text-anchor="middle" class="t-faint">TVM · counteren</text>
+        <text x="670" y="96" text-anchor="middle" class="t-faint">stateen · STCE</text>
+        <path d="M732 72 H746" class="s-ok flow-dash" marker-end="url(#access-flow-arrow-ok)"/>
+        <rect x="750" y="32" width="82" height="80" rx="10" class="f-ok-soft"/>
+        <text x="791" y="62" text-anchor="middle" class="t t-bold">Pass</text>
+        <text x="791" y="82" text-anchor="middle" class="t-dim">read/write</text>
+        <text x="791" y="99" text-anchor="middle" class="t-dim">performed</text>
+        <path d="M205 114 V176" class="s-bad s-dashed" marker-end="url(#access-flow-arrow-bad)"/>
+        <path d="M360 114 V176" class="s-bad s-dashed" marker-end="url(#access-flow-arrow-bad)"/>
+        <path d="M520 114 V176" class="s-bad s-dashed" marker-end="url(#access-flow-arrow-bad)"/>
+        <path d="M670 114 V176" class="s-bad s-dashed" marker-end="url(#access-flow-arrow-bad)"/>
+        <text x="213" y="150" class="t-faint">No</text><text x="368" y="150" class="t-faint">No</text><text x="528" y="150" class="t-faint">No</text><text x="678" y="150" class="t-faint">Closed</text>
+        <rect x="140" y="180" width="590" height="50" rx="10" class="f-bad-soft"/>
+        <text x="435" y="203" text-anchor="middle" class="t t-bold">Illegal-instruction exception (mcause = 2)</text>
+        <text x="435" y="221" text-anchor="middle" class="t-faint">mtval may hold the instruction · virtualized cases may be virtual-instruction</text>
+        <text x="420" y="262" text-anchor="middle" class="t-faint">Even after passing, writes to read-only bits inside a read/write CSR are silently ignored</text>
+      </svg></div>
+      <figcaption><b>Figure 17-5.</b> The gates a CSR access must pass to succeed. Gates ①–③ can be decided from the address alone, while ④ depends on the state of other CSRs. Whichever gate blocks the access, the result is the same illegal-instruction exception, which is handled by the trap mechanism of Chapter 18.</figcaption>
+    </figure>
+
+    <div class="codebox" data-title="Permissions and CSRs — assume each line runs in U mode"><span class="keyword">csrr</span>  <span class="register">t0</span>, mhartid        <span class="comment"># 0xF14: minimum privilege M → illegal-instruction</span>
+<span class="keyword">csrr</span>  <span class="register">t1</span>, cycle          <span class="comment"># 0xC00: readable from U. Succeeds only if mcounteren.CY and scounteren.CY are open</span>
+<span class="keyword">csrw</span>  cycle, <span class="register">t1</span>          <span class="comment"># 0xC00 is read-only ([11:10]=11) → illegal-instruction in any mode</span>
+<span class="keyword">csrrs</span> <span class="register">t2</span>, fflags, <span class="register">x0</span>     <span class="comment"># rs1=x0, so no write. Succeeds if FP state (mstatus.FS) is not Off</span>
+<span class="keyword">csrs</span>  sstatus, <span class="register">t3</span>        <span class="comment"># 0x100: minimum privilege S → illegal-instruction</span></div>
+    <div class="callout warn"><strong>No distinction between “permission violation” and “privileged instruction”</strong><p>The specification does not have a separate privileged-instruction exception apart from the illegal-instruction exception. This keeps the architecture simpler and also hides which higher-privilege instructions are implemented. If the two must be told apart, software in the higher mode that receives the trap decides the policy.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="machine-information">
+    <h2>A Hart's ID Card: misa and the ID Registers</h2>
+    <p>The first thing firmware needs to know right after boot is “what kind of hart am I running on?” For this, the specification requires a few M-mode CSRs to always be readable. At the center of them is <span class="term">misa</span><span class="english">(Machine ISA register, 0x301)</span>. misa is a WARL read/write register whose top two bits hold the base integer width and whose bottom 26 bits indicate the presence of the single-letter extensions.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 250" role="img" aria-label="Field layout of the misa register and the extension bits A through Z">
+        <g transform="translate(20,18)">
+          <text x="0" y="10" class="t-faint">MXLEN-1</text>
+          <text x="118" y="10" class="t-faint" text-anchor="end">MXLEN-2</text>
+          <text x="140" y="10" class="t-faint">MXLEN-3</text>
+          <text x="520" y="10" class="t-faint" text-anchor="end">26</text>
+          <text x="540" y="10" class="t-faint">25</text>
+          <text x="800" y="10" class="t-faint" text-anchor="end">0</text>
+          <rect x="0" y="18" width="128" height="46" rx="6" class="f-gold-soft"/>
+          <text x="64" y="40" text-anchor="middle" class="t t-bold">MXL</text>
+          <text x="64" y="57" text-anchor="middle" class="t-faint">WARL · read-only</text>
+          <rect x="136" y="18" width="392" height="46" rx="6" class="f-surface"/>
+          <text x="332" y="40" text-anchor="middle" class="t">0</text>
+          <text x="332" y="57" text-anchor="middle" class="t-faint">MXLEN-28 bits, read as 0</text>
+          <rect x="536" y="18" width="264" height="46" rx="6" class="f-accent-soft"/>
+          <text x="668" y="40" text-anchor="middle" class="t t-bold">Extensions[25:0]</text>
+          <text x="668" y="57" text-anchor="middle" class="t-faint">WARL · 1 bit per letter</text>
+          <path d="M536 66 L 0 112" class="s-line s-dashed"/>
+          <path d="M800 66 L 800 112" class="s-line s-dashed"/>
+        </g>
+        <g id="misa-figure-letters" transform="translate(20,132)"></g>
+        <g transform="translate(20,232)">
+          <rect x="0" y="-11" width="14" height="14" rx="3" class="f-accent-soft"/><text x="20" y="1" class="t-faint">Defined</text>
+          <rect x="120" y="-11" width="14" height="14" rx="3" class="f-surface"/><text x="140" y="1" class="t-faint">Reserved</text>
+          <rect x="200" y="-11" width="14" height="14" rx="3" class="f-warn-soft"/><text x="220" y="1" class="t-faint">Tentative (N, P)</text>
+          <rect x="350" y="-11" width="14" height="14" rx="3" class="f-violet-soft"/><text x="370" y="1" class="t-faint">X = nonstandard extensions present</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 17-6.</b> The layout of misa. Bit 0 is A and bit 25 is Z. I and E indicate the base ISA, and S and U indicate whether those modes exist. Multi-letter extensions such as Zba and Zicsr have no bit in misa; they are advertised by separate means such as the device tree.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>MXL</th><th>XLEN</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>1</code></td><td>32</td><td rowspan="3">MXLEN = 2<sup>MXL+4</sup>. If misa is nonzero, MXL gives M mode's effective XLEN (MXLEN). The XLEN of a less-privileged mode may be smaller than MXLEN, but never larger.</td></tr>
+        <tr><td><code>2</code></td><td>64</td></tr>
+        <tr><td><code>3</code></td><td>Reserved</td></tr>
+      </tbody>
+    </table></div>
+    <p>There is a reason MXL sits at the very top. Branch once on the sign (most significant bit) of the value read from misa, shift it left by one, and branch on the sign again, and you can tell RV32 from RV64 even with code that does not know the register width. A few more rules:</p>
+    <ul>
+      <li>misa must be readable in every implementation, but it may <b>return 0</b> to indicate “misa is not implemented.” In that case, features must be discovered by nonstandard means.</li>
+      <li>If bits in the Extensions field are writable, software can disable extensions. Instructions and CSRs of a disabled extension behave <b>as if they were not implemented</b>. At reset, the maximal supported set is enabled, and if both I and E are possible, I is selected.</li>
+      <li>The E bit is read-only and (unless misa as a whole is 0) always reads as the complement of the I bit.</li>
+      <li>When feature x depends on feature y, an attempt to enable x while disabling y <b>disables both</b>. The spec's examples: writing F=0, D=1 makes both F and D 0, and writing U=0, S=1 makes both U and S 0.</li>
+      <li>Disabling C raises IALIGN to 32. If the address of the instruction right after that write is not 4-byte aligned, the misa write itself is suppressed.</li>
+      <li>A bit of 1 means the feature is present, but a bit of 0 does not necessarily mean it is absent, because instructions of a missing feature are merely “reserved,” not necessarily illegal.</li>
+    </ul>
+
+    <div class="sim" id="misa-builder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>misa Builder</h3></div>
+      <div class="sim-pad">
+        <div class="letter-grid" id="misa-letter-grid" aria-label="Extension letters. Click to toggle."></div>
+        <div class="step-description" id="misa-explanation" style="border-top:0;padding:12px 0 0;min-height:48px"></div>
+        <div class="misa-binary" id="misa-binary"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>MXL</span><div class="segmented" id="misa-mxl"><button data-value="1">1 (RV32)</button><button data-value="2" class="on">2 (RV64)</button></div></div>
+        <div class="control"><span>Presets</span><div class="button-row">
+          <button class="button" data-preset="microcontroller" id="misa-preset-microcontroller">MCU: IMAC + U</button>
+          <button class="button" data-preset="linux" id="misa-preset-linux">Linux: IMAFDC + SU</button>
+          <button class="button" data-preset="server" id="misa-preset-server">RVA23-class: +B V H</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">misa (hex)</span><span class="value" id="misa-hex">—</span></div>
+        <div class="stat"><span class="key">ISA string (single-letter only)</span><span class="value" id="misa-string">—</span></div>
+        <div class="stat"><span class="key">Letters enabled</span><span class="value" id="misa-count">—</span></div>
+      </div>
+      <div class="sim-note">Pick the “Linux” preset and turn F off. By the spec's dependency rule, D is turned off with it (red dashed outline). If Q or V were on, they depend on D, so they go off too. Turning U off also turns off S and H. Switching MXL to 1 shrinks the hex value to 32 bits, with only the top two bits changing to <code>01</code>. Turning I off automatically turns on the read-only E bit.</div>
+    </div>
+
+    <h3>Who Made What Hart: The Four ID Registers</h3>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>CSR</th><th>Address</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>mvendorid</code></td><td><code>0xF11</code></td><td>32 bits. Holds the JEDEC manufacturer ID as a Bank (the number of 0x7f continuation codes, bits 31:7) and an Offset (the 7 bits of the final byte without parity, bits 6:0). An ID made of twelve 0x7f codes followed by 0x8a becomes <code>0x60a</code>. Zero means not implemented or a noncommercial implementation.</td></tr>
+        <tr><td><code>marchid</code></td><td><code>0xF12</code></td><td>MXLEN bits. The ID of the microarchitecture. Open-source projects are assigned numbers with the most significant bit 0 by RISC-V International, while commercial IDs have the most significant bit set to 1. Together with mvendorid, it must uniquely identify the type of hart.</td></tr>
+        <tr><td><code>mimpid</code></td><td><code>0xF13</code></td><td>The implementation (design version) number. The format is up to the provider.</td></tr>
+        <tr><td><code>mhartid</code></td><td><code>0xF14</code></td><td>The number of the hart running the current code. It must be unique within the execution environment and need not be contiguous, but <b>one hart must have ID 0</b>. Used to make “exactly one hart” perform initialization right after reset.</td></tr>
+        <tr><td><code>mconfigptr</code></td><td><code>0xF15</code></td><td>The address of a configuration data structure describing the hart and platform.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Lower modes do not read misa</strong><p>misa is M-mode only. The specification requires lower privilege levels to <b>ask the execution environment via an environment call (ecall)</b> instead of reading CPU registers directly. This lets virtualization layers freely change the ISA seen by each level, and lets them provide much richer information without burdening the hardware. Linux reads the <code>riscv,isa</code> string from the device tree handed over by the firmware at boot.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="mstatus">
+    <h2>mstatus: The Hart's Control Panel</h2>
+    <p><span class="term">mstatus</span><span class="english">(Machine Status, 0x300)</span> is an MXLEN-bit read/write register that records and controls the hart's current operating state. Switches that turn interrupts on and off, slots that remember the mode just before a trap, indicator lights that report whether floating-point or vector state is dirty, and levers that tweak memory access permissions are all gathered in this one register. On RV32, the full 64 bits do not fit, so the fields corresponding to bits 62:36 of RV64 mstatus are placed in bits 30:4 of <code>mstatush</code> (0x310). SD, SXL, and UXL, however, do not appear in mstatush.</p>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Group</th><th>Fields (RV64 bits)</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><span class="pill gold">Trap stack</span></td><td>SIE(1) MIE(3) SPIE(5) MPIE(7) SPP(8) MPP(12:11)</td><td>Per-mode global interrupt enables; saves the enable value and mode from just before a trap, one level deep</td></tr>
+        <tr><td><span class="pill">Extension state</span></td><td>VS(10:9) FS(14:13) XS(16:15) SD(63)</td><td>Whether vector, floating-point, and other extension state is Off/Initial/Clean/Dirty</td></tr>
+        <tr><td><span class="pill accent">Memory privilege</span></td><td>MPRV(17) SUM(18) MXR(19)</td><td>Let M mode access memory with MPP's privileges, or change how page permissions are interpreted</td></tr>
+        <tr><td><span class="pill">Virtualization support</span></td><td>TVM(20) TW(21) TSR(22)</td><td>Intercept S-mode satp/SFENCE.VMA, WFI, and SRET into M mode</td></tr>
+        <tr><td><span class="pill ok">XLEN · endianness</span></td><td>UXL(33:32) SXL(35:34) UBE(6) SBE(36) MBE(37)</td><td>XLEN of U and S modes, and per-mode byte order of data accesses</td></tr>
+        <tr><td><span class="pill warn">H · CFI · double trap</span></td><td>GVA(38) MPV(39) SPELP(23) MPELP(41) SDT(24) MDT(42)</td><td>Support for the hypervisor extension, landing pads (Zicfilp), and double traps (Ssdbltrp, Smdbltrp)</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="mstatus-explorer-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>mstatus Field Explorer (RV64)</h3></div>
+      <div class="mstatus-layout">
+        <div class="sim-pad" style="padding:12px 12px 6px">
+          <div class="scroll-x" style="overflow-x:auto"><svg id="mstatus-explorer-svg" viewBox="0 0 840 250" style="min-width:640px;width:100%;display:block" role="img" aria-label="Field layout of the 64-bit mstatus. Click a field to see its description."></svg></div>
+        </div>
+        <div class="field-detail" id="mstatus-field-detail" aria-live="polite"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>View</span><div class="segmented" id="mstatus-view"><button data-value="mstatus" class="on">Full mstatus</button><button data-value="sstatus">As sstatus</button></div></div>
+        <div class="control"><span>Highlight group</span><div class="segmented" id="mstatus-group"><button data-value="all" class="on">All</button><button data-value="trap">Trap stack</button><button data-value="context">Extension state</button><button data-value="memory">Memory privilege</button><button data-value="virtualization">Virtualization</button></div></div>
+      </div>
+      <div class="sim-note">Click “As sstatus” and only the fields visible to S mode remain. All of M mode's secrets, such as MIE, MPIE, MPP, MPRV, TVM, TW, and TSR, disappear, while SIE, SPIE, SPP, SUM, MXR and FS, VS, XS, SD stay. Try clicking one of the gray (WPRI) cells, too.</div>
+    </div>
+
+    <h3>sstatus Is a Window onto mstatus</h3>
+    <p>S-mode software reads and writes <code>sstatus</code> (0x100). sstatus is not a separate register but <b>a restricted view of mstatus</b>. In the spec's words, in a simple implementation, reading or writing any field of sstatus is equivalent to reading or writing the identically named field of mstatus. The same relationship holds between <code>sie</code>/<code>sip</code> and <code>mie</code>/<code>mip</code>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg id="sstatus-window-svg" viewBox="0 0 840 300" role="img" aria-label="The low 25 bits of mstatus side by side with the same bits of sstatus. Shared fields are connected by dashed lines."></svg></div>
+      <figcaption><b>Figure 17-7.</b> Bits 24–0 of mstatus and the same positions in sstatus. Fields connected by dashed lines are the same storage seen under two names, and the empty gray cells on the sstatus side are WPRI (read as 0) to S mode. As summarized below the figure, among the upper bits only UXL and SD are visible in sstatus.</figcaption>
+    </figure>
+
+    <h3>The Trap Stack: MIE · MPIE · MPP</h3>
+    <p>MIE and SIE are the <b>global interrupt-enable</b> bits for each mode. When a hart is running in mode x and xIE=1, interrupts for that mode are globally enabled. Interrupts for a lower mode are always disabled regardless of that mode's wIE, and <b>interrupts for a higher mode are always enabled regardless of yIE</b>. That is why a hart running in U mode takes an M-mode timer interrupt even if MIE is 0.</p>
+    <p>To support nested traps, each mode has a two-level stack. When a trap is taken from mode y into mode x, <b>xPIE ← xIE, xIE ← 0, xPP ← y</b>. xRET does the reverse: <b>xIE ← xPIE, mode ← xPP, xPIE ← 1, xPP ← the least-privileged supported mode</b>, and if the new mode is not M, it also clears MPRV to 0. MPP must hold U, S, or M, so it is 2 bits; SPP only needs to hold U or S, so it is 1 bit.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 260" role="img" aria-label="How MIE, MPIE, and MPP change when a trap goes from U mode to M mode and returns with mret">
+        <defs><marker id="stack-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="stack-arrow-return" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="24" y="79" class="t-mono t-bold">Mode</text>
+        <text x="24" y="119" class="t-mono t-bold">MIE</text>
+        <text x="24" y="159" class="t-mono t-bold">MPIE</text>
+        <text x="24" y="199" class="t-mono t-bold">MPP</text>
+        <text x="180" y="26" text-anchor="middle" class="t t-bold">① Running in U</text>
+        <rect x="100" y="40" width="160" height="174" rx="12" class="f-teal-soft"/>
+        <rect x="130" y="60" width="100" height="28" rx="6" class="f-elev"/><text x="180" y="79" text-anchor="middle" class="t-mono t-bold">U</text>
+        <rect x="130" y="100" width="100" height="28" rx="6" class="f-elev"/><text x="180" y="119" text-anchor="middle" class="t-mono t-bold">1</text>
+        <rect x="130" y="140" width="100" height="28" rx="6" class="f-elev"/><text x="180" y="159" text-anchor="middle" class="t-mono">?</text>
+        <rect x="130" y="180" width="100" height="28" rx="6" class="f-elev"/><text x="180" y="199" text-anchor="middle" class="t-mono">?</text>
+        <text x="440" y="26" text-anchor="middle" class="t t-bold">② Trap into M</text>
+        <rect x="360" y="40" width="160" height="174" rx="12" class="f-gold-soft"/>
+        <rect x="390" y="60" width="100" height="28" rx="6" class="f-elev"/><text x="440" y="79" text-anchor="middle" class="t-mono t-bold">M</text>
+        <rect x="390" y="100" width="100" height="28" rx="6" class="f-elev"/><text x="440" y="119" text-anchor="middle" class="t-mono t-bold">0</text>
+        <rect x="390" y="140" width="100" height="28" rx="6" class="f-gold-soft"/><text x="440" y="159" text-anchor="middle" class="t-mono t-bold">1</text>
+        <rect x="390" y="180" width="100" height="28" rx="6" class="f-gold-soft"/><text x="440" y="199" text-anchor="middle" class="t-mono t-bold">00 (U)</text>
+        <text x="700" y="26" text-anchor="middle" class="t t-bold">③ After mret</text>
+        <rect x="620" y="40" width="160" height="174" rx="12" class="f-teal-soft"/>
+        <rect x="650" y="60" width="100" height="28" rx="6" class="f-elev"/><text x="700" y="79" text-anchor="middle" class="t-mono t-bold">U</text>
+        <rect x="650" y="100" width="100" height="28" rx="6" class="f-accent-soft"/><text x="700" y="119" text-anchor="middle" class="t-mono t-bold">1</text>
+        <rect x="650" y="140" width="100" height="28" rx="6" class="f-elev"/><text x="700" y="159" text-anchor="middle" class="t-mono t-bold">1</text>
+        <rect x="650" y="180" width="100" height="28" rx="6" class="f-elev"/><text x="700" y="199" text-anchor="middle" class="t-mono t-bold">00 (U)</text>
+        <path d="M232 114 C 300 114, 310 154, 386 154" class="s-gold flow-dash" marker-end="url(#stack-arrow)"/>
+        <path d="M232 74 C 310 74, 300 194, 386 194" class="s-gold flow-dash" marker-end="url(#stack-arrow)"/>
+        <path d="M492 154 C 560 154, 570 114, 646 114" class="s-accent flow-dash" marker-end="url(#stack-arrow-return)"/>
+        <path d="M492 194 C 570 194, 560 74, 646 74" class="s-accent flow-dash" marker-end="url(#stack-arrow-return)"/>
+        <text x="250" y="246" text-anchor="middle" class="t-gold" style="font-size:13px">Trap: MPIE←MIE, MIE←0, MPP←U</text>
+        <text x="600" y="246" text-anchor="middle" class="t-accent" style="font-size:13px">mret: MIE←MPIE, mode←MPP, MPIE←1, MPP←U</text>
+      </svg></div>
+      <figcaption><b>Figure 17-8.</b> The two-level trap stack. When a trap is taken, the “current” values are pushed down into the “previous (P)” slots and interrupts are disabled. mret pulls the previous slots back up. MPP is U after mret because the spec has xRET set xPP to the least-privileged supported mode, a measure that makes stack-management bugs easier to find.</figcaption>
+    </figure>
+
+    <h3>Extension State: FS · VS · XS and SD</h3>
+    <p>Saving all 32 floating-point registers and 32 vector registers on every context switch is expensive. So mstatus records whether each extension's state is <b>Off (0), Initial (1), Clean (2), or Dirty (3)</b>. The operating system only needs to save the state that is Dirty to memory and then mark it Clean. SD is a read-only summary bit that is 1 if any of FS, VS, or XS is Dirty; because it sits in the most significant bit, a single sign test decides “is there anything to save?”</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 230" role="img" aria-label="The four states of the FS and VS fields and their transitions">
+        <defs><marker id="context-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="context-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <rect x="20" y="70" width="160" height="70" rx="12" class="f-bad-soft"/><text x="100" y="98" text-anchor="middle" class="t t-bold">0 · Off</text><text x="100" y="120" text-anchor="middle" class="t-faint">access is illegal</text>
+        <rect x="230" y="70" width="160" height="70" rx="12" class="f-surface"/><text x="310" y="98" text-anchor="middle" class="t t-bold">1 · Initial</text><text x="310" y="120" text-anchor="middle" class="t-faint">initial constant value</text>
+        <rect x="440" y="70" width="160" height="70" rx="12" class="f-teal-soft"/><text x="520" y="98" text-anchor="middle" class="t t-bold">2 · Clean</text><text x="520" y="120" text-anchor="middle" class="t-faint">same as last save</text>
+        <rect x="650" y="70" width="170" height="70" rx="12" class="f-gold-soft"/><text x="735" y="98" text-anchor="middle" class="t t-bold">3 · Dirty</text><text x="735" y="120" text-anchor="middle" class="t-faint">modified since save</text>
+        <path d="M182 105 H226" class="s-line" marker-end="url(#context-arrow)"/>
+        <text x="205" y="44" text-anchor="middle" class="t-faint">OS enables (new process:</text>
+        <text x="205" y="60" text-anchor="middle" class="t-faint">zero-filled Initial)</text>
+        <path d="M310 142 C 310 196, 735 196, 735 146" class="s-gold flow-dash" marker-end="url(#context-arrow-gold)"/>
+        <path d="M520 142 C 520 176, 700 176, 715 146" class="s-gold flow-dash" marker-end="url(#context-arrow-gold)"/>
+        <text x="560" y="214" text-anchor="middle" class="t-gold" style="font-size:13px">Instruction modifies state → Dirty</text>
+        <path d="M735 68 C 735 26, 520 26, 520 64" class="s-accent s-dashed" marker-end="url(#context-arrow)"/>
+        <text x="628" y="22" text-anchor="middle" class="t-accent" style="font-size:13px">OS sets Clean after saving context</text>
+      </svg></div>
+      <figcaption><b>Figure 17-9.</b> The four states of the FS and VS fields. All the hardware actually does is “mark Dirty when an instruction modifies the state”; every other transition is made by the operating system writing mstatus or sstatus directly. The Off state is also used to lock an extension away entirely: Linux turns VS on only after it sees the illegal-instruction trap raised when a process first uses a vector instruction.</figcaption>
+    </figure>
+
+    <h3>The Remaining Fields</h3>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>MPRV</code></td><td>When 1, M-mode loads and stores are translated and protected <b>as if in the MPP mode</b>. Instruction fetches are unaffected. This lets an M-mode routine that emulates misaligned accesses read user memory without translating addresses in software. Read-only 0 if U mode is absent.</td></tr>
+        <tr><td><code>SUM</code></td><td>When 0, S-mode accesses to U pages (PTE U=1) fault. This prevents the kernel from accidentally following a user pointer (<a href="virtual-memory.html">Chapter 19</a>).</td></tr>
+        <tr><td><code>MXR</code></td><td>When 1, execute-only (X=1) pages can also be read by loads. Intended for handlers that must read instructions in order to emulate them.</td></tr>
+        <tr><td><code>TVM</code></td><td>When 1, S-mode access to <code>satp</code> and <code>SFENCE.VMA</code>/<code>SINVAL.VMA</code> become illegal instructions. Used when running guests with shadow page tables.</td></tr>
+        <tr><td><code>TW</code></td><td>When 1, a <code>WFI</code> in a mode below M becomes an illegal instruction if it does not complete within an implementation-defined time limit. Used to switch to another guest instead of letting an idle guest sit.</td></tr>
+        <tr><td><code>TSR</code></td><td>When 1, <code>SRET</code> in S mode becomes an illegal instruction. Needed to emulate a hypervisor on hardware without the H extension.</td></tr>
+        <tr><td><code>UXL</code> · <code>SXL</code></td><td>WARL fields that select the XLEN of U and S modes on RV64. The encoding is the same as misa.MXL. They may be made read-only and fixed at 64.</td></tr>
+        <tr><td><code>UBE</code> · <code>SBE</code> · <code>MBE</code></td><td>The byte order of memory accesses other than instruction fetch: 0 is little-endian and 1 is big-endian. Instruction fetches are always little-endian.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="field-rules">
+    <h2>WPRI · WLRL · WARL: Contracts for Writing Fields</h2>
+    <p>Not every bit of a CSR accepts every value. Some fields are left empty for the future, and in some fields only certain values are meaningful. The specification classifies such fields under three names and defines what software and hardware must each guarantee.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 290" role="img" aria-label="Comparison of what happens when writing and reading WPRI, WLRL, and WARL fields">
+        <defs><marker id="rules-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <g transform="translate(14,10)">
+          <rect x="0" y="0" width="260" height="270" rx="12" class="f-surface"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">WPRI</text>
+          <text x="130" y="48" text-anchor="middle" class="t-faint">Reserved Writes Preserve, Reads Ignore</text>
+          <rect x="20" y="66" width="220" height="40" rx="8" class="f-elev"/>
+          <text x="130" y="91" text-anchor="middle" class="t-dim">Reserved for future use</text>
+          <path d="M130 108 V128" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="148" text-anchor="middle" class="t">SW: ignore value read,</text>
+          <text x="130" y="168" text-anchor="middle" class="t">preserve it on other writes</text>
+          <path d="M130 180 V200" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="222" text-anchor="middle" class="t">HW: if not implemented,</text>
+          <text x="130" y="242" text-anchor="middle" class="t-accent">read-only 0</text>
+        </g>
+        <g transform="translate(290,10)">
+          <rect x="0" y="0" width="260" height="270" rx="12" class="f-warn-soft"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">WLRL</text>
+          <text x="130" y="48" text-anchor="middle" class="t-faint">Write/Read Only Legal Values</text>
+          <rect x="20" y="66" width="220" height="40" rx="8" class="f-elev"/>
+          <text x="130" y="91" text-anchor="middle" class="t-dim">e.g. mcause Exception Code</text>
+          <path d="M130 108 V128" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="148" text-anchor="middle" class="t">SW: write legal values only</text>
+          <text x="130" y="168" text-anchor="middle" class="t-dim">If an illegal value is written…</text>
+          <path d="M130 180 V200" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="222" text-anchor="middle" class="t">HW: may raise an exception</text>
+          <text x="130" y="242" text-anchor="middle" class="t-warn">or return any bit pattern</text>
+        </g>
+        <g transform="translate(566,10)">
+          <rect x="0" y="0" width="260" height="270" rx="12" class="f-ok-soft"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">WARL</text>
+          <text x="130" y="48" text-anchor="middle" class="t-faint">Write Any Values, Reads Legal Values</text>
+          <rect x="20" y="66" width="220" height="40" rx="8" class="f-elev"/>
+          <text x="130" y="91" text-anchor="middle" class="t-dim">e.g. misa, mtvec, MPP, pmpaddr</text>
+          <path d="M130 108 V128" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="148" text-anchor="middle" class="t">SW: may write any value</text>
+          <text x="130" y="168" text-anchor="middle" class="t-dim">Never raises an exception</text>
+          <path d="M130 180 V200" class="s-line" marker-end="url(#rules-arrow)"/>
+          <text x="130" y="222" text-anchor="middle" class="t">HW: reads always return</text>
+          <text x="130" y="242" text-anchor="middle" class="t-ok">legal → write, read back</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 17-10.</b> The three field rules. The key point of WARL is that you can discover what the hardware supports by “writing and reading back.” The value read after writing an illegal value to a WLRL field may be arbitrary, but the spec recommends that it be determined deterministically by the value written and the previous value.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Rule</th><th>Software must</th><th>Hardware must</th><th>Typical examples</th></tr></thead>
+      <tbody>
+        <tr><td><b>WPRI</b></td><td>Ignore the value read, and write this field's value back unchanged when modifying other fields</td><td>Read-only 0 if the field is not implemented</td><td>mstatus bits 0, 2, 4, 31:25</td></tr>
+        <tr><td><b>WLRL</b></td><td>Write only legal values, and not trust the value read back after writing an illegal one</td><td>Provide enough bits to distinguish the supported values, but return the full encoding on reads. May (but need not) raise an exception on an illegal write</td><td>Exception Code of mcause and scause</td></tr>
+        <tr><td><b>WARL</b></td><td>May write any value</td><td>Accept without exception, and always return a legal value on reads. After an illegal write, the result is a legal value determined deterministically by the value written and the hart's state</td><td>misa, mtvec, MPP, SXL/UXL, pmpaddr, medeleg</td></tr>
+      </tbody>
+    </table></div>
+    <p>Thanks to WARL, firmware can probe the hardware without a separate feature list. The example given in a spec note is MPP. MPP is a WARL field that can hold only implemented modes, so if you write S (01) and read back 01, S mode exists. On a hart with only U and M, a single bit of hardware storage is enough to hold MPP (00 or 11).</p>
+    <div class="codebox" data-title="WARL probe — is S mode implemented? (run in M mode)"><span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x1800</span>          <span class="comment"># MPP field mask (mstatus bits 12:11)</span>
+<span class="keyword">csrc</span>  mstatus, <span class="register">t0</span>         <span class="comment"># MPP = 00</span>
+<span class="keyword">li</span>    <span class="register">t1</span>, <span class="number">0x0800</span>          <span class="comment"># try writing MPP = 01 (S)</span>
+<span class="keyword">csrs</span>  mstatus, <span class="register">t1</span>
+<span class="keyword">csrr</span>  <span class="register">t2</span>, mstatus
+<span class="keyword">and</span>   <span class="register">t2</span>, <span class="register">t2</span>, <span class="register">t0</span>
+<span class="keyword">bne</span>   <span class="register">t2</span>, <span class="register">t1</span>, <span class="label">no_s_mode</span>   <span class="comment"># if 01 did not stick, there is no S mode</span></div>
+    <div class="callout deep"><strong>When another CSR changes the legal values</strong><p>Sometimes a value written to one CSR changes the set of legal values of a field in another CSR. Unless specified otherwise, the specification says the second field immediately takes <b>an UNSPECIFIED value from among the new legal values</b>. It may change even if the old value is still legal. Such a change is not a “write” to that CSR, so it triggers none of the side effects associated with writes.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="counters">
+    <h2>Counters and Their Gates: mcounteren · scounteren · mcountinhibit</h2>
+    <p>For performance and time measurement, M mode has 64-bit counters. <code>mcycle</code> (0xB00) counts the clock cycles of the core the hart is running on, and <code>minstret</code> (0xB02) counts the number of instructions retired. In addition there are the event-selectable <code>mhpmcounter3</code>–<code>mhpmcounter31</code> (0xB03–0xB1F) and their event selectors <code>mhpmevent3</code>–<code>mhpmevent31</code> (0x323–0x33F). On RV32, the upper 32 bits are read separately through the <code>…h</code> CSRs.</p>
+    <p>Lower modes see the same values through read-only shadows: <code>cycle</code> (0xC00), <code>instret</code> (0xC02), and <code>hpmcounter3–31</code> (0xC03–0xC1F), while <code>time</code> (0xC01) is a shadow of the memory-mapped register <code>mtime</code>. Counters, however, can serve as raw material for side-channel attacks, and in a virtualized environment their values may need to be adjusted before being shown. So the specification puts a <b>gate</b> on every counter.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 56 840 204" role="img" aria-label="Counter access gates. mcounteren opens the gate from M to S, and scounteren opens the gate from S to U. mcountinhibit stops the counter itself.">
+        <defs><marker id="gate-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="gate-path-flow" d="M190 130 H 640"/></defs>
+        <rect x="20" y="70" width="170" height="120" rx="12" class="f-gold-soft"/>
+        <text x="105" y="100" text-anchor="middle" class="t t-bold">The counters</text>
+        <text x="105" y="124" text-anchor="middle" class="t-mono">mcycle · minstret</text>
+        <text x="105" y="144" text-anchor="middle" class="t-mono">mhpmcounter3–31</text>
+        <text x="105" y="166" text-anchor="middle" class="t-faint">(+ mtime in memory)</text>
+        <rect x="40" y="206" width="130" height="34" rx="8" class="f-bad-soft"/>
+        <text x="105" y="228" text-anchor="middle" class="t-mono" style="font-size:12px">mcountinhibit</text>
+        <text x="178" y="228" class="t-faint">← brake: stops counting</text>
+        <use href="#gate-path-flow" class="s-accent flow-dash"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3s" begin="-0.5s" repeatCount="indefinite"><mpath href="#gate-path-flow"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3s" begin="-2s" repeatCount="indefinite"><mpath href="#gate-path-flow"/></animateMotion></circle>
+        <!-- Gate 1 -->
+        <rect x="280" y="96" width="26" height="68" rx="4" class="f-accent"/>
+        <text x="293" y="84" text-anchor="middle" class="t-accent" style="font-size:13px">mcounteren</text>
+        <text x="293" y="196" text-anchor="middle" class="t-faint">opened by M</text>
+        <rect x="370" y="88" width="120" height="94" rx="12" class="f-violet-soft"/>
+        <text x="430" y="114" text-anchor="middle" class="t t-bold">S mode</text>
+        <text x="430" y="152" text-anchor="middle" class="t-faint">cycle · time ·</text>
+        <text x="430" y="166" text-anchor="middle" class="t-faint">instret reads</text>
+        <!-- Gate 2 -->
+        <rect x="550" y="96" width="26" height="68" rx="4" class="f-accent"/>
+        <text x="563" y="84" text-anchor="middle" class="t-accent" style="font-size:13px">scounteren</text>
+        <text x="563" y="196" text-anchor="middle" class="t-faint">opened by S</text>
+        <rect x="640" y="88" width="180" height="94" rx="12" class="f-teal-soft"/>
+        <text x="730" y="114" text-anchor="middle" class="t t-bold">U mode</text>
+        <text x="730" y="152" text-anchor="middle" class="t-faint">readable only if</text>
+        <text x="730" y="166" text-anchor="middle" class="t-faint">both gates are open</text>
+        <text x="530" y="232" text-anchor="middle" class="t-dim">Bit layout (same for both gates): CY = 0 · TM = 1 · IR = 2 · HPM3–31 = 3–31</text>
+      </svg></div>
+      <figcaption><b>Figure 17-11.</b> Counter access gates. mcounteren permits reads by the “next implemented lower mode” (S if present, otherwise U), and scounteren permits reads by U mode. When a gate is closed, a read raises an illegal-instruction exception, and M mode can take that trap and emulate the value. mcountinhibit is not a gate but a brake on the counter itself.</figcaption>
+    </figure>
+    <ul>
+      <li><b>mcounteren</b> (0x306, 32 bits): if the CY, TM, IR, or HPMn bit is 0, reading the corresponding counter from S or U mode raises an illegal-instruction exception. The TM bit also governs S-mode access to <code>stimecmp</code> (Sstc). It must exist on any hart with U mode, but all of its bits may be read-only 0.</li>
+      <li><b>scounteren</b> (0x106, 32 bits): governs reads from U mode with the same layout. U mode can read a counter only when <b>the same bit is 1 in both scounteren and mcounteren</b>.</li>
+      <li><b>mcountinhibit</b> (0x320, 32-bit WARL): if the CY, IR, or HPMn bit is 1, the corresponding counter stops incrementing. It has no effect on accessibility. <b>There is no bit 1 (TM)</b>, because mtime is a real-time clock shared by multiple cores and cannot be stopped by a single hart. It is used to save power by stopping unused counters, and to stop all counters at once so they can be read atomically.</li>
+    </ul>
+
+    <div class="sim" id="counter-gate-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Opening and Closing the Counter Gates</h3></div>
+      <div class="sim-pad">
+        <div class="gate-grid">
+          <div class="gate-box"><h4>mcounteren (set by M)</h4><label class="checkbox"><input type="checkbox" id="gate-m-cy" checked> CY</label><label class="checkbox"><input type="checkbox" id="gate-m-tm" checked> TM</label><label class="checkbox"><input type="checkbox" id="gate-m-ir"> IR</label></div>
+          <div class="gate-box"><h4>scounteren (set by S)</h4><label class="checkbox"><input type="checkbox" id="gate-s-cy"> CY</label><label class="checkbox"><input type="checkbox" id="gate-s-tm" checked> TM</label><label class="checkbox"><input type="checkbox" id="gate-s-ir" checked> IR</label></div>
+          <div class="gate-box"><h4>mcountinhibit (set by M)</h4><label class="checkbox"><input type="checkbox" id="gate-inhibit-cy"> CY</label><label class="checkbox"><input type="checkbox" id="gate-inhibit-ir"> IR</label><div class="decoder-notes" style="font-size:12.5px;margin-top:4px">There is no TM bit (always 0)</div></div>
+        </div>
+        <div class="table-wrap" style="margin:16px 0 0"><table class="gate-result" id="gate-result-table"></table></div>
+      </div>
+      <div class="sim-note">With the initial settings, <code>rdtime</code> succeeds in U mode but <code>rdcycle</code> fails, because mcounteren.CY is open but scounteren.CY is closed. Conversely, IR has been opened by S but is blocked by M, so neither U nor S can read it. For security reasons, Linux sometimes blocks direct reads of <code>cycle</code> from user space.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="stateen-indirect">
+    <h2>Guarding New State and Indirect Access: Smstateen · Smcsrind</h2>
+    <h3>Smstateen: A Gate Against State the OS Does Not Know About</h3>
+    <p>Suppose a new extension adds registers to the hart, but an older operating system or hypervisor does not know they exist. Because it does not save and restore those registers on a context switch, a value written by one user thread or guest OS can be read by another thread or guest. This is a <span class="term">covert channel</span>. Floating-point and vector state can be blocked with the FS and VS fields of mstatus, but sstatus cannot give every extension its own field. So the <span class="term">Smstateen/Ssstateen</span> extensions created dedicated CSRs to collect “state enable” bits.</p>
+    <ul>
+      <li><code>mstateen0–3</code> (0x30C–0x30F; RV32 upper halves 0x31C–0x31F), <code>sstateen0–3</code> (0x10C–0x10F), and, with the H extension, <code>hstateen0–3</code> (0x60C–0x60F; upper halves 0x61C–0x61F).</li>
+      <li>Each level's stateen governs access by <b>all less-privileged levels</b>, the same way counteren does. Accessing blocked state raises an illegal-instruction exception (a virtual-instruction exception in virtualized situations).</li>
+      <li>If a bit of mstateen is 0, the same bit of hstateen and sstateen appears as read-only 0. What is closed above cannot be opened below.</li>
+      <li>sstateen bits are allocated from the bottom (bit 0) up, while bits that exist only in mstateen (state not normally visible at U level) are allocated from the top (bit 63) down.</li>
+    </ul>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 290" role="img" aria-label="The bit layout of mstateen0 and how enables cascade down through the M, H, and S levels">
+        <g transform="translate(20,20)">
+          <text x="0" y="12" class="t t-bold">mstateen0</text>
+          <text x="120" y="12" class="t-faint">bits 63 …… 48 (state for M and below)</text>
+          <text x="800" y="12" text-anchor="end" class="t-faint">2 1 0 (state visible down to U)</text>
+        </g>
+        <g id="stateen-figure-bits" transform="translate(20,44)"></g>
+        <g transform="translate(20,170)">
+          <rect x="0" y="0" width="230" height="56" rx="10" class="f-gold-soft"/>
+          <text x="115" y="24" text-anchor="middle" class="t t-bold">mstateen0 (M)</text>
+          <text x="115" y="44" text-anchor="middle" class="t-faint">bit = 0 → blocked below</text>
+          <rect x="290" y="0" width="230" height="56" rx="10" class="f-violet-soft"/>
+          <text x="405" y="24" text-anchor="middle" class="t t-bold">hstateen0 (HS)</text>
+          <text x="405" y="44" text-anchor="middle" class="t-faint">governs VS/VU access</text>
+          <rect x="580" y="0" width="220" height="56" rx="10" class="f-teal-soft"/>
+          <text x="690" y="24" text-anchor="middle" class="t t-bold">sstateen0 (S)</text>
+          <text x="690" y="44" text-anchor="middle" class="t-faint">governs U/VU access</text>
+          <path d="M232 28 H286" class="s-accent flow-dash"/>
+          <path d="M522 28 H576" class="s-accent flow-dash"/>
+          <text x="400" y="92" text-anchor="middle" class="t-dim">SE0 (bit 63) opens access to the lower levels' stateen CSRs themselves</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 17-12.</b> The defined bits of mstateen0. C (bit 0) governs all custom state, FCSR (1) governs fcsr under the Zfinx family, and JVT (2) governs Zcmt's jvt. The upper bits CTR, SRMCFG, P1P13, CONTEXT, IMSIC, AIA, CSRIND, ENVCFG, and SE0 govern access to Smctr, Ssqosid's srmcfg, hedelegh, Sdtrig's context, AIA, Smcsrind, the envcfg CSRs, and the lower-level stateen CSRs themselves, respectively. A bit that is 0 at a higher level is read-only 0 at the lower levels.</figcaption>
+    </figure>
+
+    <h3>Smcsrind: Reading a Register Array Through a Single Window</h3>
+    <p>If state consisting of dozens of similar registers, such as an interrupt priority table or performance counter configuration, were each given its own CSR address, the 4096 entries would quickly run out. Moreover, because the CSR number is embedded in the instruction, iterating over them by number would require a <code>switch</code> statement. <span class="term">Smcsrind/Sscsrind</span> generalizes the <b>indirect access</b> scheme that originated in the AIA extension: write a number to a select register, and reading or writing an alias register accesses the register with that number.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Level</th><th>Select CSR</th><th>Alias CSRs</th></tr></thead>
+      <tbody>
+        <tr><td>M</td><td><code>miselect</code> 0x350</td><td><code>mireg</code> 0x351, <code>mireg2</code> 0x352, <code>mireg3</code> 0x353, <code>mireg4–6</code> 0x355–0x357</td></tr>
+        <tr><td>S</td><td><code>siselect</code> 0x150</td><td><code>sireg</code> 0x151, <code>sireg2</code> 0x152, <code>sireg3</code> 0x153, <code>sireg4–6</code> 0x155–0x157</td></tr>
+        <tr><td>VS</td><td><code>vsiselect</code> 0x250</td><td><code>vsireg</code> 0x251 … <code>vsireg6</code> 0x257 (except 0x254)</td></tr>
+      </tbody>
+    </table></div>
+    <p>The alias numbers skip 0x354 because that slot is already assigned to AIA's <code>miph</code>. If the most significant bit (XLEN-1) of the select value is 1, it is for custom use; if 0, it is allocated to standard extensions. Currently assigned values include AIA's <code>iprio0–15</code> (0x30–0x3F), <code>eidelivery</code> (0x70), <code>eithreshold</code> (0x72), <code>eip0–63</code> (0x80–0xBF), and <code>eie0–63</code> (0xC0–0xFF), and at S level there are also 0x40–0x5F for counter delegation and 0x200–0x2FF for control transfer records (Smctr).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 270" role="img" aria-label="Indirect access: writing a number to miselect makes mireg point to the register with that number">
+        <defs><path id="indirect-path-select" d="M250 70 C 330 70, 360 152, 470 152"/>
+          <path id="indirect-path-data" d="M470 168 C 360 168, 330 210, 250 210"/>
+          <marker id="indirect-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="30" y="40" width="220" height="60" rx="10" class="f-accent-soft"/>
+        <text x="140" y="64" text-anchor="middle" class="t-mono t-bold">miselect = 0x72</text>
+        <text x="140" y="86" text-anchor="middle" class="t-faint">“Which register to view?”</text>
+        <rect x="30" y="180" width="220" height="60" rx="10" class="f-gold-soft"/>
+        <text x="140" y="204" text-anchor="middle" class="t-mono t-bold">mireg</text>
+        <text x="140" y="226" text-anchor="middle" class="t-faint">R/W goes to the selected one</text>
+        <use href="#indirect-path-select" class="s-accent flow-dash" marker-end="url(#indirect-arrow)"/>
+        <use href="#indirect-path-data" class="s-gold flow-dash"/>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="2.6s" begin="-0.3s" repeatCount="indefinite"><mpath href="#indirect-path-select"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.6s" begin="-1.6s" repeatCount="indefinite"><mpath href="#indirect-path-data"/></animateMotion></circle>
+        <g transform="translate(476,20)">
+          <rect x="0" y="0" width="330" height="236" rx="12" class="f-surface"/>
+          <text x="165" y="22" text-anchor="middle" class="t-dim">Registers selected by value (AIA IMSIC)</text>
+          <rect x="16" y="36" width="298" height="26" rx="6" class="f-elev"/><text x="28" y="54" class="t-mono" style="font-size:12px">0x30–0x3F</text><text x="140" y="54" class="t-dim">iprio0 – iprio15</text>
+          <rect x="16" y="68" width="298" height="26" rx="6" class="f-elev"/><text x="28" y="86" class="t-mono" style="font-size:12px">0x70</text><text x="140" y="86" class="t-dim">eidelivery</text>
+          <rect x="16" y="100" width="298" height="26" rx="6" class="f-elev"/><text x="28" y="118" class="t-mono" style="font-size:12px">0x71</text><text x="140" y="118" class="t-faint">0 (reserved)</text>
+          <rect x="16" y="132" width="298" height="30" rx="6" class="f-gold-soft blink-highlight"/><text x="28" y="152" class="t-mono t-bold" style="font-size:12px">0x72</text><text x="140" y="152" class="t t-bold">eithreshold</text>
+          <rect x="16" y="168" width="298" height="26" rx="6" class="f-elev"/><text x="28" y="186" class="t-mono" style="font-size:12px">0x80–0xBF</text><text x="140" y="186" class="t-dim">eip0 – eip63</text>
+          <rect x="16" y="200" width="298" height="26" rx="6" class="f-elev"/><text x="28" y="218" class="t-mono" style="font-size:12px">0xC0–0xFF</text><text x="140" y="218" class="t-dim">eie0 – eie63</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 17-13.</b> Indirect CSR access. Executing <code>csrw miselect, 0x72</code> followed by <code>csrr t0, mireg</code> reads the IMSIC's <code>eithreshold</code> without using a single additional CSR address. Accessing mireg with an unsupported select value is UNSPECIFIED, and implementations are generally expected to raise an illegal-instruction exception.</figcaption>
+    </figure>
+    <div class="codebox" data-title="Iterating over 16 priority registers with indirect access (M mode)"><span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x30</span>            <span class="comment"># select value of iprio0</span>
+<span class="keyword">li</span>    <span class="register">t1</span>, <span class="number">0x40</span>            <span class="comment"># one past iprio15</span>
+<span class="label">loop:</span>
+<span class="keyword">csrw</span>  miselect, <span class="register">t0</span>        <span class="comment"># only the number changes, so no switch statement is needed</span>
+<span class="keyword">csrw</span>  mireg, <span class="register">zero</span>         <span class="comment"># set the selected iprio register to 0</span>
+<span class="keyword">addi</span>  <span class="register">t0</span>, <span class="register">t0</span>, <span class="number">1</span>
+<span class="keyword">bne</span>   <span class="register">t0</span>, <span class="register">t1</span>, <span class="label">loop</span></div>
+    <div class="callout tip"><strong>CSRs not covered in this chapter</strong><p>The trap-handling CSRs (mtvec, mepc, mcause, mtval, mip, mie, medeleg, mideleg) are covered in <a href="trap.html">Chapter 18</a>, satp and Sv39 in <a href="virtual-memory.html">Chapter 19</a>, pmpcfg, pmpaddr, and mseccfg in <a href="memory-protection.html">Chapter 20</a>, and hypervisor CSRs such as hstatus and hgatp in <a href="hypervisor.html">Chapter 21</a>.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>RISC-V has three privilege levels, U (00), S (01), and M (11); 10 is reserved. <b>Only M mode is mandatory</b>, and an implementation chooses one of M, M+U, or M+S+U.</li>
+      <li>A hart always runs in exactly one mode, and the mode changes only through <b>traps (to the same or a higher mode)</b> and <b>xRET (to the saved mode)</b>.</li>
+      <li>Of the 12 CSR address bits, <code>[11:10]=11</code> means read-only, and <code>[9:8]</code> gives the minimum privilege allowed to access it (00 U, 01 S, 10 HS, 11 M). Insufficient privilege or a write to a read-only CSR raises an illegal-instruction exception.</li>
+      <li><code>csrr</code> (= <code>csrrs rd, csr, x0</code>) performs no write, so it is safe even on read-only CSRs, but <code>csrw</code> attempts a write regardless of the value.</li>
+      <li><b>misa</b> is a WARL register holding MXL (XLEN) and the A–Z extension bits. A write that violates a dependency disables all the related features.</li>
+      <li><b>mstatus</b> is the control panel that gathers interrupt enables and the trap stack (MIE, MPIE, MPP), extension state (FS, VS, XS, SD), memory privilege (MPRV, SUM, MXR), and virtualization intercepts (TVM, TW, TSR); <b>sstatus</b> is a restricted view of it.</li>
+      <li>WPRI means preserve and ignore, WLRL means write only legal values, and WARL means write anything and read only legal values. WARL lets software detect hardware features by “writing and reading back.”</li>
+      <li>Counter reads are possible only when mcounteren (→S) and scounteren (→U) open the gates, and mcountinhibit only stops counting. Smstateen is a gate that blocks new extension state, and Smcsrind is a window for accessing register arrays through select and alias CSRs.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which privilege mode must every RISC-V hardware implementation provide?</p><div class="options">
+        <button class="option">U mode</button>
+        <button class="option">S mode</button>
+        <button class="option" data-correct>M mode</button>
+        <button class="option">Both U and M modes</button>
+      </div><div class="quiz-explanation">M mode is the only mode with unrestricted access to the whole machine, so it is mandatory in every implementation. The simplest implementations may have M mode alone.</div></div>
+      <div class="quiz-question"><p>What can you tell about CSR address <code>0xC01</code> (time) from the address alone?</p><div class="options">
+        <button class="option">It is a read/write CSR readable only in M mode</button>
+        <button class="option" data-correct>It is read-only, at a level accessible from U mode</button>
+        <button class="option">It is a CSR writable from S mode and above</button>
+        <button class="option">It is in a custom region, so its meaning differs per implementation</button>
+      </div><div class="quiz-explanation">0xC01 = 11 00 0000 0001. [11:10]=11 means read-only, and [9:8]=00 means U level. To actually read it from U, however, mcounteren.TM and scounteren.TM must be open.</div></div>
+      <div class="quiz-question"><p>What happens when <code>csrw mhartid, t0</code> executes in M mode?</p><div class="options">
+        <button class="option">mhartid changes to the value of t0</button>
+        <button class="option">The write is silently ignored</button>
+        <button class="option" data-correct>An illegal-instruction exception is raised</button>
+        <button class="option">It succeeds only if t0 is 0</button>
+      </div><div class="quiz-explanation">0xF14 is a read-only CSR with [11:10]=11. Attempting to write a read-only register raises an illegal-instruction exception regardless of privilege. (Writes to read-only <i>bits</i> inside a read/write CSR are ignored.)</div></div>
+      <div class="quiz-question"><p>On a hart with M, S, and U, what is the result of <code>rdcycle</code> when mcounteren.CY=1 and scounteren.CY=0?</p><div class="options">
+        <button class="option">Succeeds in both S and U</button>
+        <button class="option" data-correct>Succeeds in S; illegal-instruction exception in U</button>
+        <button class="option">Exception in S; succeeds in U</button>
+        <button class="option">Exception in both</button>
+      </div><div class="quiz-explanation">mcounteren opens access for S, and scounteren opens access for U. For U, the same bit must be 1 in both registers.</div></div>
+      <div class="quiz-question"><p>If the MXL field of misa is 2, then:</p><div class="options">
+        <button class="option">XLEN = 32</button>
+        <button class="option" data-correct>XLEN = 64</button>
+        <button class="option">XLEN = 128</button>
+        <button class="option">misa is not implemented</button>
+      </div><div class="quiz-explanation">MXLEN = 2<sup>MXL+4</sup>, so MXL=1 means 32 and MXL=2 means 64. MXL=3 is reserved. If misa as a whole is 0, misa is not implemented.</div></div>
+      <div class="quiz-question"><p>Which statement about WARL fields is correct?</p><div class="options">
+        <button class="option">Only legal values may be written, and writing an illegal value always raises an exception</button>
+        <button class="option">The value read must be ignored, and the original value preserved on writes</button>
+        <button class="option" data-correct>Writing any value raises no exception, and reads always return a legal value</button>
+        <button class="option">Once written, it cannot change until reset</button>
+      </div><div class="quiz-explanation">The first describes WLRL (where the exception is optional), and the second describes WPRI. With WARL, you can discover the supported values by “writing and reading back.”</div></div>
+      <div class="quiz-question"><p>Which field can S-mode software <b>not</b> see when it reads sstatus?</p><div class="options">
+        <button class="option">SPP</button>
+        <button class="option">FS</button>
+        <button class="option" data-correct>MPP</button>
+        <button class="option">SUM</button>
+      </div><div class="quiz-explanation">sstatus is a restricted view of mstatus. M-mode fields such as MIE, MPIE, MPP, MPRV, TVM, TW, and TSR are not visible in sstatus.</div></div>
+      <div class="quiz-question"><p>What problem does the Smstateen extension aim to solve?</p><div class="options">
+        <button class="option">The CSR address space running out</button>
+        <button class="option" data-correct>Extension state unknown to the OS or hypervisor becoming a covert channel between contexts</button>
+        <button class="option">Counters overflowing too quickly</button>
+        <button class="option">Interrupt priorities being impossible to change</button>
+      </div><div class="quiz-explanation">If lower levels are prevented from using a new extension's state, no information leaks even under older software that does not save and restore that state. Saving CSR addresses is the goal of Smcsrind.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-intro.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume II: Privileged Architecture — Introduction</a> (v20260120): privilege levels and software-stack terminology</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Chapter 1. Control and Status Registers (CSRs)</a>: address conventions, allocation table, WPRI/WLRL/WARL</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Chapter 2. Machine-Level ISA, Version 1.13</a>: misa, ID registers, mstatus, counters</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html" target="_blank" rel="noopener">Chapter 11. Supervisor-Level ISA, Version 1.13</a>: sstatus, scounteren</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/smstateen.html" target="_blank" rel="noopener">Chapter 3. "Smstateen/Ssstateen" Extensions, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/indirect-csr.html" target="_blank" rel="noopener">Chapter 4. "Smcsrind/Sscsrind" Indirect CSR Access, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html" target="_blank" rel="noopener">Volume I — "Zicsr" Extension for Control and Status Register Instructions</a></li>
+      <li><a href="https://docs.riscv.org/reference/aia/v1.0/index.html" target="_blank" rel="noopener">RISC-V Advanced Interrupt Architecture (AIA) v1.0</a>: the IMSIC registers accessed through miselect</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Shared data: SVG helpers used by several figures and simulators in this chapter.
+   Kept in a single place, window.PrivilegeChapter, to avoid polluting the global scope.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+  /** Builds an SVG element from an attribute object. textContent is passed separately. */
+  function createSvgElement(tagName, attributes, textContent) {
+    const element = document.createElementNS(SVG_NAMESPACE, tagName);
+    Object.entries(attributes || {}).forEach(([name, value]) => element.setAttribute(name, value));
+    if (textContent !== undefined) element.textContent = textContent;
+    return element;
+  }
+
+  window.PrivilegeChapter = { createSvgElement };
+})();
+
+/* ---------------------------------------------------------------------------
+   Privilege-mode timeline of a single hart (canvas animation)
+   Shows the path taken by a system call and a timer interrupt on a system without Sstc.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const MODE_LEVELS = { U: 0, S: 1, M: 3 };
+  const LANE_ORDER = ["M", "S", "U"];
+  // Time is measured in arbitrary "slots", chosen so the flow is easy to follow, not to reflect real time ratios.
+  const SEGMENTS = [
+    { start: 0, end: 3, mode: "U", text: "An application is running in U mode." },
+    { start: 3, end: 5, mode: "S", text: "Because medeleg[8]=1, the ecall from U mode goes straight to the S-mode handler. scause = 8 (Environment call from U-mode)." },
+    { start: 5, end: 8, mode: "U", text: "The kernel returns to the application with sret. SPP was 0, so the hart enters U mode." },
+    { start: 8, end: 9.2, mode: "M", text: "mtime ≥ mtimecmp → M timer interrupt (code 7). mideleg[7] cannot be delegated, so M-mode firmware takes it. The firmware sets mip.STIP to hand it on to S mode." },
+    { start: 9.2, end: 9.4, mode: "U", text: "As soon as mret returns to the original U mode, a delegated S timer interrupt (STI) is pending, so…" },
+    { start: 9.4, end: 10.4, mode: "S", text: "…the hart traps to the S-mode handler. In U mode, S interrupts are enabled regardless of sstatus.SIE. scause = interrupt 5." },
+    { start: 10.4, end: 11.2, mode: "M", text: "To program the next timer, the kernel calls SBI set_timer via ecall. An ecall from S mode is not delegated, so it goes to M mode. mcause = 9." },
+    { start: 11.2, end: 12.2, mode: "S", text: "The firmware writes a new mtimecmp, clears STIP, and returns to S mode with mret." },
+    { start: 12.2, end: 15, mode: "U", text: "The kernel resumes the application with sret. One full cycle is complete." },
+  ];
+  const TRANSITION_LABELS = ["", "ecall", "sret", "MTI", "mret", "STI", "ecall", "mret", "sret"];
+  const TOTAL_TIME = SEGMENTS[SEGMENTS.length - 1].end;
+  const PAUSE_AT_END_SECONDS = 1.6;
+  const TIME_UNITS_PER_SPEED_STEP = 0.5;
+  const LEFT_MARGIN = 46;
+  const RIGHT_MARGIN = 16;
+  const NARROW_WIDTH = 480;
+
+  const canvas = document.getElementById("mode-timeline-canvas");
+  const description = document.getElementById("mode-timeline-description");
+  const modeReadout = document.getElementById("mode-timeline-mode");
+  const eventReadout = document.getElementById("mode-timeline-event");
+  const playButton = document.getElementById("mode-timeline-play");
+  let currentTime = 0;
+  let pauseRemaining = 0;
+  let timeUnitsPerSecond = 1;
+  let lastSegmentIndex = -1;
+
+  function segmentIndexAt(time) {
+    const index = SEGMENTS.findIndex((segment) => time >= segment.start && time < segment.end);
+    if (index === -1) return SEGMENTS.length - 1;
+    return index;
+  }
+
+  function draw(context, width, height, colors) {
+    const isNarrow = width < NARROW_WIDTH;
+    const plotWidth = width - LEFT_MARGIN - RIGHT_MARGIN;
+    const laneTop = 26;
+    const laneGap = (height - laneTop - 34) / (LANE_ORDER.length - 1);
+    const laneY = (mode) => laneTop + LANE_ORDER.indexOf(mode) * laneGap;
+    const timeX = (time) => LEFT_MARGIN + (time / TOTAL_TIME) * plotWidth;
+    const laneColors = { M: colors.gold, S: colors.violet, U: colors.teal };
+
+    // Lane backgrounds and names
+    LANE_ORDER.forEach((mode) => {
+      const y = laneY(mode);
+      context.strokeStyle = colors.grid;
+      context.lineWidth = 1;
+      context.setLineDash([4, 5]);
+      context.beginPath();
+      context.moveTo(LEFT_MARGIN, y);
+      context.lineTo(width - RIGHT_MARGIN, y);
+      context.stroke();
+      context.setLineDash([]);
+      book.drawText(context, mode, 14, y, { size: 16, bold: true, color: laneColors[mode] });
+      if (!isNarrow) book.drawText(context, mode === "M" ? "firmware" : mode === "S" ? "kernel" : "app", 30, y + 16, { size: 9, color: colors.faint, align: "center" });
+    });
+
+    // Draw the whole path (faint) first, then the path traveled so far (bold)
+    [false, true].forEach((isProgressPass) => {
+      SEGMENTS.forEach((segment, index) => {
+        if (isProgressPass && segment.start > currentTime) return;
+        const segmentEnd = isProgressPass ? Math.min(segment.end, currentTime) : segment.end;
+        const y = laneY(segment.mode);
+        context.strokeStyle = isProgressPass ? laneColors[segment.mode] : colors.border;
+        context.lineWidth = isProgressPass ? 4 : 2;
+        context.beginPath();
+        context.moveTo(timeX(segment.start), y);
+        context.lineTo(timeX(segmentEnd), y);
+        context.stroke();
+        // Vertical arrow into the next segment: upward is a trap (gold), downward is an xRET (navy)
+        const nextSegment = SEGMENTS[index + 1];
+        if (!nextSegment) return;
+        if (isProgressPass && nextSegment.start > currentTime) return;
+        const isTrap = MODE_LEVELS[nextSegment.mode] > MODE_LEVELS[segment.mode];
+        const arrowColor = isProgressPass ? (isTrap ? colors.gold : colors.accent) : colors.border;
+        book.drawArrow(context, timeX(segment.end), y, timeX(segment.end), laneY(nextSegment.mode), { color: arrowColor, width: isProgressPass ? 2.4 : 1.4, headSize: 8 });
+        if (isProgressPass && !isNarrow) {
+          const labelY = (y + laneY(nextSegment.mode)) / 2;
+          book.drawText(context, TRANSITION_LABELS[index + 1], timeX(segment.end) + 5, labelY, { size: 11, color: arrowColor, bold: true, mono: true });
+        }
+      });
+    });
+
+    // Playhead
+    const playheadX = timeX(Math.min(currentTime, TOTAL_TIME));
+    context.strokeStyle = colors.dim;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(playheadX, laneTop - 14);
+    context.lineTo(playheadX, height - 22);
+    context.stroke();
+    const currentSegment = SEGMENTS[segmentIndexAt(currentTime)];
+    context.fillStyle = laneColors[currentSegment.mode];
+    context.beginPath();
+    context.arc(playheadX, laneY(currentSegment.mode), 7, 0, Math.PI * 2);
+    context.fill();
+    book.drawText(context, "time →", width - RIGHT_MARGIN, height - 10, { size: 11, color: colors.faint, align: "right" });
+  }
+
+  const view = book.createCanvas(canvas, draw, { aspectRatio: 0.36, minimumHeight: 210, maximumHeight: 300 });
+
+  function updateReadouts() {
+    const index = segmentIndexAt(currentTime);
+    const segment = SEGMENTS[index];
+    if (index === lastSegmentIndex) return;
+    lastSegmentIndex = index;
+    modeReadout.textContent = segment.mode;
+    eventReadout.textContent = index === 0 ? "—" : TRANSITION_LABELS[index];
+    description.textContent = segment.text;
+  }
+
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    if (pauseRemaining > 0) {
+      pauseRemaining -= deltaSeconds;
+      if (pauseRemaining <= 0) { currentTime = 0; lastSegmentIndex = -1; }
+    } else {
+      currentTime += deltaSeconds * timeUnitsPerSecond;
+      if (currentTime >= TOTAL_TIME) { currentTime = TOTAL_TIME - 0.001; pauseRemaining = PAUSE_AT_END_SECONDS; }
+    }
+    updateReadouts();
+    view.redraw();
+  });
+
+  function syncPlayButton() { playButton.textContent = loop.isRunning() ? "Pause" : "Play"; }
+  playButton.addEventListener("click", () => {
+    if (loop.isRunning()) loop.stop();
+    else loop.start();
+    syncPlayButton();
+  });
+  document.getElementById("mode-timeline-restart").addEventListener("click", () => {
+    currentTime = 0;
+    pauseRemaining = 0;
+    lastSegmentIndex = -1;
+    updateReadouts();
+    view.redraw();
+  });
+  book.range("mode-timeline-speed", (value) => { timeUnitsPerSecond = value * TIME_UNITS_PER_SPEED_STEP; }, (value) => "×" + value);
+  syncPlayButton();
+  updateReadouts();
+})();
+
+/* ---------------------------------------------------------------------------
+   CSR address decoder and the CSR address-space map (Figure 17-4)
+   Transcribed directly from spec Table 1 (allocation regions) and Tables 2–5 (currently allocated CSRs).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const createSvgElement = window.PrivilegeChapter.createSvgElement;
+  const ADDRESS_BIT_COUNT = 12;
+  const MAXIMUM_ADDRESS = 0xfff;
+  const READ_ONLY_PATTERN = 3;
+  const HYPERVISOR_PRIVILEGE_BITS = 2;
+  const MACHINE_LEVEL = 3;
+  const DEBUG_ONLY_START = 0x7b0;
+  const DEBUG_ONLY_END = 0x7bf;
+  const PRIVILEGE_NAMES = ["U", "S", "HS", "M"];
+
+  // Spec Table 1: the purpose of each region. Boundaries are multiples of 16, so each map cell falls inside one region.
+  const ALLOCATION_RANGES = [
+    [0x000, 0x0ff, "standard"], [0x400, 0x4ff, "standard"], [0x800, 0x8ff, "custom"], [0xc00, 0xc7f, "standard"], [0xc80, 0xcbf, "standard"], [0xcc0, 0xcff, "custom"],
+    [0x100, 0x1ff, "standard"], [0x500, 0x57f, "standard"], [0x580, 0x5bf, "standard"], [0x5c0, 0x5ff, "custom"], [0x900, 0x97f, "standard"], [0x980, 0x9bf, "standard"], [0x9c0, 0x9ff, "custom"], [0xd00, 0xd7f, "standard"], [0xd80, 0xdbf, "standard"], [0xdc0, 0xdff, "custom"],
+    [0x200, 0x2ff, "standard"], [0x600, 0x67f, "standard"], [0x680, 0x6bf, "standard"], [0x6c0, 0x6ff, "custom"], [0xa00, 0xa7f, "standard"], [0xa80, 0xabf, "standard"], [0xac0, 0xaff, "custom"], [0xe00, 0xe7f, "standard"], [0xe80, 0xebf, "standard"], [0xec0, 0xeff, "custom"],
+    [0x300, 0x3ff, "standard"], [0x700, 0x77f, "standard"], [0x780, 0x79f, "standard"], [0x7a0, 0x7af, "debug"], [0x7b0, 0x7bf, "debug-only"], [0x7c0, 0x7ff, "custom"], [0xb00, 0xb7f, "standard"], [0xb80, 0xbbf, "standard"], [0xbc0, 0xbff, "custom"], [0xf00, 0xf7f, "standard"], [0xf80, 0xfbf, "standard"], [0xfc0, 0xfff, "custom"],
+  ];
+
+  // Extra gates (④ in Figure 17-5): conditions the address alone cannot reveal, kept as human-readable sentences.
+  const GATES = {
+    counter: "Reads from S and U modes require the corresponding bit of mcounteren (→S) and scounteren (→U) to be 1. If closed, illegal-instruction.",
+    floatingPoint: "If mstatus.FS is Off (0), illegal-instruction in any mode.",
+    vector: "If mstatus.VS is Off (0), illegal-instruction in any mode.",
+    addressTranslation: "If mstatus.TVM=1, S-mode access to satp is illegal-instruction.",
+    supervisorTimer: "Sstc: S-mode access requires menvcfg.STCE=1 and mcounteren.TM=1.",
+    seed: "Zkr: U and S access is opened by mseccfg.USEED and SSEED. A read-only access with no write (csrr) is illegal-instruction in every mode; only read-and-write accesses such as csrrw are allowed.",
+    stateEnable: "Smstateen: if the corresponding bit of mstateen0 (SE0, ENVCFG, CSRIND, CONTEXT, SRMCFG, JVT, CTR, etc.) is 0, access from modes below M is blocked.",
+    hypervisor: "Hypervisor-level (10) CSR. With the H extension, accessed from HS mode (= S mode) and M mode. Without the H extension, it is a nonexistent CSR.",
+    virtualSupervisor: "VS CSR. Accessed directly from HS mode. When virtualization mode (V=1) accesses an S CSR, the hardware substitutes this VS CSR.",
+    debugShared: "Debug/trace trigger CSR, shared by M mode and Debug mode.",
+    debugOnly: "Debug mode only. The spec recommends raising illegal-instruction even for M-mode accesses.",
+  };
+
+  const csrList = [];
+  function addCsr(address, name, description, options) {
+    csrList.push(Object.assign({ address, name, description, isRv32Only: false, gate: null }, options || {}));
+  }
+  function addSeries(firstAddress, firstNumber, lastNumber, prefix, suffix, description, options) {
+    for (let number = firstNumber; number <= lastNumber; number += 1) addCsr(firstAddress + (number - firstNumber), prefix + number + suffix, description, options);
+  }
+
+  // ---- Unprivileged (Table 2)
+  addCsr(0x001, "fflags", "Floating-point accrued exception flags", { gate: "floatingPoint" });
+  addCsr(0x002, "frm", "Floating-point dynamic rounding mode", { gate: "floatingPoint" });
+  addCsr(0x003, "fcsr", "Floating-point control and status (frm + fflags)", { gate: "floatingPoint" });
+  addCsr(0x008, "vstart", "Vector start position", { gate: "vector" });
+  addCsr(0x009, "vxsat", "Fixed-point saturation flag", { gate: "vector" });
+  addCsr(0x00a, "vxrm", "Fixed-point rounding mode", { gate: "vector" });
+  addCsr(0x00f, "vcsr", "Vector control and status", { gate: "vector" });
+  addCsr(0x011, "ssp", "Shadow stack pointer (Zicfiss)");
+  addCsr(0x015, "seed", "Entropy source seed for cryptography (Zkr)", { gate: "seed" });
+  addCsr(0x017, "jvt", "Table jump base address (Zcmt)", { gate: "stateEnable" });
+  addCsr(0xc00, "cycle", "Cycle counter for RDCYCLE (shadow of mcycle)", { gate: "counter" });
+  addCsr(0xc01, "time", "Timer for RDTIME (shadow of mtime)", { gate: "counter" });
+  addCsr(0xc02, "instret", "Instructions-retired counter for RDINSTRET (shadow of minstret)", { gate: "counter" });
+  addSeries(0xc03, 3, 31, "hpmcounter", "", "Performance-monitoring counter", { gate: "counter" });
+  addCsr(0xc20, "vl", "Vector length", { gate: "vector" });
+  addCsr(0xc21, "vtype", "Vector data type", { gate: "vector" });
+  addCsr(0xc22, "vlenb", "Vector register length (bytes)", { gate: "vector" });
+  addCsr(0xc80, "cycleh", "Upper 32 bits of cycle (RV32 only)", { gate: "counter", isRv32Only: true });
+  addCsr(0xc81, "timeh", "Upper 32 bits of time (RV32 only)", { gate: "counter", isRv32Only: true });
+  addCsr(0xc82, "instreth", "Upper 32 bits of instret (RV32 only)", { gate: "counter", isRv32Only: true });
+  addSeries(0xc83, 3, 31, "hpmcounter", "h", "Upper 32 bits of a performance-monitoring counter (RV32 only)", { gate: "counter", isRv32Only: true });
+  // ---- Supervisor (Table 3)
+  addCsr(0x100, "sstatus", "Supervisor status (restricted view of mstatus)");
+  addCsr(0x104, "sie", "Supervisor interrupt enable (view of mie)");
+  addCsr(0x105, "stvec", "Supervisor trap handler base address");
+  addCsr(0x106, "scounteren", "U-mode counter access gate");
+  addCsr(0x10a, "senvcfg", "Supervisor environment configuration", { gate: "stateEnable" });
+  addSeries(0x10c, 0, 3, "sstateen", "", "Supervisor state enable register", { gate: "stateEnable" });
+  addCsr(0x120, "scountinhibit", "Supervisor counter inhibit");
+  addCsr(0x140, "sscratch", "Supervisor scratch register");
+  addCsr(0x141, "sepc", "Supervisor exception program counter");
+  addCsr(0x142, "scause", "Supervisor trap cause");
+  addCsr(0x143, "stval", "Supervisor trap value");
+  addCsr(0x144, "sip", "Supervisor interrupt pending (view of mip)");
+  addCsr(0x14d, "stimecmp", "Supervisor timer compare (Sstc)", { gate: "supervisorTimer" });
+  addCsr(0x14e, "sctrctl", "Control transfer records control (Smctr)", { gate: "stateEnable" });
+  addCsr(0x14f, "sctrstatus", "Control transfer records status (Smctr)", { gate: "stateEnable" });
+  addCsr(0x150, "siselect", "Supervisor indirect register select (Sscsrind)", { gate: "stateEnable" });
+  addCsr(0x151, "sireg", "Supervisor indirect register alias", { gate: "stateEnable" });
+  addCsr(0x152, "sireg2", "Supervisor indirect register alias 2", { gate: "stateEnable" });
+  addCsr(0x153, "sireg3", "Supervisor indirect register alias 3", { gate: "stateEnable" });
+  addCsr(0x155, "sireg4", "Supervisor indirect register alias 4", { gate: "stateEnable" });
+  addCsr(0x156, "sireg5", "Supervisor indirect register alias 5", { gate: "stateEnable" });
+  addCsr(0x157, "sireg6", "Supervisor indirect register alias 6", { gate: "stateEnable" });
+  addCsr(0x15d, "stimecmph", "Upper 32 bits of stimecmp (RV32 only)", { gate: "supervisorTimer", isRv32Only: true });
+  addCsr(0x15f, "sctrdepth", "Control transfer records depth (Smctr)", { gate: "stateEnable" });
+  addCsr(0x180, "satp", "Supervisor address translation and protection (Ch. 19)", { gate: "addressTranslation" });
+  addCsr(0x181, "srmcfg", "Resource management configuration (Ssqosid)", { gate: "stateEnable" });
+  addCsr(0x5a8, "scontext", "Supervisor context (debug/trace)", { gate: "stateEnable" });
+  addCsr(0xda0, "scountovf", "Supervisor counter overflow (Sscofpmf)");
+  // ---- Hypervisor and VS (Table 4)
+  addCsr(0x600, "hstatus", "Hypervisor status", { gate: "hypervisor" });
+  addCsr(0x602, "hedeleg", "Hypervisor exception delegation", { gate: "hypervisor" });
+  addCsr(0x603, "hideleg", "Hypervisor interrupt delegation", { gate: "hypervisor" });
+  addCsr(0x604, "hie", "Hypervisor interrupt enable", { gate: "hypervisor" });
+  addCsr(0x605, "htimedelta", "Timer delta for VS/VU modes", { gate: "hypervisor" });
+  addCsr(0x606, "hcounteren", "Hypervisor counter access gate", { gate: "hypervisor" });
+  addCsr(0x607, "hgeie", "Guest external interrupt enable", { gate: "hypervisor" });
+  addCsr(0x60a, "henvcfg", "Hypervisor environment configuration", { gate: "hypervisor" });
+  addSeries(0x60c, 0, 3, "hstateen", "", "Hypervisor state enable", { gate: "hypervisor" });
+  addCsr(0x612, "hedelegh", "Upper 32 bits of hedeleg (RV32 only)", { gate: "hypervisor", isRv32Only: true });
+  addCsr(0x615, "htimedeltah", "Upper 32 bits of htimedelta (RV32 only)", { gate: "hypervisor", isRv32Only: true });
+  addCsr(0x61a, "henvcfgh", "Upper 32 bits of henvcfg (RV32 only)", { gate: "hypervisor", isRv32Only: true });
+  addSeries(0x61c, 0, 3, "hstateen", "h", "Upper 32 bits of hstateen (RV32 only)", { gate: "hypervisor", isRv32Only: true });
+  addCsr(0x643, "htval", "Hypervisor trap value", { gate: "hypervisor" });
+  addCsr(0x644, "hip", "Hypervisor interrupt pending", { gate: "hypervisor" });
+  addCsr(0x645, "hvip", "Hypervisor virtual interrupt pending", { gate: "hypervisor" });
+  addCsr(0x64a, "htinst", "Hypervisor trap instruction (transformed)", { gate: "hypervisor" });
+  addCsr(0x680, "hgatp", "Guest address translation and protection (Ch. 21)", { gate: "hypervisor" });
+  addCsr(0x6a8, "hcontext", "Hypervisor context (debug/trace)", { gate: "hypervisor" });
+  addCsr(0xe12, "hgeip", "Guest external interrupt pending", { gate: "hypervisor" });
+  addCsr(0x200, "vsstatus", "Virtual supervisor status", { gate: "virtualSupervisor" });
+  addCsr(0x204, "vsie", "Virtual supervisor interrupt enable", { gate: "virtualSupervisor" });
+  addCsr(0x205, "vstvec", "Virtual supervisor trap handler address", { gate: "virtualSupervisor" });
+  addCsr(0x240, "vsscratch", "Virtual supervisor scratch register", { gate: "virtualSupervisor" });
+  addCsr(0x241, "vsepc", "Virtual supervisor exception PC", { gate: "virtualSupervisor" });
+  addCsr(0x242, "vscause", "Virtual supervisor trap cause", { gate: "virtualSupervisor" });
+  addCsr(0x243, "vstval", "Virtual supervisor trap value", { gate: "virtualSupervisor" });
+  addCsr(0x244, "vsip", "Virtual supervisor interrupt pending", { gate: "virtualSupervisor" });
+  addCsr(0x24d, "vstimecmp", "Virtual supervisor timer compare", { gate: "virtualSupervisor" });
+  addCsr(0x24e, "vsctrctl", "Virtual supervisor control transfer records control", { gate: "virtualSupervisor" });
+  addCsr(0x250, "vsiselect", "Virtual supervisor indirect register select", { gate: "virtualSupervisor" });
+  addCsr(0x251, "vsireg", "Virtual supervisor indirect register alias", { gate: "virtualSupervisor" });
+  addCsr(0x252, "vsireg2", "Virtual supervisor indirect register alias 2", { gate: "virtualSupervisor" });
+  addCsr(0x253, "vsireg3", "Virtual supervisor indirect register alias 3", { gate: "virtualSupervisor" });
+  addCsr(0x255, "vsireg4", "Virtual supervisor indirect register alias 4", { gate: "virtualSupervisor" });
+  addCsr(0x256, "vsireg5", "Virtual supervisor indirect register alias 5", { gate: "virtualSupervisor" });
+  addCsr(0x257, "vsireg6", "Virtual supervisor indirect register alias 6", { gate: "virtualSupervisor" });
+  addCsr(0x25d, "vstimecmph", "Upper 32 bits of vstimecmp (RV32 only)", { gate: "virtualSupervisor", isRv32Only: true });
+  addCsr(0x280, "vsatp", "Virtual supervisor address translation and protection", { gate: "virtualSupervisor" });
+  // ---- Machine (Table 5)
+  addCsr(0xf11, "mvendorid", "Vendor ID (JEDEC)");
+  addCsr(0xf12, "marchid", "Microarchitecture ID");
+  addCsr(0xf13, "mimpid", "Implementation ID");
+  addCsr(0xf14, "mhartid", "Hart ID");
+  addCsr(0xf15, "mconfigptr", "Pointer to configuration data structure");
+  addCsr(0x300, "mstatus", "Machine status — the hart's control panel");
+  addCsr(0x301, "misa", "ISA and extensions");
+  addCsr(0x302, "medeleg", "Machine exception delegation (Ch. 18)");
+  addCsr(0x303, "mideleg", "Machine interrupt delegation (Ch. 18)");
+  addCsr(0x304, "mie", "Machine interrupt enable");
+  addCsr(0x305, "mtvec", "Machine trap handler base address");
+  addCsr(0x306, "mcounteren", "S-mode (or U-mode) counter access gate");
+  addCsr(0x30a, "menvcfg", "Machine environment configuration");
+  addSeries(0x30c, 0, 3, "mstateen", "", "Machine state enable (Smstateen)");
+  addCsr(0x310, "mstatush", "Additional mstatus fields (RV32 only)", { isRv32Only: true });
+  addCsr(0x312, "medelegh", "Upper 32 bits of medeleg (RV32 only)", { isRv32Only: true });
+  addCsr(0x31a, "menvcfgh", "Upper 32 bits of menvcfg (RV32 only)", { isRv32Only: true });
+  addSeries(0x31c, 0, 3, "mstateen", "h", "Upper 32 bits of mstateen (RV32 only)", { isRv32Only: true });
+  addCsr(0x320, "mcountinhibit", "Counter-inhibit register");
+  addCsr(0x321, "mcyclecfg", "mcycle configuration (Smcntrpmf)");
+  addCsr(0x322, "minstretcfg", "minstret configuration (Smcntrpmf)");
+  addSeries(0x323, 3, 31, "mhpmevent", "", "Performance-monitoring event selector");
+  addCsr(0x340, "mscratch", "Machine scratch register");
+  addCsr(0x341, "mepc", "Machine exception program counter");
+  addCsr(0x342, "mcause", "Machine trap cause");
+  addCsr(0x343, "mtval", "Machine trap value");
+  addCsr(0x344, "mip", "Machine interrupt pending");
+  addCsr(0x34a, "mtinst", "Machine trap instruction (transformed)");
+  addCsr(0x34b, "mtval2", "Machine second trap value");
+  addCsr(0x34e, "mctrctl", "Machine control transfer records control (Smctr)");
+  addCsr(0x350, "miselect", "Machine indirect register select (Smcsrind)");
+  addCsr(0x351, "mireg", "Machine indirect register alias");
+  addCsr(0x352, "mireg2", "Machine indirect register alias 2");
+  addCsr(0x353, "mireg3", "Machine indirect register alias 3");
+  addCsr(0x354, "miph", "Upper half of AIA machine interrupt pending (RV32 only)", { isRv32Only: true });
+  addCsr(0x355, "mireg4", "Machine indirect register alias 4");
+  addCsr(0x356, "mireg5", "Machine indirect register alias 5");
+  addCsr(0x357, "mireg6", "Machine indirect register alias 6");
+  for (let number = 0; number <= 15; number += 1) {
+    // On RV64, odd-numbered pmpcfg registers are illegal (the even-numbered ones hold 8 entries each)
+    addCsr(0x3a0 + number, "pmpcfg" + number, "Physical memory protection configuration (Ch. 20)", { isRv32Only: number % 2 === 1 });
+  }
+  addSeries(0x3b0, 0, 63, "pmpaddr", "", "Physical memory protection address (Ch. 20)");
+  addCsr(0x721, "mcyclecfgh", "Upper 32 bits of mcyclecfg (RV32 only)", { isRv32Only: true });
+  addCsr(0x722, "minstretcfgh", "Upper 32 bits of minstretcfg (RV32 only)", { isRv32Only: true });
+  addSeries(0x723, 3, 31, "mhpmevent", "h", "Upper 32 bits of mhpmevent (RV32 only)", { isRv32Only: true });
+  addCsr(0x740, "mnscratch", "Resumable NMI scratch register (Smrnmi)");
+  addCsr(0x741, "mnepc", "Resumable NMI program counter");
+  addCsr(0x742, "mncause", "Resumable NMI cause");
+  addCsr(0x744, "mnstatus", "Resumable NMI status");
+  addCsr(0x747, "mseccfg", "Machine security configuration (Smepmp etc., Ch. 20)");
+  addCsr(0x757, "mseccfgh", "Upper 32 bits of mseccfg (RV32 only)", { isRv32Only: true });
+  addCsr(0x7a0, "tselect", "Debug/trace trigger select", { gate: "debugShared" });
+  addCsr(0x7a1, "tdata1", "Trigger data 1", { gate: "debugShared" });
+  addCsr(0x7a2, "tdata2", "Trigger data 2", { gate: "debugShared" });
+  addCsr(0x7a3, "tdata3", "Trigger data 3", { gate: "debugShared" });
+  addCsr(0x7a8, "mcontext", "Machine context", { gate: "debugShared" });
+  addCsr(0x7b0, "dcsr", "Debug control and status", { gate: "debugOnly" });
+  addCsr(0x7b1, "dpc", "Debug program counter", { gate: "debugOnly" });
+  addCsr(0x7b2, "dscratch0", "Debug scratch register 0", { gate: "debugOnly" });
+  addCsr(0x7b3, "dscratch1", "Debug scratch register 1", { gate: "debugOnly" });
+  addCsr(0xb00, "mcycle", "Machine cycle counter");
+  addCsr(0xb02, "minstret", "Machine instructions-retired counter");
+  addSeries(0xb03, 3, 31, "mhpmcounter", "", "Machine performance-monitoring counter");
+  addCsr(0xb80, "mcycleh", "Upper 32 bits of mcycle (RV32 only)", { isRv32Only: true });
+  addCsr(0xb82, "minstreth", "Upper 32 bits of minstret (RV32 only)", { isRv32Only: true });
+  addSeries(0xb83, 3, 31, "mhpmcounter", "h", "Upper 32 bits of mhpmcounter (RV32 only)", { isRv32Only: true });
+
+  const csrByAddress = new Map(csrList.map((entry) => [entry.address, entry]));
+
+  /** Finds the region of spec Table 1 that contains this address. */
+  function allocationOf(address) {
+    const range = ALLOCATION_RANGES.find(([first, last]) => address >= first && address <= last);
+    return { first: range[0], last: range[1], kind: range[2] };
+  }
+
+  /**
+   * Decides the outcome of one kind of access (read or write) from one mode.
+   * Returns: { status: "allowed" | "denied" | "conditional", reason }
+   */
+  function evaluateAccess(address, modeLevel, isWrite, xlen) {
+    const entry = csrByAddress.get(address);
+    const privilegeBits = (address >> 8) & 3;
+    const isReadOnly = ((address >> 10) & 3) === READ_ONLY_PATTERN;
+    const allocation = allocationOf(address);
+    if (address >= DEBUG_ONLY_START && address <= DEBUG_ONLY_END) return { status: "denied", reason: "Debug-mode-only region (0x7B0–0x7BF)" };
+    if (entry && entry.isRv32Only && xlen === 64) return { status: "denied", reason: "On RV64, this upper-half address is reserved" };
+    if (privilegeBits === HYPERVISOR_PRIVILEGE_BITS) {
+      if (modeLevel === 0) return { status: "denied", reason: "Insufficient privilege: hypervisor-level CSR" };
+      if (modeLevel === 1) return { status: "conditional", reason: "Accessible only in HS mode, when the H extension is present" };
+    } else if (modeLevel < privilegeBits) {
+      return { status: "denied", reason: "Insufficient privilege: requires at least " + PRIVILEGE_NAMES[privilegeBits] + " mode" };
+    }
+    if (isWrite && isReadOnly) return { status: "denied", reason: "Attempted write to a read-only CSR" };
+    if (!entry) {
+      if (allocation.kind === "custom") return { status: "conditional", reason: "Custom region: only if the implementation places a CSR at this number" };
+      return { status: "denied", reason: "Unallocated standard address: access is reserved (usually illegal)" };
+    }
+    if (entry.gate === "seed") return { status: "conditional", reason: "seed allows only accesses that both read and write" };
+    const isGateForAllModes = entry.gate === "floatingPoint" || entry.gate === "vector";
+    if (entry.gate && (isGateForAllModes || modeLevel < MACHINE_LEVEL) && entry.gate !== "debugShared") {
+      return { status: "conditional", reason: "Extra gate must be open" };
+    }
+    return { status: "allowed", reason: "" };
+  }
+
+  // ---- Page elements
+  const bitsContainer = document.getElementById("csr-decoder-bits");
+  const addressInput = document.getElementById("csr-decoder-address");
+  const nameSelect = document.getElementById("csr-decoder-select");
+  const matrix = document.getElementById("csr-decoder-matrix");
+  const notes = document.getElementById("csr-decoder-notes");
+  let currentAddress = 0x300;
+  let xlen = 64;
+
+  const BIT_GROUPS = [
+    { className: "access", caption: "[11:10] access", bits: [11, 10] },
+    { className: "privilege", caption: "[9:8] privilege", bits: [9, 8] },
+    { className: "index", caption: "[7:0] index", bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  ];
+  const bitElements = new Map();
+  BIT_GROUPS.forEach((group) => {
+    const groupElement = document.createElement("div");
+    groupElement.className = "bit-group " + group.className;
+    const numberRow = document.createElement("div");
+    numberRow.className = "bit-number";
+    const bitRow = document.createElement("div");
+    bitRow.className = "bit-row";
+    group.bits.forEach((bitIndex) => {
+      const numberLabel = document.createElement("span");
+      numberLabel.textContent = bitIndex;
+      numberRow.appendChild(numberLabel);
+      const bitElement = document.createElement("span");
+      bitElement.className = "bit";
+      bitElement.setAttribute("role", "button");
+      bitElement.setAttribute("tabindex", "0");
+      bitElement.setAttribute("aria-label", "Bit " + bitIndex);
+      const toggle = () => setAddress(currentAddress ^ (1 << bitIndex));
+      bitElement.addEventListener("click", toggle);
+      bitElement.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } });
+      bitElements.set(bitIndex, bitElement);
+      bitRow.appendChild(bitElement);
+    });
+    const caption = document.createElement("span");
+    caption.className = "bit-caption";
+    caption.textContent = group.caption;
+    groupElement.append(numberRow, bitRow, caption);
+    bitsContainer.appendChild(groupElement);
+  });
+
+  // Name list: including every numbered series (hpmcounter3…31 etc.) would make it too long, so only representatives are listed.
+  const SELECT_SKIP_PATTERN = /^(hpmcounter([4-9]|[12]\d|30)h?|mhpmcounter([4-9]|[12]\d|30)h?|mhpmevent([4-9]|[12]\d|30)h?|pmpaddr([1-9]|[1-5]\d|6[0-2])|pmpcfg([1-9]|1[0-4]))$/;
+  const blankOption = document.createElement("option");
+  blankOption.value = "";
+  blankOption.textContent = "— no name —";
+  nameSelect.appendChild(blankOption);
+  [...csrList].sort((first, second) => first.address - second.address).forEach((entry) => {
+    if (SELECT_SKIP_PATTERN.test(entry.name)) return;
+    const option = document.createElement("option");
+    option.value = String(entry.address);
+    option.textContent = book.toHex(entry.address, ADDRESS_BIT_COUNT) + " " + entry.name;
+    nameSelect.appendChild(option);
+  });
+
+  function accessLabel(address) {
+    return ((address >> 10) & 3) === READ_ONLY_PATTERN ? "Read-only (11)" : "Read/write (" + book.toBinary((address >> 10) & 3, 2) + ")";
+  }
+  function categoryLabel(allocation, isReadOnly) {
+    const rangeText = book.toHex(allocation.first, ADDRESS_BIT_COUNT) + "–" + book.toHex(allocation.last, ADDRESS_BIT_COUNT);
+    const kindNames = { standard: "Standard", custom: "Custom", debug: "Debug (M access)", "debug-only": "Debug mode only" };
+    const accessText = isReadOnly ? " read-only" : " read/write";
+    const isDebug = allocation.kind === "debug" || allocation.kind === "debug-only";
+    return kindNames[allocation.kind] + (isDebug ? "" : accessText) + " · " + rangeText;
+  }
+
+  function render() {
+    const entry = csrByAddress.get(currentAddress);
+    const allocation = allocationOf(currentAddress);
+    const isReadOnly = ((currentAddress >> 10) & 3) === READ_ONLY_PATTERN;
+    bitElements.forEach((element, bitIndex) => {
+      const isOn = ((currentAddress >> bitIndex) & 1) === 1;
+      element.classList.toggle("on", isOn);
+      element.textContent = isOn ? "1" : "0";
+    });
+    if (document.activeElement !== addressInput) addressInput.value = book.toHex(currentAddress, ADDRESS_BIT_COUNT);
+    nameSelect.value = entry && [...nameSelect.options].some((option) => option.value === String(currentAddress)) ? String(currentAddress) : "";
+    document.getElementById("csr-decoder-name").textContent = entry ? entry.name : "(unallocated)";
+    document.getElementById("csr-decoder-access").textContent = accessLabel(currentAddress);
+    document.getElementById("csr-decoder-privilege").textContent = PRIVILEGE_NAMES[(currentAddress >> 8) & 3] + " (" + book.toBinary((currentAddress >> 8) & 3, 2) + ")";
+    document.getElementById("csr-decoder-category").textContent = categoryLabel(allocation, isReadOnly);
+
+    // 3 × 2 verdict table
+    const MODES = [{ name: "U mode", level: 0 }, { name: "S mode", level: 1 }, { name: "M mode", level: 3 }];
+    const STATUS_TEXT = { allowed: "✓ Allowed", denied: "✗ Exception", conditional: "△ Conditional" };
+    const reasons = new Set();
+    let tableHtml = "<thead><tr><th>Running mode</th><th>Read (csrr)</th><th>Write (csrw)</th></tr></thead><tbody>";
+    MODES.forEach((mode) => {
+      tableHtml += "<tr><th>" + mode.name + "</th>";
+      [false, true].forEach((isWrite) => {
+        const result = evaluateAccess(currentAddress, mode.level, isWrite, xlen);
+        if (result.reason) reasons.add(result.reason);
+        tableHtml += '<td class="' + result.status + '" title="' + result.reason + '">' + STATUS_TEXT[result.status] + "</td>";
+      });
+      tableHtml += "</tr>";
+    });
+    matrix.innerHTML = tableHtml + "</tbody>";
+
+    let notesHtml = "<b>" + (entry ? entry.name : "Unallocated address") + "</b>" + (entry ? " — " + entry.description : "") + "<br>";
+    if (reasons.size) notesHtml += "Reason: " + [...reasons].join(" · ") + "<br>";
+    if (entry && entry.gate) notesHtml += "Extra gate: " + GATES[entry.gate];
+    notes.innerHTML = notesHtml;
+  }
+
+  function setAddress(address) {
+    currentAddress = book.clamp(address & MAXIMUM_ADDRESS, 0, MAXIMUM_ADDRESS);
+    render();
+  }
+
+  addressInput.addEventListener("input", () => {
+    const text = addressInput.value.trim().toLowerCase().replace(/^0x/, "");
+    if (!/^[0-9a-f]{1,3}$/.test(text)) return;
+    setAddress(parseInt(text, 16));
+  });
+  addressInput.addEventListener("blur", render);
+  nameSelect.addEventListener("change", () => { if (nameSelect.value !== "") setAddress(Number(nameSelect.value)); });
+  book.segmented("csr-decoder-xlen", (value) => { xlen = Number(value); render(); });
+
+  // ---- Figure 17-4: CSR address-space map
+  const mapSvg = document.getElementById("csr-map-svg");
+  const CELL_WIDTH = 44;
+  const CELL_HEIGHT = 25;
+  const MAP_LEFT = 118;
+  const MAP_TOP = 40;
+  const BLOCK_SIZE = 16;
+  const KIND_CLASSES = { standard: "f-accent-soft", custom: "f-gold-soft", debug: "f-violet-soft", "debug-only": "f-bad-soft" };
+  for (let column = 0; column < 16; column += 1) {
+    mapSvg.appendChild(createSvgElement("text", { x: MAP_LEFT + column * CELL_WIDTH + CELL_WIDTH / 2, y: MAP_TOP - 10, "text-anchor": "middle", class: "t-faint" }, column.toString(16).toUpperCase()));
+  }
+  mapSvg.appendChild(createSvgElement("text", { x: MAP_LEFT - 8, y: MAP_TOP - 10, "text-anchor": "end", class: "t-faint" }, "[7:4] →"));
+  for (let row = 0; row < 16; row += 1) {
+    const rowY = MAP_TOP + row * CELL_HEIGHT;
+    const privilegeName = PRIVILEGE_NAMES[row & 3];
+    const isReadOnlyRow = (row >> 2) === READ_ONLY_PATTERN;
+    mapSvg.appendChild(createSvgElement("text", { x: 8, y: rowY + 17, class: "t-mono", style: "font-size:12px" }, "0x" + row.toString(16).toUpperCase() + "··"));
+    mapSvg.appendChild(createSvgElement("text", { x: 58, y: rowY + 17, class: isReadOnlyRow ? "t-teal" : "t-dim", style: "font-size:12px" }, privilegeName + (isReadOnlyRow ? " RO" : " R/W")));
+    for (let column = 0; column < 16; column += 1) {
+      const blockStart = (row << 8) | (column << 4);
+      const allocation = allocationOf(blockStart);
+      const isStandardReadOnly = allocation.kind === "standard" && isReadOnlyRow;
+      const cellClass = isStandardReadOnly ? "f-teal-soft" : KIND_CLASSES[allocation.kind];
+      const namesInBlock = csrList.filter((entry) => entry.address >= blockStart && entry.address < blockStart + BLOCK_SIZE).map((entry) => entry.name);
+      const cell = createSvgElement("rect", { x: MAP_LEFT + column * CELL_WIDTH + 1, y: rowY + 1, width: CELL_WIDTH - 2, height: CELL_HEIGHT - 2, rx: 3, class: cellClass + " csr-map-cell", tabindex: "0", role: "button" });
+      const tooltip = book.toHex(blockStart, ADDRESS_BIT_COUNT) + "–" + book.toHex(blockStart + BLOCK_SIZE - 1, ADDRESS_BIT_COUNT) + (namesInBlock.length ? " · " + namesInBlock.slice(0, 6).join(", ") + (namesInBlock.length > 6 ? " …" : "") : "");
+      cell.appendChild(createSvgElement("title", {}, tooltip));
+      const selectBlock = () => {
+        const firstAllocated = csrList.filter((entry) => entry.address >= blockStart && entry.address < blockStart + BLOCK_SIZE).sort((first, second) => first.address - second.address)[0];
+        setAddress(firstAllocated ? firstAllocated.address : blockStart);
+        document.getElementById("csr-decoder-sim").scrollIntoView({ behavior: "smooth", block: "start" });
+      };
+      cell.addEventListener("click", selectBlock);
+      cell.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectBlock(); } });
+      mapSvg.appendChild(cell);
+      if (namesInBlock.length) {
+        // Put a dot in cells that contain allocated CSRs to show "where the space is actually used"
+        mapSvg.appendChild(createSvgElement("circle", { cx: MAP_LEFT + column * CELL_WIDTH + CELL_WIDTH / 2, cy: rowY + CELL_HEIGHT / 2, r: Math.min(7, 2.5 + namesInBlock.length / 2), fill: "var(--text-dim)", "pointer-events": "none" }));
+      }
+    }
+  }
+  const LEGEND = [["f-accent-soft", "Standard R/W"], ["f-teal-soft", "Standard read-only"], ["f-gold-soft", "Custom"], ["f-violet-soft", "Debug (M)"], ["f-bad-soft", "Debug mode only"]];
+  LEGEND.forEach(([className, label], index) => {
+    const legendX = 20 + index * 150;
+    mapSvg.appendChild(createSvgElement("rect", { x: legendX, y: 458, width: 16, height: 16, rx: 3, class: className }));
+    mapSvg.appendChild(createSvgElement("text", { x: legendX + 22, y: 471, class: "t-dim" }, label));
+  });
+  mapSvg.appendChild(createSvgElement("circle", { cx: 28, cy: 490, r: 4, fill: "var(--text-dim)" }));
+  mapSvg.appendChild(createSvgElement("text", { x: 42, y: 494, class: "t-faint" }, "Dot = cell containing currently allocated CSRs (bigger = more). Hover over a cell to see the names."));
+
+  setAddress(currentAddress);
+})();
+
+/* ---------------------------------------------------------------------------
+   misa: the letter cells of Figure 17-6 and the misa builder simulator
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const createSvgElement = window.PrivilegeChapter.createSvgElement;
+  const LETTER_COUNT = 26;
+  const ASCII_UPPERCASE_A = 65;
+  // Spec Table 2 (Encoding of Extensions field in misa)
+  const LETTER_INFO = {
+    A: ["defined", "Atomic instructions"], B: ["defined", "B extension (Zba, Zbb, Zbs)"], C: ["defined", "Compressed instructions"], D: ["defined", "Double-precision floating point"],
+    E: ["defined", "RV32E/RV64E base"], F: ["defined", "Single-precision floating point"], G: ["reserved", "Reserved"], H: ["defined", "Hypervisor"],
+    I: ["defined", "RV32I/RV64I base"], J: ["reserved", "Reserved"], K: ["reserved", "Reserved"], L: ["reserved", "Reserved"], M: ["defined", "Multiply/divide"],
+    N: ["tentative", "Tentatively reserved for user-level interrupts"], O: ["reserved", "Reserved"], P: ["tentative", "Tentatively reserved for Packed-SIMD"], Q: ["defined", "Quad-precision floating point"],
+    R: ["reserved", "Reserved"], S: ["defined", "S mode implemented"], T: ["reserved", "Reserved"], U: ["defined", "U mode implemented"], V: ["defined", "Vector"],
+    W: ["reserved", "Reserved"], X: ["nonstandard", "Nonstandard extensions present"], Y: ["reserved", "Reserved"], Z: ["reserved", "Reserved"],
+  };
+  // x depends on y: enabling only x while disabling y turns both off (spec misa section). Applied in order, cascading.
+  const DEPENDENCIES = [["D", "F"], ["Q", "D"], ["V", "D"], ["S", "U"], ["H", "S"]];
+  // Canonical order of the ISA string (Volume I, Subset Naming Convention)
+  const CANONICAL_ORDER = ["M", "A", "F", "D", "Q", "C", "B", "V", "H"];
+  const PRESETS = {
+    microcontroller: { mxl: 1, letters: ["I", "M", "A", "C", "U"] },
+    linux: { mxl: 2, letters: ["I", "M", "A", "F", "D", "C", "S", "U"] },
+    server: { mxl: 2, letters: ["I", "M", "A", "F", "D", "C", "B", "V", "H", "S", "U"] },
+  };
+  const letters = Array.from({ length: LETTER_COUNT }, (unused, index) => String.fromCharCode(ASCII_UPPERCASE_A + index));
+
+  // ---- The letter row of Figure 17-6 (bit 25 = Z on the left, bit 0 = A on the right)
+  const figureGroup = document.getElementById("misa-figure-letters");
+  const FIGURE_CELL_WIDTH = 800 / LETTER_COUNT;
+  const FIGURE_CLASSES = { defined: "f-accent-soft", reserved: "f-surface", tentative: "f-warn-soft", nonstandard: "f-violet-soft" };
+  letters.forEach((letter, bitIndex) => {
+    const cellX = (LETTER_COUNT - 1 - bitIndex) * FIGURE_CELL_WIDTH;
+    const status = LETTER_INFO[letter][0];
+    figureGroup.appendChild(createSvgElement("rect", { x: cellX + 1, y: 0, width: FIGURE_CELL_WIDTH - 2, height: 50, rx: 4, class: FIGURE_CLASSES[status] }));
+    figureGroup.appendChild(createSvgElement("text", { x: cellX + FIGURE_CELL_WIDTH / 2, y: 22, "text-anchor": "middle", class: status === "reserved" ? "t-faint" : "t t-bold" }, letter));
+    figureGroup.appendChild(createSvgElement("text", { x: cellX + FIGURE_CELL_WIDTH / 2, y: 41, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, bitIndex));
+  });
+
+  // ---- Simulator
+  const grid = document.getElementById("misa-letter-grid");
+  const explanation = document.getElementById("misa-explanation");
+  const binaryView = document.getElementById("misa-binary");
+  const requested = new Set(PRESETS.linux.letters);
+  let mxl = 2;
+  const buttons = new Map();
+
+  letters.forEach((letter) => {
+    const status = LETTER_INFO[letter][0];
+    const button = document.createElement("button");
+    button.className = "letter-button";
+    button.type = "button";
+    button.title = letter + " — " + LETTER_INFO[letter][1];
+    button.innerHTML = letter + "<small>" + (letter.charCodeAt(0) - ASCII_UPPERCASE_A) + "</small>";
+    const isSelectable = (status === "defined" || status === "nonstandard") && letter !== "E";
+    button.disabled = !isSelectable;
+    if (letter === "E") button.title = "E — read-only: always the complement of I";
+    button.addEventListener("click", () => {
+      if (requested.has(letter)) requested.delete(letter);
+      else requested.add(letter);
+      render(letter);
+    });
+    buttons.set(letter, button);
+    grid.appendChild(button);
+  });
+
+  /** Converts the requested letter set into a legal value according to the spec rules. Also returns why letters were turned off. */
+  function legalize(requestedLetters) {
+    const enabled = new Set(requestedLetters);
+    const forcedOff = [];
+    DEPENDENCIES.forEach(([dependent, requirement]) => {
+      if (enabled.has(dependent) && !enabled.has(requirement)) {
+        enabled.delete(dependent);
+        forcedOff.push(dependent + " (← needs " + requirement + ")");
+      }
+    });
+    // E is read-only and reads as the complement of I
+    enabled.delete("E");
+    if (!enabled.has("I")) enabled.add("E");
+    return { enabled, forcedOff };
+  }
+
+  function render(changedLetter) {
+    const { enabled, forcedOff } = legalize(requested);
+    const xlen = mxl === 1 ? 32 : 64;
+    let extensions = 0n;
+    letters.forEach((letter, bitIndex) => { if (enabled.has(letter)) extensions |= 1n << BigInt(bitIndex); });
+    const value = (BigInt(mxl) << BigInt(xlen - 2)) | extensions;
+    buttons.forEach((button, letter) => {
+      button.classList.toggle("on", enabled.has(letter));
+      button.classList.toggle("is-forced", requested.has(letter) && !enabled.has(letter));
+    });
+    document.getElementById("misa-hex").textContent = book.toHex(value, xlen);
+    const base = enabled.has("I") ? "I" : "E";
+    const orderedLetters = CANONICAL_ORDER.filter((letter) => enabled.has(letter)).join("");
+    document.getElementById("misa-string").textContent = "RV" + xlen + base + orderedLetters + (enabled.has("X") ? " + X…" : "");
+    document.getElementById("misa-count").textContent = String(enabled.size);
+
+    // Binary view: highlight the two MXL bits and the bits that are 1
+    const binaryText = book.toBinary(value, xlen);
+    let binaryHtml = "";
+    for (let position = 0; position < xlen; position += 1) {
+      const character = binaryText[position];
+      const bitIndex = xlen - 1 - position;
+      let className = "";
+      if (bitIndex >= xlen - 2) className = "mxl";
+      else if (character === "1") className = "one";
+      binaryHtml += className ? '<span class="' + className + '">' + character + "</span>" : character;
+      if (bitIndex % 8 === 0 && bitIndex !== 0) binaryHtml += " ";
+    }
+    binaryView.innerHTML = binaryHtml;
+
+    let message = "";
+    if (changedLetter) message = "<b>" + changedLetter + "</b> — " + LETTER_INFO[changedLetter][1] + ". ";
+    if (forcedOff.length) message += '<span class="warning-line">Also turned off by dependency rules: ' + forcedOff.join(", ") + "</span> ";
+    if (!enabled.has("I")) message += "With I off, the read-only E bit reads as 1 (RV" + xlen + "E). ";
+    if (!message) message = "Click a letter to turn an extension on or off. Gray letters are bits reserved by the spec.";
+    explanation.innerHTML = message;
+  }
+
+  book.segmented("misa-mxl", (value) => { mxl = Number(value); render(); });
+  Object.entries(PRESETS).forEach(([key, preset]) => {
+    document.getElementById("misa-preset-" + key).addEventListener("click", () => {
+      requested.clear();
+      preset.letters.forEach((letter) => requested.add(letter));
+      document.querySelector('#misa-mxl button[data-value="' + preset.mxl + '"]').click();
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   mstatus field explorer and Figure 17-7 (the mstatus ↔ sstatus window)
+   Bit positions follow spec Figure 7 (RV64 mstatus) and Figure 2 of the Supervisor chapter (sstatus).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const createSvgElement = window.PrivilegeChapter.createSvgElement;
+  const GROUP_CLASSES = { trap: "f-gold-soft", context: "f-teal-soft", memory: "f-accent-soft", virtualization: "f-violet-soft", width: "f-ok-soft", other: "f-warn-soft", reserved: "f-surface" };
+  const GROUP_NAMES = { trap: "Trap stack", context: "Extension state", memory: "Memory privilege", virtualization: "Virtualization support", width: "XLEN · endianness", other: "H · CFI · double trap", reserved: "Reserved (WPRI)" };
+  const WPRI_TEXT = "Reserved field. Software must ignore the value read, and must preserve and write back the original value when modifying other fields. If not implemented, it is read-only 0.";
+  // [name, high bit, low bit, group, visible in sstatus?, description]
+  const FIELDS = [
+    ["WPRI", 0, 0, "reserved", false, WPRI_TEXT],
+    ["SIE", 1, 1, "trap", true, "S-mode global interrupt enable. Used only while running in S mode. In U mode, S-level interrupts are enabled regardless of this bit, and in M mode, S-level interrupts are always disabled. Read-only 0 if S mode is absent."],
+    ["WPRI", 2, 2, "reserved", false, WPRI_TEXT],
+    ["MIE", 3, 3, "trap", false, "M-mode global interrupt enable. When 0 while running in M mode, M-level interrupts are disabled. In modes below M, M-level interrupts are enabled regardless of this bit. 0 at reset."],
+    ["WPRI", 4, 4, "reserved", false, WPRI_TEXT],
+    ["SPIE", 5, 5, "trap", true, "The value of SIE just before a trap into S mode. On a trap, SPIE←SIE, SIE←0. On SRET, SIE←SPIE, SPIE←1."],
+    ["UBE", 6, 6, "width", true, "Byte order of explicit loads and stores in U mode. 0 = little-endian, 1 = big-endian. WARL. Read-only 0 if U mode is absent. Instruction fetches are always little-endian."],
+    ["MPIE", 7, 7, "trap", false, "The value of MIE just before a trap into M mode. On a trap, MPIE←MIE, MIE←0. On MRET, MIE←MPIE, MPIE←1."],
+    ["SPP", 8, 8, "trap", true, "The mode just before a trap into S mode: 0 if the trap came from U mode, otherwise 1. SRET returns to this mode and sets SPP to 0 (U). It is a single bit because traps into S can only come from U or S."],
+    ["VS", 10, 9, "context", true, "Vector extension state (0 Off · 1 Initial · 2 Clean · 3 Dirty). WARL. When Off, vector instructions and vector CSR accesses are illegal instructions. It cannot be read-only 0 if the v registers exist."],
+    ["MPP", 12, 11, "trap", false, "The mode just before a trap into M mode (00 U · 01 S · 11 M). A WARL field holding only implemented modes. MRET returns to this mode and sets MPP to the least-privileged supported mode. When MPRV=1, it is the effective mode for loads and stores."],
+    ["FS", 14, 13, "context", true, "Floating-point state (f0–f31, fcsr). Same encoding as VS. WARL. It cannot be read-only 0 if the F extension is present."],
+    ["XS", 16, 15, "context", true, "Summary of other user extension state (0 all Off · 1 some on, none Dirty or Clean · 2 some Clean, none Dirty · 3 some Dirty). Read-only."],
+    ["MPRV", 17, 17, "memory", false, "Modify PRiVilege. When 1, loads and stores are translated, protected, and given endianness as if the current mode were MPP. Instruction fetches are unaffected. Cleared to 0 by an MRET or SRET to a mode below M. Read-only 0 if U mode is absent. 0 at reset."],
+    ["SUM", 18, 18, "memory", true, "permit Supervisor User Memory access. When 0, S-mode accesses to U=1 pages fault. Also applies when MPRV=1 and MPP=S. No effect when page-based virtual memory is off."],
+    ["MXR", 19, 19, "memory", true, "Make eXecutable Readable. When 1, loads succeed from pages with R=1 or X=1. For handlers that read and emulate instructions in execute-only pages. No effect when virtual memory is off."],
+    ["TVM", 20, 20, "virtualization", false, "Trap Virtual Memory. When 1, S-mode reads and writes of satp and SFENCE.VMA/SINVAL.VMA are illegal instructions. Used when running a guest OS in S mode while managing shadow page tables. WARL."],
+    ["TW", 21, 21, "virtualization", false, "Timeout Wait. When 1, a WFI in a mode below M is an illegal instruction if it does not complete within an implementation-defined time limit. Gives a chance to switch to another guest instead of an idle one. WARL."],
+    ["TSR", 22, 22, "virtualization", false, "Trap SRET. When 1, SRET in S mode is an illegal instruction. Needed to emulate the hypervisor extension on hardware without the H extension. WARL."],
+    ["SPELP", 23, 23, "other", true, "Zicfilp: the landing-pad expected state just before a trap into S mode (0 NO_LP_EXPECTED · 1 LP_EXPECTED)."],
+    ["SDT", 24, 24, "other", true, "Ssdbltrp: S-mode-disable-trap. Set to 1 on a trap into S; if another trap into S occurs while it is already 1, a double-trap exception (code 16) is delivered to M mode. SRET clears it to 0. Writing 1 clears SIE to 0."],
+    ["WPRI", 31, 25, "reserved", false, WPRI_TEXT],
+    ["UXL", 33, 32, "width", true, "XLEN of U mode (1 = 32, 2 = 64). A WARL field with the same encoding as misa.MXL. If S mode is present, a value that would make UXLEN larger than SXLEN cannot be chosen."],
+    ["SXL", 35, 34, "width", false, "XLEN of S mode. WARL. It may be made read-only so that SXLEN always equals MXLEN."],
+    ["SBE", 36, 36, "width", false, "Byte order of explicit loads and stores in S mode. SBE also sets the byte order of implicit accesses to supervisor memory-management data structures such as page tables."],
+    ["MBE", 37, 37, "width", false, "Byte order of M-mode (MPRV=0) memory accesses other than instruction fetch. 0 at reset if little-endian is supported."],
+    ["GVA", 38, 38, "other", false, "H extension: indicates whether a guest virtual address was written to mtval on a trap into M mode (Ch. 21)."],
+    ["MPV", 39, 39, "other", false, "H extension: the virtualization mode (V) just before a trap into M mode. Restored along with the mode on MRET (Ch. 21)."],
+    ["WPRI", 40, 40, "reserved", false, WPRI_TEXT],
+    ["MPELP", 41, 41, "other", false, "Zicfilp: the landing-pad expected state just before a trap into M mode."],
+    ["MDT", 42, 42, "other", false, "Smdbltrp: M-mode-disable-trap. 1 at reset. On a trap into M, it changes from 0 to 1; if it is already 1, the trap becomes an ‘unexpected trap’ that goes to the RNMI handler or puts the hart in the critical-error state. Writing 1 to MDT clears MIE to 0."],
+    ["WPRI", 62, 43, "reserved", false, WPRI_TEXT],
+    ["SD", 63, 63, "context", true, "State Dirty summary. A read-only bit that is 1 if any of FS, VS, or XS is Dirty (3). Because it is the most significant bit, a single sign test decides ‘is a context save needed?’"],
+  ].map(([name, high, low, group, isSupervisorVisible, description]) => ({ name, high, low, group, isSupervisorVisible, description }));
+
+  /** Draws one field in the SVG. 1-bit fields get vertical text; wider fields get horizontal text. */
+  function drawField(parent, field, cellX, cellY, cellWidth, cellHeight, shouldShowName) {
+    const group = createSvgElement("g", { class: "mstatus-field", tabindex: "0", role: "button", "data-name": field.name + field.high });
+    group.appendChild(createSvgElement("rect", { x: cellX + 1, y: cellY, width: cellWidth - 2, height: cellHeight, rx: 4, class: GROUP_CLASSES[field.group] }));
+    if (shouldShowName) {
+      const centerX = cellX + cellWidth / 2;
+      const centerY = cellY + cellHeight / 2;
+      const isVertical = cellWidth < 40;
+      const attributes = isVertical
+        ? { transform: "translate(" + centerX + "," + centerY + ") rotate(-90)", "text-anchor": "middle", "dominant-baseline": "central", class: field.group === "reserved" ? "t-faint" : "t-mono t-bold", style: "font-size:11px" }
+        : { x: centerX, y: centerY, "text-anchor": "middle", "dominant-baseline": "central", class: field.group === "reserved" ? "t-faint" : "t-mono t-bold", style: "font-size:12px" };
+      group.appendChild(createSvgElement("text", attributes, field.name));
+    }
+    parent.appendChild(group);
+    return group;
+  }
+
+  // ---- Explorer (RV64; top row bits 63–32, bottom row bits 31–0)
+  const explorerSvg = document.getElementById("mstatus-explorer-svg");
+  const detail = document.getElementById("mstatus-field-detail");
+  const BITS_PER_ROW = 32;
+  const EXPLORER_CELL_WIDTH = 25;
+  const EXPLORER_LEFT = 20;
+  const ROW_TOPS = [36, 154];
+  const ROW_HEIGHT = 62;
+  let view = "mstatus";
+  let highlightedGroup = "all";
+  let selectedField = FIELDS.find((field) => field.name === "MPP");
+  const fieldElements = [];
+
+  ROW_TOPS.forEach((rowTop, rowIndex) => {
+    const rowHighBit = rowIndex === 0 ? 63 : 31;
+    explorerSvg.appendChild(createSvgElement("text", { x: EXPLORER_LEFT, y: rowTop - 22, class: "t-dim" }, rowIndex === 0 ? "Bits 63–32" : "Bits 31–0"));
+    FIELDS.filter((field) => field.high <= rowHighBit && field.low >= rowHighBit - (BITS_PER_ROW - 1)).forEach((field) => {
+      const cellX = EXPLORER_LEFT + (rowHighBit - field.high) * EXPLORER_CELL_WIDTH;
+      const cellWidth = (field.high - field.low + 1) * EXPLORER_CELL_WIDTH;
+      const element = drawField(explorerSvg, field, cellX, rowTop, cellWidth, ROW_HEIGHT, true);
+      fieldElements.push({ field, element });
+      const select = () => { selectedField = field; render(); };
+      element.addEventListener("click", select);
+      element.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); } });
+      // Label only the bit numbers at field boundaries so the text does not overlap
+      explorerSvg.appendChild(createSvgElement("text", { x: cellX + EXPLORER_CELL_WIDTH / 2, y: rowTop - 5, "text-anchor": "middle", class: "t-faint", style: "font-size:9.5px" }, field.high));
+      if (field.low !== field.high) explorerSvg.appendChild(createSvgElement("text", { x: cellX + cellWidth - EXPLORER_CELL_WIDTH / 2, y: rowTop - 5, "text-anchor": "middle", class: "t-faint", style: "font-size:9.5px" }, field.low));
+    });
+  });
+  // Legend
+  const LEGEND_COLUMNS = 4;
+  const LEGEND_COLUMN_WIDTH = 200;
+  const LEGEND_ROW_HEIGHT = 20;
+  Object.entries(GROUP_NAMES).forEach(([groupKey, label], index) => {
+    const legendX = EXPLORER_LEFT + (index % LEGEND_COLUMNS) * LEGEND_COLUMN_WIDTH;
+    const legendY = 226 + Math.floor(index / LEGEND_COLUMNS) * LEGEND_ROW_HEIGHT;
+    explorerSvg.appendChild(createSvgElement("rect", { x: legendX, y: legendY, width: 13, height: 13, rx: 3, class: GROUP_CLASSES[groupKey] }));
+    explorerSvg.appendChild(createSvgElement("text", { x: legendX + 19, y: legendY + 11, class: "t-faint" }, label));
+  });
+  explorerSvg.setAttribute("viewBox", "0 0 840 266");
+
+  function render() {
+    fieldElements.forEach(({ field, element }) => {
+      const isHiddenBySupervisorView = view === "sstatus" && !field.isSupervisorVisible;
+      const isOutsideGroup = highlightedGroup !== "all" && field.group !== highlightedGroup;
+      element.classList.toggle("is-dimmed", isHiddenBySupervisorView || isOutsideGroup);
+      element.classList.toggle("selected", field === selectedField);
+    });
+    const bitsText = field => (field.high === field.low ? "Bit " + field.high : "Bits " + field.high + ":" + field.low);
+    const visibilityPill = selectedField.isSupervisorVisible ? '<span class="pill ok">Visible in sstatus</span>' : '<span class="pill">M mode only</span>';
+    detail.innerHTML = "<h4>" + selectedField.name + '</h4><div class="field-bits">' + bitsText(selectedField) + " · " + GROUP_NAMES[selectedField.group] + "</div><p>" + selectedField.description + "</p>" + visibilityPill;
+  }
+  book.segmented("mstatus-view", (value) => { view = value; render(); });
+  book.segmented("mstatus-group", (value) => { highlightedGroup = value; render(); });
+
+  // ---- Figure 17-7: mstatus bits 24–0 and the same bits of sstatus
+  const windowSvg = document.getElementById("sstatus-window-svg");
+  const WINDOW_HIGH_BIT = 24;
+  const WINDOW_CELL_WIDTH = 31;
+  const WINDOW_LEFT = 38;
+  const MACHINE_ROW_TOP = 50;
+  const SUPERVISOR_ROW_TOP = 176;
+  const WINDOW_ROW_HEIGHT = 58;
+  // Row names go vertically in the left margin; written horizontally they would collide with the dashed lines joining the two rows.
+  windowSvg.appendChild(createSvgElement("text", { x: WINDOW_LEFT, y: 22, class: "t-dim" }, "Top: mstatus (what M mode sees) · Bottom: sstatus (what S mode sees)"));
+  [[MACHINE_ROW_TOP, "mstatus"], [SUPERVISOR_ROW_TOP, "sstatus"]].forEach(([rowTop, label]) => {
+    windowSvg.appendChild(createSvgElement("text", { transform: "translate(20," + (rowTop + WINDOW_ROW_HEIGHT / 2) + ") rotate(-90)", "text-anchor": "middle", "dominant-baseline": "central", class: "t-mono t-bold", style: "font-size:12px" }, label));
+  });
+  FIELDS.filter((field) => field.high <= WINDOW_HIGH_BIT).forEach((field) => {
+    const cellX = WINDOW_LEFT + (WINDOW_HIGH_BIT - field.high) * WINDOW_CELL_WIDTH;
+    const cellWidth = (field.high - field.low + 1) * WINDOW_CELL_WIDTH;
+    drawField(windowSvg, field, cellX, MACHINE_ROW_TOP, cellWidth, WINDOW_ROW_HEIGHT, true);
+    windowSvg.appendChild(createSvgElement("text", { x: cellX + WINDOW_CELL_WIDTH / 2, y: MACHINE_ROW_TOP - 6, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, field.high));
+    if (field.isSupervisorVisible) {
+      drawField(windowSvg, field, cellX, SUPERVISOR_ROW_TOP, cellWidth, WINDOW_ROW_HEIGHT, true);
+      const lineX = cellX + cellWidth / 2;
+      windowSvg.appendChild(createSvgElement("path", { d: "M" + lineX + " " + (MACHINE_ROW_TOP + WINDOW_ROW_HEIGHT + 2) + " V" + (SUPERVISOR_ROW_TOP - 2), class: "s-accent flow-dash" }));
+    } else {
+      windowSvg.appendChild(createSvgElement("rect", { x: cellX + 1, y: SUPERVISOR_ROW_TOP, width: cellWidth - 2, height: WINDOW_ROW_HEIGHT, rx: 4, class: "f-surface-2", opacity: "0.7" }));
+    }
+  });
+  windowSvg.appendChild(createSvgElement("text", { x: WINDOW_LEFT, y: 262, class: "t-dim" }, "Upper bits visible in sstatus: UXL (33:32), SD (63)"));
+  windowSvg.appendChild(createSvgElement("text", { x: WINDOW_LEFT, y: 284, class: "t-dim" }, "Remaining M-only: SXL · SBE · MBE · GVA · MPV · MPELP · MDT"));
+  // The fields in this figure are decorative, so remove them from keyboard focus
+  windowSvg.querySelectorAll(".mstatus-field").forEach((element) => { element.removeAttribute("tabindex"); element.removeAttribute("role"); element.style.cursor = "default"; });
+
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Counter gate simulator: mcounteren · scounteren · mcountinhibit
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const COUNTERS = [
+    { name: "cycle", instruction: "rdcycle", bitName: "cy", canInhibit: true },
+    { name: "time", instruction: "rdtime", bitName: "tm", canInhibit: false },
+    { name: "instret", instruction: "rdinstret", bitName: "ir", canInhibit: true },
+  ];
+  const table = document.getElementById("gate-result-table");
+  const isChecked = (id) => document.getElementById(id).checked;
+
+  function render() {
+    let html = "<thead><tr><th>CSR</th><th>S-mode read</th><th>U-mode read</th><th>Counting</th></tr></thead><tbody>";
+    COUNTERS.forEach((counter) => {
+      const isMachineGateOpen = isChecked("gate-m-" + counter.bitName);
+      const isSupervisorGateOpen = isChecked("gate-s-" + counter.bitName);
+      // U mode needs both gates open; S mode only looks at M's gate.
+      const canSupervisorRead = isMachineGateOpen;
+      const canUserRead = isMachineGateOpen && isSupervisorGateOpen;
+      let incrementText = "Counting";
+      let incrementClass = "";
+      if (!counter.canInhibit) incrementText = "Always counts (mtime)";
+      else if (isChecked("gate-inhibit-" + counter.bitName)) { incrementText = "Stopped"; incrementClass = "stopped"; }
+      html += "<tr><th><code>" + counter.name + "</code></th>" +
+        '<td class="' + (canSupervisorRead ? "allowed" : "denied") + '">' + (canSupervisorRead ? "✓ OK" : "✗ illegal") + "</td>" +
+        '<td class="' + (canUserRead ? "allowed" : "denied") + '">' + (canUserRead ? "✓ OK" : "✗ illegal") + "</td>" +
+        '<td class="' + incrementClass + '">' + incrementText + "</td></tr>";
+    });
+    table.innerHTML = html + "</tbody>";
+  }
+  ["gate-m-cy", "gate-m-tm", "gate-m-ir", "gate-s-cy", "gate-s-tm", "gate-s-ir", "gate-inhibit-cy", "gate-inhibit-ir"].forEach((id) => document.getElementById(id).addEventListener("change", render));
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Figure 17-12: mstateen0 bit layout (Figure 1 of the spec's Smstateen chapter)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const createSvgElement = window.PrivilegeChapter.createSvgElement;
+  const group = document.getElementById("stateen-figure-bits");
+  const HIGH_CELL_WIDTH = 30;
+  const CELL_HEIGHT = 92;
+  const CELL_TOP = 14;
+  // Bits 63 down to 48 (including the 6-bit WPRI field 53:48)
+  const HIGH_FIELDS = [[63, "SE0"], [62, "ENVCFG"], [61, "WPRI"], [60, "CSRIND"], [59, "AIA"], [58, "IMSIC"], [57, "CONTEXT"], [56, "P1P13"], [55, "SRMCFG"], [54, "CTR"]];
+  HIGH_FIELDS.forEach(([bitIndex, name], position) => {
+    const cellX = position * HIGH_CELL_WIDTH;
+    const isReserved = name === "WPRI";
+    group.appendChild(createSvgElement("rect", { x: cellX + 1, y: CELL_TOP, width: HIGH_CELL_WIDTH - 2, height: CELL_HEIGHT, rx: 4, class: isReserved ? "f-surface" : "f-gold-soft" }));
+    group.appendChild(createSvgElement("text", { x: cellX + HIGH_CELL_WIDTH / 2, y: 8, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, bitIndex));
+    group.appendChild(createSvgElement("text", { transform: "translate(" + (cellX + HIGH_CELL_WIDTH / 2) + "," + (CELL_TOP + CELL_HEIGHT / 2) + ") rotate(-90)", "text-anchor": "middle", "dominant-baseline": "central", class: isReserved ? "t-faint" : "t-mono t-bold", style: "font-size:11px" }, name));
+  });
+  const reservedHighX = HIGH_FIELDS.length * HIGH_CELL_WIDTH;
+  group.appendChild(createSvgElement("rect", { x: reservedHighX + 1, y: CELL_TOP, width: 6 * HIGH_CELL_WIDTH - 2, height: CELL_HEIGHT, rx: 4, class: "f-surface" }));
+  group.appendChild(createSvgElement("text", { x: reservedHighX + 3 * HIGH_CELL_WIDTH, y: CELL_TOP + CELL_HEIGHT / 2 + 4, "text-anchor": "middle", class: "t-faint" }, "WPRI"));
+  group.appendChild(createSvgElement("text", { x: reservedHighX + 15, y: 8, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, "53"));
+  group.appendChild(createSvgElement("text", { x: reservedHighX + 6 * HIGH_CELL_WIDTH - 15, y: 8, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, "48"));
+  // Elided middle section (47–3: all WPRI)
+  const middleX = 16 * HIGH_CELL_WIDTH + 8;
+  group.appendChild(createSvgElement("rect", { x: middleX, y: CELL_TOP, width: 92, height: CELL_HEIGHT, rx: 4, class: "f-surface" }));
+  group.appendChild(createSvgElement("text", { x: middleX + 46, y: CELL_TOP + CELL_HEIGHT / 2 - 4, "text-anchor": "middle", class: "t-faint" }, "47 … 3"));
+  group.appendChild(createSvgElement("text", { x: middleX + 46, y: CELL_TOP + CELL_HEIGHT / 2 + 14, "text-anchor": "middle", class: "t-faint" }, "WPRI"));
+  // Low 3 bits
+  const LOW_FIELDS = [[2, "JVT"], [1, "FCSR"], [0, "C"]];
+  const lowStartX = middleX + 100;
+  const LOW_CELL_WIDTH = (800 - lowStartX) / LOW_FIELDS.length;
+  LOW_FIELDS.forEach(([bitIndex, name], position) => {
+    const cellX = lowStartX + position * LOW_CELL_WIDTH;
+    group.appendChild(createSvgElement("rect", { x: cellX + 1, y: CELL_TOP, width: LOW_CELL_WIDTH - 2, height: CELL_HEIGHT, rx: 4, class: "f-teal-soft" }));
+    group.appendChild(createSvgElement("text", { x: cellX + LOW_CELL_WIDTH / 2, y: 8, "text-anchor": "middle", class: "t-faint", style: "font-size:10px" }, bitIndex));
+    group.appendChild(createSvgElement("text", { x: cellX + LOW_CELL_WIDTH / 2, y: CELL_TOP + CELL_HEIGHT / 2 + 4, "text-anchor": "middle", class: "t-mono t-bold", style: "font-size:13px" }, name));
+  });
+})();
+</script>
+</body>
+</html>

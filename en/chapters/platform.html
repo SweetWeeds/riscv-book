@@ -1,0 +1,2026 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22 Boot, SBI, and Platform Specifications · RISC-V Book</title>
+<meta name="description" content="Explore, with figures and simulators, the boot stages from power-on to Linux, SBI (the contract between the operating system and firmware), the CLINT, PLIC, and AIA interrupt architectures, the IOMMU, debug and trace, and platform specifications such as BRS, UEFI, and ACPI.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .sbi-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px 18px; }
+  @media (min-width: 760px) { .sbi-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .sbi-layout h4 { margin: 0 0 8px; font-size: 13px; color: var(--text-faint); letter-spacing: 0.06em; }
+  .sbi-layout .codebox { margin: 0; font-size: 13px; }
+  .sbi-signature { font-family: var(--mono); font-size: 13px; color: var(--accent); margin: 0 0 10px; overflow-wrap: anywhere; }
+  .control select { max-width: 100%; }
+  .debug-diagram-wrap { overflow-x: auto; padding: 12px 12px 4px; }
+  .debug-diagram-wrap svg { display: block; width: 100%; min-width: 600px; height: auto; }
+  .debug-diagram-wrap text { white-space: pre; }
+  .debug-link { stroke: var(--text-faint); stroke-width: 2; fill: none; }
+  .debug-link.is-active { stroke: var(--accent-2); stroke-width: 3.2; stroke-dasharray: 7 7; animation: flow-dash 1.1s linear infinite; }
+  .debug-box.is-active { stroke: var(--accent-2); stroke-width: 2.6; }
+  .debug-command-field { padding: 0 18px 14px; }
+  .debug-command-field .bitfield { margin-top: 6px; }
+  .platform-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 18px 0; font-size: 13px; color: var(--text-dim); }
+  .platform-legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; background: var(--legend-color); }
+</style>
+</head>
+<body data-chapter="platform">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 22</div>
+    <h1>Boot, SBI, and Platform Specifications</h1>
+    <p class="lead">A chip that merely follows the ISA manual is not yet a computer. For the same Linux image to run on many chips, we also have to agree on who wakes up first at power-on, whom the operating system asks when it wants to set a timer or wake another core, and which path a device interrupt takes to reach a hart. <strong>This chapter follows the boot sequence to survey the specifications that hold a RISC-V system together outside the ISA: SBI, interrupt controllers, the IOMMU, debug, and boot specifications.</strong></p>
+    <ul class="objectives">
+      <li>Know the boot stages ZSBL → FSBL → OpenSBI → bootloader → Linux and the privilege mode of each stage.</li>
+      <li>Read the SBI calling convention (a7=EID, a6=FID, a0–a5 arguments, a0=error, a1=value) and fill in the registers yourself.</li>
+      <li>Explain how secondary harts are woken through the HSM extension, and the hart state machine.</li>
+      <li>Compare firmware-mediated paths with direct hardware paths, such as SBI timer vs. Sstc and SBI IPI vs. IMSIC.</li>
+      <li>Understand how the interrupt architecture evolved from CLINT/ACLINT → PLIC → AIA (APLIC, IMSIC), and why MSIs help.</li>
+      <li>Distinguish the roles of the IOMMU, external debug (Debug Module, abstract commands), trace, and semihosting.</li>
+      <li>Understand how the BRS, UEFI, ACPI, and Server Platform specifications guarantee software compatibility.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/sbi/index.html" target="_blank" rel="noopener">SBI v3.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/aia/index.html" target="_blank" rel="noopener">AIA v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/plic/index.html" target="_blank" rel="noopener">PLIC v1.0.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/debug/index.html" target="_blank" rel="noopener">Debug v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/iommu/index.html" target="_blank" rel="noopener">IOMMU</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/brs/index.html" target="_blank" rel="noopener">BRS v1.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-platform">
+    <h2>Agreements Beyond the ISA: What Is a Platform?</h2>
+    <p>The privileged architecture we saw in Chapters 17–21 sets the rules <b>inside</b> a hart: where each CSR lives and what changes when a trap occurs. But an operating system also needs to know about the world outside the hart. Where is the timer device? What registers does the interrupt controller have? Which address range holds memory? What must be used to wake another hart? If every chip answered these differently, the operating system would have to be modified for every chip.</p>
+    <p>RISC-V solves this problem <b>by dividing the system into layers</b>. Chip-specific details are absorbed by firmware running in M-mode, and the operating system (S-mode) simply makes requests to the firmware in a defined way. The format of those requests is the <span class="term">SBI</span><span class="english">(Supervisor Binary Interface)</span>. The hardware inventory is passed along in a Device Tree or ACPI tables, and devices that the operating system touches directly, such as interrupt controllers, the IOMMU, and debug, are defined by standard specifications outright.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 400" role="img" aria-label="Software layers of a RISC-V system and where the platform specifications fit">
+        <defs>
+          <marker id="stack-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="stack-path-sbi" d="M530 152 V232"/>
+          <path id="stack-path-syscall" d="M410 72 V100"/>
+        </defs>
+        <!-- Flowing call lines (drawn behind the boxes) -->
+        <use href="#stack-path-syscall" class="s-accent flow-dash"/>
+        <use href="#stack-path-sbi" class="s-gold flow-dash" stroke-width="3"/>
+        <path d="M410 284 V318" class="s-line flow-dash"/>
+        <!-- Middle layers -->
+        <rect x="260" y="20" width="300" height="52" rx="10" class="f-elev"/>
+        <text x="410" y="43" text-anchor="middle" class="t t-bold">U-mode · Applications</text>
+        <text x="410" y="61" text-anchor="middle" class="t-faint">shell · servers · browser</text>
+        <text x="420" y="91" class="t-faint">ecall → system call</text>
+        <rect x="260" y="100" width="300" height="52" rx="10" class="f-violet-soft"/>
+        <text x="410" y="123" text-anchor="middle" class="t t-bold">S-mode · OS kernel</text>
+        <text x="410" y="141" text-anchor="middle" class="t-faint">Linux · FreeBSD · RTOS</text>
+        <rect x="260" y="172" width="300" height="40" rx="10" class="f-gold-soft"/>
+        <text x="410" y="197" text-anchor="middle" class="t-gold">SBI · firmware call via ecall</text>
+        <rect x="260" y="232" width="300" height="52" rx="10" class="f-surface"/>
+        <text x="410" y="255" text-anchor="middle" class="t t-bold">M-mode · Runtime firmware</text>
+        <text x="410" y="273" text-anchor="middle" class="t-faint">OpenSBI · RustSBI (SBI impls.)</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.2s" begin="-0.4s" repeatCount="indefinite"><mpath href="#stack-path-sbi"/></animateMotion></circle>
+        <!-- Hardware -->
+        <rect x="20" y="320" width="780" height="60" rx="12" class="f-accent"/>
+        <text x="410" y="346" text-anchor="middle" class="t-on-accent" style="font-size:15px">Hardware · Harts · Memory · Devices</text>
+        <text x="410" y="366" text-anchor="middle" class="t-on-accent" style="font-size:12px;font-weight:400">Defined by the ISA manual (Volumes I and II)</text>
+        <!-- Left: device specifications -->
+        <rect x="20" y="100" width="210" height="64" rx="10" class="f-teal-soft"/>
+        <text x="125" y="126" text-anchor="middle" class="t t-bold">Interrupt controllers</text>
+        <text x="125" y="146" text-anchor="middle" class="t-dim">ACLINT · PLIC · AIA</text>
+        <path d="M125 164 V188" class="s-line"/>
+        <rect x="20" y="190" width="210" height="64" rx="10" class="f-teal-soft"/>
+        <text x="125" y="216" text-anchor="middle" class="t t-bold">IOMMU</text>
+        <text x="125" y="236" text-anchor="middle" class="t-dim">Device DMA translation</text>
+        <path d="M125 254 V318" class="s-line"/>
+        <path d="M230 132 H258" class="s-line s-dashed"/>
+        <!-- Right: boot and hardware-description specifications -->
+        <rect x="590" y="20" width="210" height="64" rx="10" class="f-elev"/>
+        <text x="695" y="46" text-anchor="middle" class="t t-bold">Platform specs</text>
+        <text x="695" y="66" text-anchor="middle" class="t-dim">Server Platform · SoC</text>
+        <rect x="590" y="100" width="210" height="64" rx="10" class="f-elev"/>
+        <text x="695" y="126" text-anchor="middle" class="t t-bold">Boot · HW description</text>
+        <text x="695" y="146" text-anchor="middle" class="t-dim">UEFI · ACPI · Device Tree</text>
+        <path d="M588 126 H562" class="s-accent" marker-end="url(#stack-arrow)"/>
+        <rect x="590" y="232" width="210" height="64" rx="10" class="f-elev"/>
+        <text x="695" y="258" text-anchor="middle" class="t t-bold">Debug · Trace</text>
+        <text x="695" y="278" text-anchor="middle" class="t-dim">External debugger · JTAG</text>
+        <path d="M695 296 V318" class="s-line"/>
+      </svg></div>
+      <figcaption><b>Figure 22-1.</b> The layers of a RISC-V system. The operating system (S) leaves hardware differences to M-mode firmware and makes requests in a defined format called SBI (gold dot). It receives the hardware inventory through UEFI, ACPI, or a Device Tree, and devices the operating system handles directly, such as interrupt controllers and the IOMMU, are standardized by separate specifications.</figcaption>
+    </figure>
+
+    <p>Every specification covered in this chapter is a separate document outside the ISA manual. Here are their versions in the official specification library.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Specification</th><th>Ratified version</th><th>What it defines</th><th>In this chapter</th></tr></thead>
+      <tbody>
+        <tr><td><b>SBI</b> (Supervisor Binary Interface)</td><td>v3.0</td><td>Calling convention and extensions between S-mode and M-mode (or a hypervisor)</td><td>SBI · HSM · Timer</td></tr>
+        <tr><td><b>PLIC</b></td><td>v1.0.0</td><td>Priority and delivery of wired external interrupts</td><td>Interrupts</td></tr>
+        <tr><td><b>AIA</b> (Advanced Interrupt Architecture)</td><td>v1.0</td><td>APLIC, IMSIC, MSIs, interrupt-related CSRs</td><td>Interrupts</td></tr>
+        <tr><td><b>IOMMU</b></td><td>v1.0.1 (revision of 2026-02-22)</td><td>Translation and protection of device DMA addresses</td><td>IOMMU</td></tr>
+        <tr><td><b>Debug</b></td><td>v1.0</td><td>Debug Module, DTM, Sdext, Sdtrig</td><td>Debug</td></tr>
+        <tr><td><b>E-Trace · N-Trace</b></td><td>v2.0 · v1.0</td><td>Formats for recording execution flow</td><td>Debug</td></tr>
+        <tr><td><b>Semihosting</b></td><td>v1.0</td><td>How a target program borrows the debugger host's I/O</td><td>Debug</td></tr>
+        <tr><td><b>BRS</b> (Boot and Runtime Services)</td><td>v1.0</td><td>A bundle of UEFI, ACPI, SBI, and SMBIOS requirements</td><td>Platform specs</td></tr>
+        <tr><td><b>UEFI Protocol</b></td><td>v1.0.0</td><td><code>RISCV_EFI_BOOT_PROTOCOL</code> (passes the boot hart ID)</td><td>Platform specs</td></tr>
+        <tr><td><b>Server Platform · Server SoC</b></td><td>v1.0 · v1.0</td><td>ISA, hardware, and firmware requirements for servers</td><td>Platform specs</td></tr>
+        <tr><td><b>RPMI</b> · <b>ACPI RIMT</b> · <b>ACPI FFH</b></td><td>v1.0 · v1.0 · v1.0.1</td><td>Platform management messages, IOMMU description table, ACPI fixed functional hardware</td><td>Platform specs</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="boot-flow">
+    <h2>After Power-On: The Boot Stages</h2>
+    <p>When a RISC-V hart comes out of reset, it begins executing in <b>M-mode</b> at an implementation-defined reset vector (the privileged spec's reset rules: privilege mode M, <code>mstatus.MIE</code> = 0, and pc set to an implementation-defined value). At that moment DRAM is not initialized and the MMU is off. From here until Linux is up, a series of programs pass the baton, each preparing a larger world for the next. The names and the number of stages vary from chip to chip, but on RISC-V boards that run Linux the sequence usually looks like this.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 320" role="img" aria-label="Boot stages and the privilege mode each stage runs in">
+        <defs>
+          <path id="boot-chain-path" d="M128 65 H388 C452 65 456 165 518 165 H648 C712 165 716 262 778 262"/>
+        </defs>
+        <!-- Mode lanes -->
+        <rect x="0" y="16" width="860" height="96" rx="10" class="f-violet-soft"/>
+        <rect x="0" y="118" width="860" height="96" rx="10" class="f-accent-soft"/>
+        <rect x="0" y="220" width="860" height="90" rx="10" class="f-teal-soft"/>
+        <text x="32" y="60" text-anchor="middle" class="t-violet" style="font-size:18px">M</text>
+        <text x="32" y="80" text-anchor="middle" class="t-faint">mode</text>
+        <text x="32" y="162" text-anchor="middle" class="t-accent" style="font-size:18px">S</text>
+        <text x="32" y="182" text-anchor="middle" class="t-faint">mode</text>
+        <text x="32" y="262" text-anchor="middle" class="t-teal" style="font-size:18px">U</text>
+        <text x="32" y="282" text-anchor="middle" class="t-faint">mode</text>
+        <!-- Flow line and dots (behind the boxes) -->
+        <use href="#boot-chain-path" class="s-gold flow-dash" stroke-width="2.4"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="6s" begin="-1s" repeatCount="indefinite"><mpath href="#boot-chain-path"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="6s" begin="-4s" repeatCount="indefinite"><mpath href="#boot-chain-path"/></animateMotion></circle>
+        <!-- Resident firmware -->
+        <path d="M446 100 H850" class="s-gold s-dashed"/>
+        <text x="648" y="92" text-anchor="middle" class="t-faint">OpenSBI stays resident to serve SBI calls</text>
+        <text x="446" y="200" text-anchor="end" class="t-faint">mret · a0=hartid · a1=DTB address</text>
+        <text x="700" y="296" text-anchor="end" class="t-faint">ecall → system call</text>
+        <!-- Stage boxes -->
+        <g>
+          <rect x="70" y="36" width="116" height="58" rx="10" class="f-elev"/>
+          <text x="128" y="60" text-anchor="middle" class="t t-bold">ZSBL</text>
+          <text x="128" y="80" text-anchor="middle" class="t-faint">On-chip ROM</text>
+          <rect x="200" y="36" width="116" height="58" rx="10" class="f-elev"/>
+          <text x="258" y="60" text-anchor="middle" class="t t-bold">FSBL</text>
+          <text x="258" y="80" text-anchor="middle" class="t-faint">U-Boot SPL</text>
+          <rect x="330" y="36" width="116" height="58" rx="10" class="f-elev"/><rect x="330" y="36" width="116" height="58" rx="10" class="f-gold-soft"/>
+          <text x="388" y="60" text-anchor="middle" class="t t-bold">OpenSBI</text>
+          <text x="388" y="80" text-anchor="middle" class="t-faint">SBI impl.</text>
+          <rect x="460" y="136" width="116" height="58" rx="10" class="f-elev"/>
+          <text x="518" y="160" text-anchor="middle" class="t t-bold">U-Boot · EDK2</text>
+          <text x="518" y="180" text-anchor="middle" class="t-faint">Bootloader</text>
+          <rect x="590" y="136" width="116" height="58" rx="10" class="f-elev"/>
+          <text x="648" y="160" text-anchor="middle" class="t t-bold">Linux kernel</text>
+          <text x="648" y="180" text-anchor="middle" class="t-faint">S-mode OS</text>
+          <rect x="720" y="232" width="116" height="58" rx="10" class="f-elev"/>
+          <text x="778" y="256" text-anchor="middle" class="t t-bold">init (PID 1)</text>
+          <text x="778" y="276" text-anchor="middle" class="t-faint">User space</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 22-2.</b> A typical boot chain on a Linux RISC-V board. The first three stages run in M-mode, the bootloader and kernel in S-mode, and init in U-mode. The other stages disappear once their work is done, but OpenSBI alone stays in M-mode and keeps providing runtime services (SBI).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Stage</th><th>Mode</th><th>Runs from</th><th>What it does</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td><b>ZSBL</b> (zero-stage)</td><td>M</td><td>On-chip mask ROM</td><td>Selects the boot medium and copies the next stage into SRAM</td><td>Chip vendor's ROM code</td></tr>
+        <tr><td><b>FSBL</b> (first-stage)</td><td>M</td><td>On-chip SRAM</td><td>Initializes DRAM, loads firmware and bootloader into DRAM</td><td>U-Boot SPL, coreboot</td></tr>
+        <tr><td><b>Runtime firmware</b></td><td>M</td><td>DRAM (resident)</td><td>Configures PMP, delegates traps, provides SBI services</td><td>OpenSBI, RustSBI</td></tr>
+        <tr><td><b>Bootloader</b></td><td>S</td><td>DRAM</td><td>Loads the kernel, Device Tree/ACPI, and initramfs; UEFI services</td><td>U-Boot proper, EDK2</td></tr>
+        <tr><td><b>Operating system</b></td><td>S</td><td>DRAM</td><td>Turns on the MMU, wakes secondary harts, drives devices</td><td>Linux</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="boot-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Follow the Boot Flow</h3></div>
+      <div class="sim-view"><canvas id="boot-canvas" aria-label="Animation showing the boot stages and where each of four harts is"></canvas></div>
+      <div class="platform-legend"><span style="--legend-color: var(--accent-2)">Boot hart (hart 0)</span><span style="--legend-color: var(--accent)">Secondary hart</span><span style="--legend-color: var(--text-faint)">Parked (waiting · STOPPED)</span></div>
+      <div class="step-description" id="boot-description"></div>
+      <div class="sim-pad" style="padding-top:4px"><div class="cell-grid" id="boot-hart-grid"></div></div>
+      <div class="sim-controls">
+        <div class="control"><span>Progress</span>
+          <div class="button-row">
+            <button class="button" id="boot-previous">Previous</button>
+            <button class="button primary" id="boot-next">Next step</button>
+            <button class="button" id="boot-auto">Auto play</button>
+            <button class="button" id="boot-reset">Start over</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Step</span><span class="value" id="boot-step-readout">1 / 10</span></div>
+        <div class="stat"><span class="key">Boot hart mode</span><span class="value" id="boot-mode-readout">M</span></div>
+        <div class="stat"><span class="key">Awake harts</span><span class="value" id="boot-awake-readout">4</span></div>
+      </div>
+      <div class="sim-note">Watch how, at step ⑤, the three secondary harts are <b>parked</b> inside OpenSBI, and how, at step ⑧, Linux wakes them one by one with SBI calls. Only the boot hart works from start to finish; the others wait until the operating system calls them.</div>
+    </div>
+
+    <div class="callout deep"><strong>The hart lottery</strong><p>Right after reset, every hart executes the same code at the same time. To decide who does the initialization, OpenSBI and the Linux kernel apply an atomic memory operation (AMO) to a shared variable and pick <b>the first hart to succeed</b> as the boot hart. This scheme is commonly called a “lottery.” The spec only says that hart IDs need not be contiguous and that at least one hart must have ID 0, so software does not assume that hart ID 0 is necessarily the boot hart.</p></div>
+    <div class="callout tip"><strong>The state Linux receives at hand-off</strong><p>The Linux RISC-V boot protocol requires that, on kernel entry, <code>a0</code> holds the current hart's hartid, <code>a1</code> holds the physical address of the Device Tree blob (DTB) in memory, and <code>satp</code> = 0 (MMU off). From these two registers alone, the kernel learns who it is and what the hardware looks like.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="sbi">
+    <h2>SBI: How the Operating System Asks the Firmware</h2>
+    <p>Much like BIOS calls on a PC, an S-mode operating system uses the <code>ecall</code> instruction to request a service from the execution environment one level up (M-mode firmware, or a hypervisor). SBI defines how registers are used for these requests. The spec calls the side that provides SBI the <span class="term">SEE</span><span class="english">(Supervisor Execution Environment)</span>, or the SBI implementation.</p>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“The SBI allows supervisor-mode (S-mode or VS-mode) software to be portable across all RISC-V implementations by defining an abstraction for platform (or hypervisor) specific functionality.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/sbi/v3.0/intro.html" target="_blank" rel="noopener">SBI v3.0, Introduction</a> — This is why the same kernel image runs unchanged both on a real chip (under M-mode firmware) and in a virtual machine (under a hypervisor).</p></div>
+
+    <h3>Calling Convention</h3>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 230" role="img" aria-label="Register usage in the SBI calling convention">
+        <text x="20" y="28" class="t t-bold">On call</text>
+        <g>
+          <rect x="20" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="65" y="66" text-anchor="middle" class="t-mono t-bold">a0</text><text x="65" y="88" text-anchor="middle" class="t-faint">arg 0</text>
+          <rect x="120" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="165" y="66" text-anchor="middle" class="t-mono t-bold">a1</text><text x="165" y="88" text-anchor="middle" class="t-faint">arg 1</text>
+          <rect x="220" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="265" y="66" text-anchor="middle" class="t-mono t-bold">a2</text><text x="265" y="88" text-anchor="middle" class="t-faint">arg 2</text>
+          <rect x="320" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="365" y="66" text-anchor="middle" class="t-mono t-bold">a3</text><text x="365" y="88" text-anchor="middle" class="t-faint">arg 3</text>
+          <rect x="420" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="465" y="66" text-anchor="middle" class="t-mono t-bold">a4</text><text x="465" y="88" text-anchor="middle" class="t-faint">arg 4</text>
+          <rect x="520" y="40" width="90" height="62" rx="9" class="f-teal-soft"/><text x="565" y="66" text-anchor="middle" class="t-mono t-bold">a5</text><text x="565" y="88" text-anchor="middle" class="t-faint">arg 5</text>
+          <rect x="620" y="40" width="90" height="62" rx="9" class="f-violet-soft"/><text x="665" y="66" text-anchor="middle" class="t-mono t-bold">a6</text><text x="665" y="88" text-anchor="middle" class="t-violet" style="font-size:12px">FID</text>
+          <rect x="720" y="40" width="90" height="62" rx="9" class="f-gold-soft"/><text x="765" y="66" text-anchor="middle" class="t-mono t-bold">a7</text><text x="765" y="88" text-anchor="middle" class="t-gold" style="font-size:12px">EID</text>
+        </g>
+        <text x="410" y="124" text-anchor="middle" class="t-dim">ecall → (handled in M-mode) → mret</text>
+        <text x="20" y="150" class="t t-bold">On return</text>
+        <rect x="20" y="160" width="90" height="56" rx="9" class="f-ok-soft"/><text x="65" y="184" text-anchor="middle" class="t-mono t-bold">a0</text><text x="65" y="204" text-anchor="middle" class="t-ok" style="font-size:12px">error</text>
+        <rect x="120" y="160" width="90" height="56" rx="9" class="f-ok-soft"/><text x="165" y="184" text-anchor="middle" class="t-mono t-bold">a1</text><text x="165" y="204" text-anchor="middle" class="t-ok" style="font-size:12px">value</text>
+        <rect x="220" y="160" width="590" height="56" rx="9" class="f-surface"/>
+        <text x="515" y="184" text-anchor="middle" class="t">All registers except a0 and a1 are preserved across the call</text>
+        <text x="515" y="204" text-anchor="middle" class="t-faint">struct sbiret { long error; long value; }</text>
+      </svg></div>
+      <figcaption><b>Figure 22-3.</b> The SBI calling convention. Put the extension ID (EID) in <code>a7</code>, the function ID (FID) in <code>a6</code>, and the arguments in <code>a0</code>–<code>a5</code>, then execute <code>ecall</code>. On return, <code>a0</code> holds the error code and <code>a1</code> the result value. For a 2×XLEN-wide argument, the lower half goes in the lower-numbered register.</figcaption>
+    </figure>
+    <p>EIDs and FIDs are defined as signed 32-bit integers. The EID of a standard extension is usually just the <b>ASCII code</b> of the extension's name turned into a number, so reading the hexadecimal as characters reveals the name. The timer extension's EID <code>0x54494D45</code> is the bytes <code>54 49 4D 45</code>, that is, “TIME.” Calling an unsupported EID or FID must always return <code>SBI_ERR_NOT_SUPPORTED</code> (−2).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="The path from S-mode to M-mode firmware via ecall and back">
+        <defs>
+          <path id="ecall-path" d="M115 68 V215 H700 V68"/>
+          <marker id="ecall-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+        </defs>
+        <rect x="0" y="10" width="820" height="114" rx="12" class="f-violet-soft"/>
+        <rect x="0" y="140" width="820" height="150" rx="12" class="f-surface"/>
+        <text x="410" y="32" text-anchor="middle" class="t-violet">S-mode · Kernel</text>
+        <text x="410" y="164" text-anchor="middle" class="t-dim t-bold">M-mode · OpenSBI</text>
+        <use href="#ecall-path" class="s-gold flow-dash" stroke-width="2.4"/>
+        <circle r="7" fill="var(--accent-2)"><animateMotion dur="4.5s" begin="-0.5s" repeatCount="indefinite"><mpath href="#ecall-path"/></animateMotion></circle>
+        <rect x="30" y="40" width="170" height="56" rx="10" class="f-elev"/>
+        <text x="115" y="63" text-anchor="middle" class="t t-bold">Set up args</text>
+        <text x="115" y="83" text-anchor="middle" class="t-faint">a7=EID · a6=FID · a0–a5</text>
+        <rect x="615" y="40" width="170" height="56" rx="10" class="f-elev"/>
+        <text x="700" y="63" text-anchor="middle" class="t t-bold">Check result</text>
+        <text x="700" y="83" text-anchor="middle" class="t-faint">a0=error · a1=value</text>
+        <text x="126" y="136" class="t-gold">ecall</text>
+        <text x="711" y="136" class="t-gold">mret</text>
+        <rect x="30" y="180" width="170" height="74" rx="10" class="f-elev"/>
+        <text x="115" y="204" text-anchor="middle" class="t t-bold">Trap entry</text>
+        <text x="115" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">mcause = 9</text>
+        <text x="115" y="242" text-anchor="middle" class="t-faint">mepc ← ecall address</text>
+        <rect x="225" y="180" width="170" height="74" rx="10" class="f-elev"/>
+        <text x="310" y="204" text-anchor="middle" class="t t-bold">Find extension</text>
+        <text x="310" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">a7 → ext. table</text>
+        <text x="310" y="242" text-anchor="middle" class="t-faint">−2 if missing</text>
+        <rect x="420" y="180" width="170" height="74" rx="10" class="f-elev"/>
+        <text x="505" y="204" text-anchor="middle" class="t t-bold">Run function</text>
+        <text x="505" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">a6 → function</text>
+        <text x="505" y="242" text-anchor="middle" class="t-faint">devices · checks</text>
+        <rect x="615" y="180" width="170" height="74" rx="10" class="f-elev"/>
+        <text x="700" y="204" text-anchor="middle" class="t t-bold">Write result</text>
+        <text x="700" y="224" text-anchor="middle" class="t-mono" style="font-size:12px">a0, a1 ← result</text>
+        <text x="700" y="242" text-anchor="middle" class="t-faint">mepc ← mepc + 4</text>
+      </svg></div>
+      <figcaption><b>Figure 22-4.</b> One round trip of an SBI call. An <code>ecall</code> executed in S-mode traps to M-mode as an undelegated exception (cause 9, Environment call from S-mode). OpenSBI uses <code>a7</code> to find the extension and <code>a6</code> to find the function, runs it, advances the return address to the instruction after the <code>ecall</code>, and executes <code>mret</code>.</figcaption>
+    </figure>
+
+    <h3>Standard Extensions</h3>
+    <p>SBI consists of a small Base extension plus optional extensions. Every implementation must provide the Base extension (EID <code>0x10</code>), which contains only version queries and <code>sbi_probe_extension()</code> for asking whether other extensions exist. Early in boot, the operating system probes for each extension it needs before using it.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>EID</th><th>ASCII</th><th>Since</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><b>Base</b></td><td><code>0x10</code></td><td>—</td><td>0.2</td><td>Queries SBI version, implementation ID, extension availability, mvendorid, etc.</td></tr>
+        <tr><td><b>Legacy</b></td><td><code>0x00</code>–<code>0x0F</code></td><td>—</td><td>0.1</td><td>The old calling style. Replaced by TIME, IPI, RFENCE, SRST, and DBCN; deprecated</td></tr>
+        <tr><td><b>TIME</b></td><td><code>0x54494D45</code></td><td>TIME</td><td>0.2</td><td>Programs the time of the next timer interrupt</td></tr>
+        <tr><td><b>IPI</b></td><td><code>0x735049</code></td><td>sPI</td><td>0.2</td><td>Sends S-mode software interrupts to other harts</td></tr>
+        <tr><td><b>RFENCE</b></td><td><code>0x52464E43</code></td><td>RFNC</td><td>0.2</td><td>Remote FENCE.I, SFENCE.VMA, HFENCE.GVMA/VVMA</td></tr>
+        <tr><td><b>HSM</b></td><td><code>0x48534D</code></td><td>HSM</td><td>0.2</td><td>Hart start, stop, status query, and suspend (suspend since 0.3)</td></tr>
+        <tr><td><b>SRST</b></td><td><code>0x53525354</code></td><td>SRST</td><td>0.3</td><td>System shutdown, cold and warm reboot</td></tr>
+        <tr><td><b>PMU</b></td><td><code>0x504D55</code></td><td>PMU</td><td>0.3</td><td>Configures hardware and firmware performance counters</td></tr>
+        <tr><td><b>DBCN</b></td><td><code>0x4442434E</code></td><td>DBCN</td><td>2.0</td><td>Debug console read/write (early boot output)</td></tr>
+        <tr><td><b>SUSP</b></td><td><code>0x53555350</code></td><td>SUSP</td><td>2.0</td><td>Puts the whole system into a low-power state</td></tr>
+        <tr><td><b>CPPC</b></td><td><code>0x43505043</code></td><td>CPPC</td><td>2.0</td><td>Access to ACPI CPPC performance control registers</td></tr>
+        <tr><td><b>NACL</b></td><td><code>0x4E41434C</code></td><td>NACL</td><td>2.0</td><td>Nested virtualization acceleration (CSR sync via shared memory)</td></tr>
+        <tr><td><b>STA</b></td><td><code>0x535441</code></td><td>STA</td><td>2.0</td><td>Reports time taken from a virtual CPU (steal time)</td></tr>
+        <tr><td><b>SSE</b></td><td><code>0x535345</code></td><td>SSE</td><td>3.0</td><td>S-mode software events that take precedence over all traps (RAS, etc.)</td></tr>
+        <tr><td><b>FWFT</b></td><td><code>0x46574654</code></td><td>FWFT</td><td>3.0</td><td>Turns firmware features on and off (e.g., delegating misaligned-access exceptions)</td></tr>
+        <tr><td><b>DBTR</b></td><td><code>0x44425452</code></td><td>DBTR</td><td>3.0</td><td>Installs and manages debug triggers from S-mode</td></tr>
+        <tr><td><b>MPXY</b></td><td><code>0x4D505859</code></td><td>MPXY</td><td>3.0</td><td>Exchanges messages in protocols such as RPMI through the firmware</td></tr>
+      </tbody>
+    </table></div>
+    <p>As of v3.0, the following fifteen error codes are defined. Unless a function specifies otherwise, the value in <code>a1</code> is undefined when the call does not succeed.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Name</th><th class="number">Value</th><th>Meaning</th><th>Name</th><th class="number">Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>SBI_SUCCESS</code></td><td class="number">0</td><td>Success</td><td><code>SBI_ERR_ALREADY_STOPPED</code></td><td class="number">−8</td><td>Already stopped</td></tr>
+        <tr><td><code>SBI_ERR_FAILED</code></td><td class="number">−1</td><td>Failed</td><td><code>SBI_ERR_NO_SHMEM</code></td><td class="number">−9</td><td>No shared memory</td></tr>
+        <tr><td><code>SBI_ERR_NOT_SUPPORTED</code></td><td class="number">−2</td><td>Not supported</td><td><code>SBI_ERR_INVALID_STATE</code></td><td class="number">−10</td><td>Invalid state</td></tr>
+        <tr><td><code>SBI_ERR_INVALID_PARAM</code></td><td class="number">−3</td><td>Invalid parameter</td><td><code>SBI_ERR_BAD_RANGE</code></td><td class="number">−11</td><td>Bad range</td></tr>
+        <tr><td><code>SBI_ERR_DENIED</code></td><td class="number">−4</td><td>Denied</td><td><code>SBI_ERR_TIMEOUT</code></td><td class="number">−12</td><td>Timed out</td></tr>
+        <tr><td><code>SBI_ERR_INVALID_ADDRESS</code></td><td class="number">−5</td><td>Invalid address</td><td><code>SBI_ERR_IO</code></td><td class="number">−13</td><td>I/O error</td></tr>
+        <tr><td><code>SBI_ERR_ALREADY_AVAILABLE</code></td><td class="number">−6</td><td>Already available</td><td><code>SBI_ERR_DENIED_LOCKED</code></td><td class="number">−14</td><td>Denied due to lock</td></tr>
+        <tr><td><code>SBI_ERR_ALREADY_STARTED</code></td><td class="number">−7</td><td>Already started</td><td></td><td></td><td></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="sbi-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>SBI Call Explorer</h3></div>
+      <div class="sbi-layout">
+        <div>
+          <h4>Registers just before ecall</h4>
+          <p class="sbi-signature" id="sbi-signature"></p>
+          <div class="cell-grid" id="sbi-registers"></div>
+        </div>
+        <div>
+          <h4>Assembly</h4>
+          <div class="codebox" id="sbi-assembly"></div>
+        </div>
+      </div>
+      <div class="sim-view"><canvas id="sbi-canvas" aria-label="Animation of an SBI call going from S-mode to M-mode and back"></canvas></div>
+      <div class="step-description" id="sbi-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Function</span>
+          <select id="sbi-function"></select>
+        </label>
+        <div class="control"><span>Case</span><div class="segmented" id="sbi-case"><button data-value="success" class="on">Normal</button><button data-value="failure">Error</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="sbi-run">Execute ecall</button><button class="button" id="sbi-reset">Start over</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">a7 · EID</span><span class="value" id="sbi-extension-readout">—</span></div>
+        <div class="stat"><span class="key">a6 · FID</span><span class="value" id="sbi-function-readout">—</span></div>
+        <div class="stat"><span class="key">Return a0 (error)</span><span class="value" id="sbi-error-readout">—</span></div>
+        <div class="stat"><span class="key">Return a1 (value)</span><span class="value" id="sbi-value-readout">—</span></div>
+      </div>
+      <div class="sim-note">Switch between functions and see which ASCII name the hexadecimal in <code>a7</code> spells. Switch to the <b>Error</b> case to see which error codes come back from common mistakes, such as starting a hart that is already running or sending an IPI to a hart that does not exist. <code>sbi_system_reset</code> does not return if it succeeds.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="hart-management">
+    <h2>HSM: A Contract for Starting and Stopping Harts</h2>
+    <p>If every chip woke secondary harts differently, operating systems would be in trouble. Some chips need a power domain turned on; others need a start address written to a particular register. SBI's <span class="term">HSM</span><span class="english">(Hart State Management)</span> extension hides these differences inside the firmware and shows the operating system only seven states per hart and four functions.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 330" role="img" aria-label="The HSM hart state machine">
+        <defs>
+          <marker id="hsm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <path id="hsm-cycle-path" d="M110 165 C110 80 170 60 320 60 C480 60 530 80 530 165 C530 250 480 270 320 270 C160 270 110 250 110 165"/>
+        </defs>
+        <!-- Start/stop loop (drawn behind the boxes so it is hidden inside them) -->
+        <use href="#hsm-cycle-path" class="s-gold flow-dash" stroke-width="1.8"/>
+        <circle r="7" fill="var(--accent-2)"><animateMotion dur="7s" begin="-0.6s" repeatCount="indefinite"><mpath href="#hsm-cycle-path"/></animateMotion></circle>
+        <!-- Suspend/resume arrows -->
+        <path d="M610 133 V62 H696" class="s-line" marker-end="url(#hsm-arrow)"/>
+        <path d="M790 94 V131" class="s-line" marker-end="url(#hsm-arrow)"/>
+        <path d="M790 197 V236" class="s-line" marker-end="url(#hsm-arrow)"/>
+        <path d="M698 270 H610 V199" class="s-line" marker-end="url(#hsm-arrow)"/>
+        <rect x="20" y="135" width="180" height="60" rx="12" class="f-elev"/><rect x="20" y="135" width="180" height="60" rx="12" class="f-surface"/>
+        <text x="110" y="160" text-anchor="middle" class="t-mono t-bold">STOPPED</text>
+        <text x="110" y="180" text-anchor="middle" class="t-faint">state 1 · owned by FW</text>
+        <rect x="230" y="30" width="180" height="60" rx="12" class="f-elev"/><rect x="230" y="30" width="180" height="60" rx="12" class="f-gold-soft"/>
+        <text x="320" y="55" text-anchor="middle" class="t-mono t-bold">START_PENDING</text>
+        <text x="320" y="75" text-anchor="middle" class="t-faint">state 2</text>
+        <rect x="440" y="135" width="180" height="60" rx="12" class="f-elev"/><rect x="440" y="135" width="180" height="60" rx="12" class="f-ok-soft"/>
+        <text x="530" y="160" text-anchor="middle" class="t-mono t-bold">STARTED</text>
+        <text x="530" y="180" text-anchor="middle" class="t-faint">state 0 · running S-mode</text>
+        <rect x="230" y="240" width="180" height="60" rx="12" class="f-elev"/><rect x="230" y="240" width="180" height="60" rx="12" class="f-gold-soft"/>
+        <text x="320" y="265" text-anchor="middle" class="t-mono t-bold">STOP_PENDING</text>
+        <text x="320" y="285" text-anchor="middle" class="t-faint">state 3</text>
+        <rect x="700" y="32" width="180" height="60" rx="12" class="f-elev"/><rect x="700" y="32" width="180" height="60" rx="12" class="f-violet-soft"/>
+        <text x="790" y="57" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">SUSPEND_PENDING</text>
+        <text x="790" y="77" text-anchor="middle" class="t-faint">state 5</text>
+        <rect x="700" y="135" width="180" height="60" rx="12" class="f-elev"/><rect x="700" y="135" width="180" height="60" rx="12" class="f-violet-soft"/>
+        <text x="790" y="160" text-anchor="middle" class="t-mono t-bold">SUSPENDED</text>
+        <text x="790" y="180" text-anchor="middle" class="t-faint">state 4 · low power</text>
+        <rect x="700" y="240" width="180" height="60" rx="12" class="f-elev"/><rect x="700" y="240" width="180" height="60" rx="12" class="f-violet-soft"/>
+        <text x="790" y="265" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">RESUME_PENDING</text>
+        <text x="790" y="285" text-anchor="middle" class="t-faint">state 6</text>
+        <!-- Transition names -->
+        <text x="40" y="104" class="t-dim">hart_start</text>
+        <text x="542" y="116" class="t-faint">start done</text>
+        <text x="542" y="232" class="t-dim">hart_stop</text>
+        <text x="40" y="232" class="t-faint">stop done</text>
+        <text x="618" y="52" class="t-dim" style="font-size:12px">hart_suspend</text>
+        <text x="798" y="117" class="t-faint">wait</text>
+        <text x="798" y="221" class="t-faint">interrupt</text>
+        <text x="650" y="262" class="t-faint">resume</text>
+      </svg></div>
+      <figcaption><b>Figure 22-5.</b> The hart state machine of the HSM extension (EID <code>0x48534D</code>). The loop on the left is start/stop; the column on the right is suspend/resume. The <code>_PENDING</code> states are intermediate steps while the firmware handles a request. The gold dot traces one hart's round trip from being started to being stopped.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Function (FID)</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><b>sbi_hart_start</b> (0)</td><td>Arguments <code>hartid</code>, <code>start_addr</code>, <code>opaque</code>. Starts a STOPPED hart in S-mode at <code>start_addr</code> (a physical address). The woken hart has <code>satp</code>=0, <code>sstatus.SIE</code>=0, <code>a0</code>=hartid, and <code>a1</code>=opaque. This is an asynchronous call.</td></tr>
+        <tr><td><b>sbi_hart_stop</b> (1)</td><td>No arguments. Stops the calling hart itself and returns it to the firmware. Does not return on success.</td></tr>
+        <tr><td><b>sbi_hart_get_status</b> (2)</td><td>Argument <code>hartid</code>. Returns the hart's HSM state number (0–6) in <code>a1</code>.</td></tr>
+        <tr><td><b>sbi_hart_suspend</b> (3)</td><td>Arguments <code>suspend_type</code>, <code>resume_addr</code>, <code>opaque</code>. Puts the calling hart into a low-power state. There are retentive (register-preserving) and non-retentive variants.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>Why a single XLEN is enough for start_addr</strong><p>A woken hart starts in S-mode with the MMU off. That is why <code>start_addr</code> is a <b>physical address</b> rather than a virtual one, and the kernel turns on paging itself in the secondary-hart entry code. Calling <code>sbi_hart_start</code> again on a hart that is already STARTED returns <code>SBI_ERR_ALREADY_AVAILABLE</code> (−6).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="timer-ipi">
+    <h2>Timers, IPIs, and Remote Fences: Through Firmware or Straight to Hardware</h2>
+    <p>In the privileged spec, the timer compare register <code>mtimecmp</code> and the software interrupt bit were memory-mapped devices that <b>only M-mode</b> could touch. So early RISC-V Linux called the firmware through SBI every time it set a timer and every time it woke another hart. The problem is cost: a single timer event involves two M-mode traps (the ecall to set it, and the interrupt when it expires).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 344" role="img" aria-label="Comparing the SBI timer path with the Sstc path">
+        <defs><marker id="timer-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <text x="205" y="24" text-anchor="middle" class="t t-bold">Without Sstc · via SBI</text>
+        <text x="615" y="24" text-anchor="middle" class="t t-bold">With Sstc · set directly</text>
+        <!-- Left -->
+        <rect x="30" y="40" width="350" height="38" rx="9" class="f-violet-soft"/><text x="205" y="64" text-anchor="middle" class="t">S: sbi_set_timer(t) → ecall</text>
+        <path d="M205 80 V94" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="30" y="98" width="350" height="38" rx="9" class="f-surface"/><text x="205" y="122" text-anchor="middle" class="t">M: OpenSBI sets mtimecmp ← t</text>
+        <path d="M205 138 V152" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="30" y="156" width="350" height="38" rx="9" class="f-accent-soft"/><text x="205" y="180" text-anchor="middle" class="t">HW: mtime ≥ mtimecmp → M timer interrupt</text>
+        <path d="M205 196 V210" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="30" y="214" width="350" height="38" rx="9" class="f-surface"/><text x="205" y="238" text-anchor="middle" class="t">M: OpenSBI sets mip.STIP ← 1</text>
+        <path d="M205 254 V268" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="30" y="272" width="350" height="38" rx="9" class="f-violet-soft"/><text x="205" y="296" text-anchor="middle" class="t">S: handle timer interrupt</text>
+        <text x="205" y="334" text-anchor="middle" class="t-bad">2 entries into M-mode</text>
+        <!-- Right -->
+        <rect x="440" y="40" width="350" height="38" rx="9" class="f-violet-soft"/><text x="615" y="64" text-anchor="middle" class="t">S: csrw stimecmp, t <tspan class="t-mono">(CSR 0x14D)</tspan></text>
+        <path d="M615 80 V152" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="440" y="156" width="350" height="38" rx="9" class="f-accent-soft"/><text x="615" y="180" text-anchor="middle" class="t">HW: time ≥ stimecmp → STIP</text>
+        <path d="M615 196 V268" class="s-gold flow-dash" marker-end="url(#timer-arrow)"/>
+        <rect x="440" y="272" width="350" height="38" rx="9" class="f-violet-soft"/><text x="615" y="296" text-anchor="middle" class="t">S: handle timer interrupt</text>
+        <text x="615" y="334" text-anchor="middle" class="t-ok">0 entries into M-mode</text>
+      </svg></div>
+      <figcaption><b>Figure 22-6.</b> Two ways to set one timer. On the left is the path using the SBI TIME extension: the firmware handles the M-mode timer on the kernel's behalf and passes the interrupt on to S-mode. On the right, the Sstc extension provides an S-mode compare register, <code>stimecmp</code>, so the firmware is bypassed. In a virtual machine, <code>vstimecmp</code> (<code>0x24D</code>) does the same job.</figcaption>
+    </figure>
+    <p>The same pattern shows up for IPIs and remote TLB invalidation. For Linux to flush another hart's TLB, it must tell that hart to “execute sfence.vma,” and if the device that raises software interrupts is M-mode only, there is no choice but to use SBI's IPI and RFENCE extensions. With the AIA's IMSIC, S-mode can send an IPI by writing an MSI directly into another hart's interrupt file. The BRS specification writes exactly this relationship down as rules.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>BRS rule</th><th>Requirement</th></tr></thead>
+      <tbody>
+        <tr><td><code>SBI_010</code></td><td>The SBI implementation must conform to SBI v2.0 or later.</td></tr>
+        <tr><td><code>SBI_020</code></td><td>The HSM extension must be implemented.</td></tr>
+        <tr><td><code>SBI_030</code></td><td>If Sstc is absent, the TIME extension must be implemented.</td></tr>
+        <tr><td><code>SBI_040</code> · <code>SBI_050</code></td><td>If there is no IMSIC, the IPI (sPI) and RFENCE (RFNC) extensions must be implemented.</td></tr>
+        <tr><td><code>SBI_060</code></td><td>If the counter delegation extensions (Sscsrind, Ssccfg) are absent, the PMU extension must be implemented.</td></tr>
+        <tr><td><code>SBI_070</code></td><td>If the ACPI SPCR table specifies interface type <code>0x15</code>, the DBCN extension must be implemented.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>The trend: firmware keeps getting thinner</strong><p>As extensions such as Sstc (timers), AIA IMSIC (IPIs and external interrupts), Svinval, and Sscofpmf are ratified one by one, a division of labor is settling in: “frequent operations are done by S-mode directly in hardware; rare, platform-specific operations go through SBI.” This is also why the RVA23 profile made Sstc mandatory (Chapter 23).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="interrupts">
+    <h2>The Evolution of Interrupt Architecture: From CLINT to AIA</h2>
+    <p>The privileged spec defines only the interrupt bits inside a hart (the software, timer, and external interrupt bits of <code>mip</code> and <code>mie</code>); it does not say who raises those bits from outside. That external hardware has changed over three generations.</p>
+    <ol>
+      <li><b>CLINT / ACLINT</b> — A simple device that places a timer (<code>mtime</code>, <code>mtimecmp</code>) and a software interrupt bit (<code>msip</code>) for each hart at memory addresses. CLINT began as a de facto standard in SiFive implementations; ACLINT, which formalizes it, is a public specification but is not on the official ratified list.</li>
+      <li><b>PLIC</b> — Gathers device interrupt <b>wires</b>, prioritizes them, and forwards them to each hart's external interrupt line (EIP). It was originally part of the draft privileged spec, then split off and ratified as PLIC v1.0.0.</li>
+      <li><b>AIA</b> — Defines the IMSIC, which delivers interrupts as <b>memory writes (MSIs)</b> instead of wires, and the APLIC, which takes wired interrupts and converts them into MSIs. It was designed with virtualization (guest interrupt files) and thousands of interrupts in mind.</li>
+    </ol>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 320" role="img" aria-label="Structure of the PLIC: sources, gateways, core, and contexts">
+        <defs><marker id="plic-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <!-- Sources -->
+        <rect x="20" y="40" width="120" height="44" rx="9" class="f-elev"/><text x="80" y="60" text-anchor="middle" class="t t-bold">UART</text><text x="80" y="76" text-anchor="middle" class="t-faint">source 1</text>
+        <rect x="20" y="110" width="120" height="44" rx="9" class="f-elev"/><text x="80" y="130" text-anchor="middle" class="t t-bold">Disk</text><text x="80" y="146" text-anchor="middle" class="t-faint">source 2</text>
+        <rect x="20" y="180" width="120" height="44" rx="9" class="f-elev"/><text x="80" y="200" text-anchor="middle" class="t t-bold">Network</text><text x="80" y="216" text-anchor="middle" class="t-faint">source 3</text>
+        <path d="M142 62 H168" class="s-accent flow-dash"/><path d="M142 132 H168" class="s-accent flow-dash"/><path d="M142 202 H168" class="s-accent flow-dash"/>
+        <!-- Gateways -->
+        <rect x="170" y="44" width="92" height="36" rx="8" class="f-teal-soft"/><text x="216" y="67" text-anchor="middle" class="t-dim">Gateway</text>
+        <rect x="170" y="114" width="92" height="36" rx="8" class="f-teal-soft"/><text x="216" y="137" text-anchor="middle" class="t-dim">Gateway</text>
+        <rect x="170" y="184" width="92" height="36" rx="8" class="f-teal-soft"/><text x="216" y="207" text-anchor="middle" class="t-dim">Gateway</text>
+        <path d="M264 62 H298" class="s-accent" marker-end="url(#plic-arrow)"/><path d="M264 132 H298" class="s-accent" marker-end="url(#plic-arrow)"/><path d="M264 202 H298" class="s-accent" marker-end="url(#plic-arrow)"/>
+        <!-- Core -->
+        <rect x="300" y="24" width="240" height="220" rx="12" class="f-accent-soft"/>
+        <text x="420" y="48" text-anchor="middle" class="t-accent">PLIC core</text>
+        <rect x="316" y="62" width="208" height="30" rx="6" class="f-elev"/><text x="420" y="82" text-anchor="middle" class="t">Priority · per source</text>
+        <rect x="316" y="98" width="208" height="30" rx="6" class="f-elev"/><text x="420" y="118" text-anchor="middle" class="t">Pending IP · per source</text>
+        <rect x="316" y="134" width="208" height="30" rx="6" class="f-elev"/><text x="420" y="154" text-anchor="middle" class="t">Enable IE · per context</text>
+        <rect x="316" y="170" width="208" height="30" rx="6" class="f-elev"/><text x="420" y="190" text-anchor="middle" class="t">Threshold · per context</text>
+        <rect x="316" y="206" width="208" height="30" rx="6" class="f-gold-soft"/><text x="420" y="226" text-anchor="middle" class="t">claim / complete</text>
+        <!-- Contexts -->
+        <path d="M542 56 H588" class="s-gold flow-dash"/><path d="M542 108 H588" class="s-gold flow-dash"/><path d="M542 160 H588" class="s-gold flow-dash"/><path d="M542 212 H588" class="s-gold flow-dash"/>
+        <rect x="590" y="36" width="210" height="40" rx="9" class="f-surface"/><text x="695" y="61" text-anchor="middle" class="t">Context 0 · hart 0 M</text>
+        <rect x="590" y="88" width="210" height="40" rx="9" class="f-violet-soft"/><text x="695" y="113" text-anchor="middle" class="t">Context 1 · hart 0 S</text>
+        <rect x="590" y="140" width="210" height="40" rx="9" class="f-surface"/><text x="695" y="165" text-anchor="middle" class="t">Context 2 · hart 1 M</text>
+        <rect x="590" y="192" width="210" height="40" rx="9" class="f-violet-soft"/><text x="695" y="217" text-anchor="middle" class="t">Context 3 · hart 1 S</text>
+        <text x="695" y="252" text-anchor="middle" class="t-faint">EIP lines · numbering is impl.-specific</text>
+        <text x="410" y="280" text-anchor="middle" class="t-dim">claim = MMIO read of the context's claim/complete register → highest-priority source ID</text>
+        <text x="410" y="302" text-anchor="middle" class="t-dim">complete = MMIO write of that ID to the same register → gateway accepts the next request</text>
+      </svg></div>
+      <figcaption><b>Figure 22-7.</b> Structure of the PLIC. A context is an interrupt destination: “a particular privilege mode on a particular hart.” If there is an enabled pending interrupt whose priority exceeds the threshold, that context's EIP line is raised. The PLIC supports up to 1023 sources (there is no source 0) and up to 15872 contexts.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>PLIC register (offset from base)</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x000004</code>–<code>0x000FFC</code></td><td>Priorities of sources 1–1023 (4 bytes each; <code>0x000000</code> is reserved)</td></tr>
+        <tr><td><code>0x001000</code>–<code>0x00107C</code></td><td>Pending bits (sources 0–1023, 32 per word)</td></tr>
+        <tr><td><code>0x002000</code> + <code>0x80</code> × context</td><td>Enable bits for that context</td></tr>
+        <tr><td><code>0x200000</code> + <code>0x1000</code> × context</td><td>Priority threshold for that context</td></tr>
+        <tr><td><code>0x200004</code> + <code>0x1000</code> × context</td><td>claim (read) / complete (write)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>AIA: Interrupts as Memory Writes</h3>
+    <p>PCI Express devices natively signal interrupts with <b>memory writes</b> (MSIs): writing a given value to a given address <em>is</em> the interrupt. The AIA's <span class="term">IMSIC</span><span class="english">(Incoming MSI Controller)</span> is attached one per hart to receive these writes. Inside an IMSIC there is an <b>interrupt file</b> for each privilege level (an M file, an S file, and, with the H extension, GEILEN guest files), and each file occupies one 4 KiB page. Writing an identity number to <code>seteipnum_le</code> at offset <code>0x000</code> of that page sets the corresponding pending bit. The number of identities a file supports is one less than a multiple of 64: at least 63 and at most 2047.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="AIA organization: the APLIC, per-hart IMSICs, and MSIs from PCIe devices">
+        <defs>
+          <path id="aia-path-aplic" d="M402 80 C440 80 450 100 500 100"/>
+          <path id="aia-path-pcie" d="M402 240 C440 240 450 262 500 262"/>
+          <path id="aia-path-device" d="M162 240 H198"/>
+        </defs>
+        <!-- Devices -->
+        <rect x="20" y="30" width="140" height="44" rx="9" class="f-elev"/><text x="90" y="57" text-anchor="middle" class="t">UART (wired)</text>
+        <rect x="20" y="86" width="140" height="44" rx="9" class="f-elev"/><text x="90" y="113" text-anchor="middle" class="t">GPIO (wired)</text>
+        <path d="M162 52 H198" class="s-accent flow-dash"/><path d="M162 108 H198" class="s-accent flow-dash"/>
+        <rect x="20" y="214" width="140" height="56" rx="9" class="f-elev"/><text x="90" y="238" text-anchor="middle" class="t t-bold">PCIe device</text><text x="90" y="258" text-anchor="middle" class="t-faint">no wires · MSI only</text>
+        <use href="#aia-path-device" class="s-gold flow-dash"/>
+        <!-- APLIC -->
+        <rect x="200" y="20" width="200" height="130" rx="12" class="f-teal-soft"/>
+        <text x="300" y="44" text-anchor="middle" class="t t-bold">APLIC</text>
+        <text x="300" y="68" text-anchor="middle" class="t-dim">Root domain (M)</text>
+        <text x="300" y="88" text-anchor="middle" class="t-dim">└ Child domain (S)</text>
+        <text x="300" y="112" text-anchor="middle" class="t-faint">domaincfg.DM = 1</text>
+        <text x="300" y="130" text-anchor="middle" class="t-faint">MSI delivery mode</text>
+        <!-- IOMMU -->
+        <rect x="200" y="200" width="200" height="80" rx="12" class="f-surface"/>
+        <text x="300" y="228" text-anchor="middle" class="t t-bold">IOMMU · Interconnect</text>
+        <text x="300" y="250" text-anchor="middle" class="t-faint">checks/translates MSI addr</text>
+        <!-- MSI paths -->
+        <use href="#aia-path-aplic" class="s-gold flow-dash" stroke-width="2.4"/>
+        <use href="#aia-path-pcie" class="s-gold flow-dash" stroke-width="2.4"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-0.3s" repeatCount="indefinite"><mpath href="#aia-path-aplic"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-1.1s" repeatCount="indefinite"><mpath href="#aia-path-pcie"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.2s" begin="-0.6s" repeatCount="indefinite"><mpath href="#aia-path-device"/></animateMotion></circle>
+        <text x="452" y="70" text-anchor="middle" class="t-gold" style="font-size:12px">MSI write</text>
+        <text x="452" y="230" text-anchor="middle" class="t-gold" style="font-size:12px">MSI write</text>
+        <!-- Hart 0 IMSIC -->
+        <rect x="500" y="20" width="300" height="140" rx="12" class="f-accent-soft"/>
+        <text x="650" y="42" text-anchor="middle" class="t-accent">IMSIC of hart 0</text>
+        <rect x="514" y="54" width="86" height="56" rx="7" class="f-elev"/><text x="557" y="78" text-anchor="middle" class="t t-bold">M file</text><text x="557" y="97" text-anchor="middle" class="t-faint">4 KiB</text>
+        <rect x="607" y="54" width="86" height="56" rx="7" class="f-gold-soft"/><text x="650" y="78" text-anchor="middle" class="t t-bold">S file</text><text x="650" y="97" text-anchor="middle" class="t-faint">4 KiB</text>
+        <rect x="700" y="54" width="86" height="56" rx="7" class="f-violet-soft"/><text x="743" y="78" text-anchor="middle" class="t t-bold">Guest</text><text x="743" y="97" text-anchor="middle" class="t-faint">× GEILEN</text>
+        <text x="650" y="136" text-anchor="middle" class="t-mono" style="font-size:12px">+0x000 seteipnum_le ← identity</text>
+        <text x="650" y="152" text-anchor="middle" class="t-faint">the hart claims it via the stopei CSR</text>
+        <!-- Hart 1 IMSIC -->
+        <rect x="500" y="182" width="300" height="140" rx="12" class="f-accent-soft"/>
+        <text x="650" y="204" text-anchor="middle" class="t-accent">IMSIC of hart 1</text>
+        <rect x="514" y="216" width="86" height="56" rx="7" class="f-elev"/><text x="557" y="240" text-anchor="middle" class="t t-bold">M file</text><text x="557" y="259" text-anchor="middle" class="t-faint">4 KiB</text>
+        <rect x="607" y="216" width="86" height="56" rx="7" class="f-gold-soft"/><text x="650" y="240" text-anchor="middle" class="t t-bold">S file</text><text x="650" y="259" text-anchor="middle" class="t-faint">4 KiB</text>
+        <rect x="700" y="216" width="86" height="56" rx="7" class="f-violet-soft"/><text x="743" y="240" text-anchor="middle" class="t t-bold">Guest</text><text x="743" y="259" text-anchor="middle" class="t-faint">× GEILEN</text>
+        <text x="650" y="298" text-anchor="middle" class="t-mono" style="font-size:12px">+0x000 seteipnum_le ← identity</text>
+        <text x="650" y="314" text-anchor="middle" class="t-faint">IPIs are just writes to this page too</text>
+      </svg></div>
+      <figcaption><b>Figure 22-8.</b> AIA organization. Interrupts from wired devices are received by the APLIC and converted into MSIs (MSI delivery mode), while PCIe devices use MSIs from the start. In the end, an MSI is simply a 4-byte write to a particular interrupt-file page of the destination hart's IMSIC. APLIC domains form a tree, and the root domain is always at M level.</figcaption>
+    </figure>
+    <p>On the hart side, interrupts are taken through new CSRs. Reading <code>stopei</code> (<code>0x15C</code>) returns, in bits 26:16, the highest-priority (lowest-numbered) pending identity, and reading while writing, as in <code>csrrw a0, stopei, zero</code>, clears that pending bit. No MMIO read across the bus, like the PLIC's claim, is needed. M level uses <code>mtopei</code> (<code>0x35C</code>), and guests use <code>vstopei</code>.</p>
+
+    <div class="sim" id="interrupt-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Comparing Interrupt Delivery in the PLIC and the AIA</h3></div>
+      <div class="sim-view"><canvas id="interrupt-canvas" aria-label="Animation showing how a device interrupt is delivered to a hart"></canvas></div>
+      <div class="step-description" id="interrupt-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Delivery</span><div class="segmented" id="interrupt-mode"><button data-value="plic" class="on">PLIC (wired)</button><button data-value="aplic">APLIC → IMSIC</button><button data-value="pcie">PCIe MSI → IMSIC</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="interrupt-fire">Raise interrupt</button><button class="button" id="interrupt-step">One step</button><button class="button" id="interrupt-reset">Start over</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Phase</span><span class="value" id="interrupt-phase-readout">0 / 5</span></div>
+        <div class="stat"><span class="key">Hart MMIO accesses</span><span class="value" id="interrupt-mmio-readout">0</span></div>
+        <div class="stat"><span class="key">MSI memory writes</span><span class="value" id="interrupt-write-readout">0</span></div>
+        <div class="stat"><span class="key">CSR accesses</span><span class="value" id="interrupt-csr-readout">0</span></div>
+      </div>
+      <div class="sim-note">Run the three modes in turn and compare the numbers in the bottom row. With the PLIC, the handler must make <b>two MMIO round trips</b> for claim and complete, while the IMSIC needs just one CSR access. An MMIO access can take hundreds of cycles, so the difference grows large for high-speed network and storage devices that interrupt frequently.</div>
+    </div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th></th><th>CLINT · ACLINT</th><th>PLIC</th><th>AIA (APLIC + IMSIC)</th></tr></thead>
+      <tbody>
+        <tr><td><b>Handles</b></td><td>Per-hart timer and software interrupts</td><td>Wired device interrupts</td><td>Wired interrupts + MSIs; IPIs also as MSIs</td></tr>
+        <tr><td><b>Spec status</b></td><td>De facto standard / public spec (not on the ratified list)</td><td>PLIC v1.0.0 ratified</td><td>AIA v1.0 ratified</td></tr>
+        <tr><td><b>Scale</b></td><td>One per hart</td><td>1023 sources · 15872 contexts</td><td>63–2047 identities per file, one IMSIC per hart</td></tr>
+        <tr><td><b>Handler claim</b></td><td>—</td><td>claim MMIO read + complete MMIO write</td><td><code>*topei</code> CSR read/write</td></tr>
+        <tr><td><b>Virtualization</b></td><td>—</td><td>Must be emulated by the hypervisor</td><td>Delivered directly via guest interrupt files</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="iommu">
+    <h2>IOMMU: Fencing In Device DMA Too</h2>
+    <p>The CPU's memory accesses are guarded by the MMU and PMP, but network cards and storage devices read and write memory directly through <b>DMA</b>. If a buggy device driver or a malicious device could write to any physical address, the operating system's isolation would collapse. It is even more serious when a whole device is handed to a virtual machine: the guest tells the device its own “physical addresses,” but those are really just guest physical addresses (GPAs).</p>
+    <p>The RISC-V <span class="term">IOMMU</span> specification translates the addresses a device emits (IOVAs) using <b>the same page-table formats</b> as the CPU. Devices are identified by a <code>device_id</code> (up to 24 bits; for PCIe, the bus/device/function number), and devices that use shared virtual addressing also supply a <code>process_id</code> (up to 20 bits; PCIe's PASID).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 310" role="img" aria-label="Address translation in the IOMMU">
+        <defs>
+          <marker id="iommu-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="iommu-flow-path" d="M150 150 H186 V60 H415 V264 H640 V150 H676"/>
+        </defs>
+        <use href="#iommu-flow-path" class="s-gold flow-dash" stroke-width="2"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="5s" begin="-1.2s" repeatCount="indefinite"><mpath href="#iommu-flow-path"/></animateMotion></circle>
+        <rect x="20" y="104" width="130" height="92" rx="12" class="f-elev"/>
+        <text x="85" y="132" text-anchor="middle" class="t t-bold">Device (DMA)</text>
+        <text x="85" y="154" text-anchor="middle" class="t-mono" style="font-size:12px">device_id</text>
+        <text x="85" y="172" text-anchor="middle" class="t-mono" style="font-size:12px">process_id</text>
+        <text x="85" y="188" text-anchor="middle" class="t-faint">IOVA</text>
+        <rect x="190" y="18" width="450" height="282" rx="14" class="f-accent-soft" fill-opacity="0.5"/>
+        <text x="415" y="40" text-anchor="middle" class="t-accent">IOMMU</text>
+        <rect x="210" y="52" width="410" height="42" rx="8" class="f-elev"/>
+        <text x="415" y="78" text-anchor="middle" class="t">① DDT lookup: device_id → device context (DC)</text>
+        <rect x="210" y="104" width="410" height="42" rx="8" class="f-elev"/>
+        <text x="415" y="130" text-anchor="middle" class="t">② PDT lookup: process_id → process context (opt.)</text>
+        <rect x="210" y="156" width="410" height="42" rx="8" class="f-elev"/><rect x="210" y="156" width="410" height="42" rx="8" class="f-violet-soft"/>
+        <text x="415" y="182" text-anchor="middle" class="t">③ Stage 1: VA → GPA (Sv39 · Sv48 · Sv57)</text>
+        <rect x="210" y="208" width="410" height="42" rx="8" class="f-elev"/><rect x="210" y="208" width="410" height="42" rx="8" class="f-gold-soft"/>
+        <text x="415" y="234" text-anchor="middle" class="t">④ Stage 2: GPA → SPA (<tspan class="t-mono">Sv39x4 · Sv48x4 · Sv57x4</tspan>)</text>
+        <text x="415" y="284" text-anchor="middle" class="t-faint">Results cached in the IOTLB · any stage can be Bare</text>
+        <rect x="676" y="56" width="124" height="188" rx="12" class="f-surface"/>
+        <text x="738" y="82" text-anchor="middle" class="t t-bold">Memory</text>
+        <text x="738" y="110" text-anchor="middle" class="t-dim">Data buffers</text>
+        <text x="738" y="136" text-anchor="middle" class="t-dim">DDT · PDT</text>
+        <text x="738" y="162" text-anchor="middle" class="t-dim">Page tables</text>
+        <text x="738" y="188" text-anchor="middle" class="t-dim">Command queue</text>
+        <text x="738" y="214" text-anchor="middle" class="t-dim">Fault queue</text>
+      </svg></div>
+      <figcaption><b>Figure 22-9.</b> Translation in the IOMMU. The device ID is used to find a device context, and translation proceeds in two stages as that context specifies (the same VS-stage/G-stage structure as the hypervisor in Chapter 21). Software sends commands such as invalidations to the IOMMU through a command queue in memory, and the IOMMU reports errors through a fault queue.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Stage 1</th><th>Stage 2</th><th>Meaning of the device's address (IOVA)</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>Bare</td><td>Bare</td><td>Physical address (SPA) as is</td><td>No translation or protection</td></tr>
+        <tr><td>Bare</td><td>On</td><td>Guest physical address (GPA)</td><td>Device passed through to a virtual machine</td></tr>
+        <tr><td>On</td><td>Bare</td><td>Virtual address (VA)</td><td>DMA isolation for the host OS, shared virtual addressing</td></tr>
+        <tr><td>On</td><td>On</td><td>Guest virtual address (VA)</td><td>DMA isolation inside a guest as well</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>MSIs go through the IOMMU too</strong><p>A device's MSI is also a memory write, so it passes through the IOMMU. The IOMMU spec provides an MSI page table per device context, so that MSIs from a device handed to a guest can be sent straight to that guest's IMSIC guest interrupt file. This is why the hypervisor of Chapter 21 does not need to emulate device interrupts.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="debug-trace">
+    <h2>Debug, Trace, and Semihosting: Bringing Up a Chip for the First Time</h2>
+    <p>When a new chip is powered on for the first time, there is neither a console nor an operating system. This is where an external debugger comes in. The RISC-V Debug specification defines how a debugger, connected through a transport such as JTAG, can halt a hart, read and write its registers and memory, and set it running again.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Organization of the RISC-V debug system">
+        <defs><marker id="debug-figure-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="20" y="18" class="t-faint">Debug host (e.g., a laptop)</text>
+        <rect x="20" y="26" width="220" height="56" rx="10" class="f-elev"/><text x="130" y="50" text-anchor="middle" class="t t-bold">Debugger</text><text x="130" y="70" text-anchor="middle" class="t-faint">gdb</text>
+        <path d="M242 54 H296" class="s-accent flow-dash" marker-end="url(#debug-figure-arrow)"/>
+        <rect x="300" y="26" width="220" height="56" rx="10" class="f-elev"/><text x="410" y="50" text-anchor="middle" class="t t-bold">Debug translator</text><text x="410" y="70" text-anchor="middle" class="t-faint">OpenOCD</text>
+        <path d="M522 54 H576" class="s-accent flow-dash" marker-end="url(#debug-figure-arrow)"/>
+        <rect x="580" y="26" width="220" height="56" rx="10" class="f-elev"/><text x="690" y="50" text-anchor="middle" class="t t-bold">Transport hardware</text><text x="690" y="70" text-anchor="middle" class="t-faint">USB-JTAG adapter</text>
+        <path d="M690 84 V110 H130 V156" class="s-accent flow-dash" marker-end="url(#debug-figure-arrow)"/>
+        <text x="410" y="104" text-anchor="middle" class="t-dim">JTAG (TCK · TMS · TDI · TDO)</text>
+        <rect x="10" y="124" width="800" height="168" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <text x="790" y="144" text-anchor="end" class="t-faint">Chip (hardware platform)</text>
+        <rect x="30" y="160" width="200" height="110" rx="12" class="f-teal-soft"/>
+        <text x="130" y="186" text-anchor="middle" class="t t-bold">DTM</text>
+        <text x="130" y="206" text-anchor="middle" class="t-dim">JTAG TAP</text>
+        <text x="130" y="228" text-anchor="middle" class="t-mono" style="font-size:12px">IR 0x10 dtmcs</text>
+        <text x="130" y="246" text-anchor="middle" class="t-mono" style="font-size:12px">IR 0x11 dmi</text>
+        <path d="M232 215 H296" class="s-gold flow-dash" stroke-width="2.4" marker-end="url(#debug-figure-arrow)"/>
+        <text x="264" y="206" text-anchor="middle" class="t-gold" style="font-size:12px">DMI</text>
+        <rect x="300" y="160" width="250" height="110" rx="12" class="f-accent-soft"/>
+        <text x="425" y="186" text-anchor="middle" class="t t-bold">Debug Module (DM)</text>
+        <text x="425" y="208" text-anchor="middle" class="t-dim">dmcontrol · dmstatus</text>
+        <text x="425" y="228" text-anchor="middle" class="t-dim">Abstract cmds · Program Buffer</text>
+        <text x="425" y="248" text-anchor="middle" class="t-faint">System Bus Access (optional)</text>
+        <path d="M552 190 H596" class="s-accent" marker-end="url(#debug-figure-arrow)"/>
+        <path d="M552 240 H596" class="s-accent" marker-end="url(#debug-figure-arrow)"/>
+        <rect x="600" y="160" width="190" height="48" rx="10" class="f-elev"/><text x="695" y="181" text-anchor="middle" class="t t-bold">Hart 0</text><text x="695" y="199" text-anchor="middle" class="t-faint">+ Trigger Module</text>
+        <rect x="600" y="220" width="190" height="48" rx="10" class="f-elev"/><text x="695" y="241" text-anchor="middle" class="t t-bold">Hart 1</text><text x="695" y="259" text-anchor="middle" class="t-faint">+ Trigger Module</text>
+      </svg></div>
+      <figcaption><b>Figure 22-10.</b> The RISC-V debug system. The Debug Transport Module (DTM) turns external signals such as JTAG into Debug Module Interface (DMI) bus accesses. The DM halts and resumes the harts it is responsible for and accesses their registers through abstract commands. Each hart is controlled by exactly one DM.</figcaption>
+    </figure>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Each hart in the hardware platform is controlled by exactly one DM. … Abstract commands provide access to GPRs. Additional registers are accessible through abstract commands or by writing programs to the optional Program Buffer.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/debug/v1.0/overview.html" target="_blank" rel="noopener">The RISC-V Debug Specification v1.0, System Overview</a></p></div>
+
+    <h3>Debug Mode and Abstract Commands</h3>
+    <p>A halted hart enters <span class="term">Debug Mode</span><span class="english">(D-mode)</span>, which is even more privileged than M-mode (the Sdext extension). The hart records the address where it halted in <code>dpc</code> (<code>0x7B1</code>), and the reason it halted and its previous privilege level in <code>dcsr</code> (<code>0x7B0</code>). <code>dcsr.cause</code> (bits 8:6) is 1=ebreak, 2=trigger, 3=haltreq, 4=single step, 5=resethaltreq, 6=halt group, and <code>dcsr.prv</code> (bits 1:0) is the privilege level before the halt. The debug-only CSRs <code>0x7B0–0x7BF</code> are visible only in Debug Mode, whereas the trigger CSRs that implement hardware breakpoints (<code>tselect</code> <code>0x7A0</code>, <code>tdata1</code>–<code>tdata3</code> <code>0x7A1–0x7A3</code>, Sdtrig extension) are also accessible from M-mode.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>DMI address</th><th>Register</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x04</code>–<code>0x0f</code></td><td><code>data0</code>–<code>data11</code></td><td>Arguments and results of abstract commands (for 64-bit values, data0=low, data1=high)</td></tr>
+        <tr><td><code>0x10</code></td><td><code>dmcontrol</code></td><td>haltreq(31), resumereq(30), hartsel, ndmreset(1), dmactive(0)</td></tr>
+        <tr><td><code>0x11</code></td><td><code>dmstatus</code></td><td>allhalted(9), anyhalted(8), allrunning(11), allresumeack(17), version(3:0)=3 means 1.0</td></tr>
+        <tr><td><code>0x16</code></td><td><code>abstractcs</code></td><td>progbufsize(28:24), busy(12), cmderr(10:8, cleared by writing 1), datacount(3:0)</td></tr>
+        <tr><td><code>0x17</code></td><td><code>command</code></td><td>Writing it executes an abstract command</td></tr>
+        <tr><td><code>0x20</code>–</td><td><code>progbuf0</code>…</td><td>Program Buffer: short instruction sequences the hart executes in Debug Mode</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 196" role="img" aria-label="Bit layout and an example of the Access Register abstract command">
+        <g class="t-faint" style="font-size:11px">
+          <text x="30" y="30" class="t-faint">31</text><text x="214" y="30" text-anchor="end" class="t-faint">24</text>
+          <text x="230" y="30" text-anchor="middle" class="t-faint">23</text>
+          <text x="246" y="30" class="t-faint">22</text><text x="310" y="30" text-anchor="end" class="t-faint">20</text>
+          <text x="326" y="30" text-anchor="middle" class="t-faint">19</text><text x="350" y="30" text-anchor="middle" class="t-faint">18</text>
+          <text x="374" y="30" text-anchor="middle" class="t-faint">17</text><text x="398" y="30" text-anchor="middle" class="t-faint">16</text>
+          <text x="414" y="30" class="t-faint">15</text><text x="790" y="30" text-anchor="end" class="t-faint">0</text>
+        </g>
+        <rect x="26" y="38" width="192" height="46" class="f-violet-soft"/><text x="122" y="67" text-anchor="middle" class="t-mono t-bold">0</text>
+        <rect x="218" y="38" width="24" height="46" class="f-surface"/><text x="230" y="67" text-anchor="middle" class="t-mono">0</text>
+        <rect x="242" y="38" width="72" height="46" class="f-teal-soft"/><text x="278" y="67" text-anchor="middle" class="t-mono t-bold">3</text>
+        <rect x="314" y="38" width="24" height="46" class="f-surface"/><text x="326" y="67" text-anchor="middle" class="t-mono">0</text>
+        <rect x="338" y="38" width="24" height="46" class="f-surface"/><text x="350" y="67" text-anchor="middle" class="t-mono">0</text>
+        <rect x="362" y="38" width="24" height="46" class="f-gold-soft"/><text x="374" y="67" text-anchor="middle" class="t-mono t-bold">1</text>
+        <rect x="386" y="38" width="24" height="46" class="f-surface"/><text x="398" y="67" text-anchor="middle" class="t-mono">0</text>
+        <rect x="410" y="38" width="384" height="46" class="f-accent-soft"/><text x="602" y="67" text-anchor="middle" class="t-mono t-bold">0x100a</text>
+        <text x="122" y="104" text-anchor="middle" class="t-dim">cmdtype (0 = Access Register)</text>
+        <text x="278" y="104" text-anchor="middle" class="t-dim">aarsize</text>
+        <text x="602" y="104" text-anchor="middle" class="t-dim">regno (<tspan class="t-mono" style="font-size:12px">0x1000</tspan> + GPR number)</text>
+        <path d="M326 84 V112" class="s-line"/><text x="322" y="124" text-anchor="end" class="t-dim">aarpostincrement</text>
+        <path d="M350 84 V130" class="s-line"/><text x="346" y="142" text-anchor="end" class="t-dim">postexec</text>
+        <path d="M374 84 V130" class="s-line"/><text x="378" y="142" class="t-dim">transfer</text>
+        <path d="M398 84 V112" class="s-line"/><text x="402" y="124" class="t-dim">write</text>
+        <text x="410" y="178" text-anchor="middle" class="t-mono t-bold">= 0x0032100a : read a0 (x10) as 64 bits into data0·data1</text>
+      </svg></div>
+      <figcaption><b>Figure 22-11.</b> Bit layout of the Access Register abstract command (cmdtype 0). aarsize is 2=32 bits, 3=64 bits, 4=128 bits. For regno, <code>0x0000–0x0FFF</code> are CSRs, <code>0x1000–0x101F</code> are integer registers, and <code>0x1020–0x103F</code> are floating-point registers. Every DM must support reading and writing the integer registers of a halted hart.</figcaption>
+    </figure>
+
+    <div class="sim" id="debug-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Driving the Debug Module</h3></div>
+      <div class="debug-diagram-wrap scroll-x">
+        <svg viewBox="0 0 820 230" role="img" aria-label="Connections among the debugger, DTM, Debug Module, and hart, with their current state">
+          <rect x="10" y="70" width="150" height="90" rx="12" class="f-elev debug-box" id="debug-sim-host"/>
+          <text x="85" y="104" text-anchor="middle" class="t t-bold">Debugger</text>
+          <text x="85" y="126" text-anchor="middle" class="t-faint">gdb + OpenOCD</text>
+          <path d="M162 115 H218" class="debug-link" id="debug-sim-link-jtag"/>
+          <text x="190" y="104" text-anchor="middle" class="t-faint" style="font-size:11px">JTAG</text>
+          <rect x="220" y="70" width="120" height="90" rx="12" class="f-teal-soft debug-box" id="debug-sim-dtm"/>
+          <text x="280" y="104" text-anchor="middle" class="t t-bold">DTM</text>
+          <text x="280" y="126" text-anchor="middle" class="t-mono" style="font-size:12px">dmi (0x11)</text>
+          <path d="M342 115 H398" class="debug-link" id="debug-sim-link-dmi"/>
+          <text x="370" y="104" text-anchor="middle" class="t-faint" style="font-size:11px">DMI</text>
+          <rect x="400" y="10" width="220" height="210" rx="12" class="f-accent-soft debug-box" id="debug-sim-module"/>
+          <text x="510" y="32" text-anchor="middle" class="t t-bold">Debug Module</text>
+          <text x="414" y="58" class="t-mono" style="font-size:12px" id="debug-sim-dmcontrol">dmcontrol  0x00000001</text>
+          <text x="414" y="80" class="t-mono" style="font-size:12px" id="debug-sim-dmstatus">dmstatus   0x00000c83</text>
+          <text x="414" y="102" class="t-mono" style="font-size:12px" id="debug-sim-abstractcs">abstractcs 0x02000002</text>
+          <text x="414" y="124" class="t-mono" style="font-size:12px" id="debug-sim-command">command    —</text>
+          <text x="414" y="146" class="t-mono" style="font-size:12px" id="debug-sim-data0">data0      0x00000000</text>
+          <text x="414" y="168" class="t-mono" style="font-size:12px" id="debug-sim-data1">data1      0x00000000</text>
+          <text x="510" y="204" text-anchor="middle" class="t-faint">DMI registers (32-bit)</text>
+          <path d="M622 115 H668" class="debug-link" id="debug-sim-link-hart"/>
+          <rect x="670" y="40" width="140" height="150" rx="12" class="f-elev debug-box" id="debug-sim-hart"/>
+          <text x="740" y="64" text-anchor="middle" class="t t-bold">Hart 0</text>
+          <text x="740" y="88" text-anchor="middle" class="t-ok" id="debug-sim-hart-state">Running</text>
+          <text x="740" y="112" text-anchor="middle" class="t-mono" style="font-size:11px" id="debug-sim-hart-pc">pc 0x80200100</text>
+          <text x="740" y="134" text-anchor="middle" class="t-mono" style="font-size:11px" id="debug-sim-hart-a0">a0 = 0</text>
+          <text x="740" y="156" text-anchor="middle" class="t-mono" style="font-size:11px" id="debug-sim-hart-dpc">dpc —</text>
+          <text x="740" y="176" text-anchor="middle" class="t-mono" style="font-size:11px" id="debug-sim-hart-dcsr">dcsr.cause —</text>
+        </svg>
+      </div>
+      <div class="debug-command-field" id="debug-command-field"></div>
+      <div class="log-box" id="debug-log" aria-live="polite"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Hart control</span><div class="button-row"><button class="button primary" id="debug-halt">Halt (haltreq)</button><button class="button" id="debug-resume">Resume (resumereq)</button></div></div>
+        <div class="control"><span>Register to read</span><div class="segmented" id="debug-register"><button data-value="a0" class="on">a0</button><button data-value="sp">sp</button><button data-value="ra">ra</button><button data-value="dpc">dpc</button><button data-value="dcsr">dcsr</button></div></div>
+        <div class="control"><span>Abstract command</span><div class="button-row"><button class="button" id="debug-read">Read register</button><button class="button" id="debug-write">Write a0 ← 42</button><button class="button" id="debug-reset">Start over</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Hart state</span><span class="value" id="debug-state-readout">Running</span></div>
+        <div class="stat"><span class="key">dmstatus.allhalted</span><span class="value" id="debug-halted-readout">0</span></div>
+        <div class="stat"><span class="key">abstractcs.cmderr</span><span class="value" id="debug-cmderr-readout">0</span></div>
+        <div class="stat"><span class="key">DMI transactions</span><span class="value" id="debug-transaction-readout">2</span></div>
+      </div>
+      <div class="sim-note">First, press “Read register” while the hart is <b>running</b>. This DM does not support register access on a running hart, so <code>cmderr</code> becomes 4 (halt/resume), and the debugger must write 1 to clear it. Then try halt → read → write a0 → resume, and check that after resuming, a0 starts counting up again from 42.</div>
+    </div>
+
+    <h3>Trace and Semihosting</h3>
+    <p>Halting in a debugger breaks real-time behavior. To record the execution flow without stopping, use <b>trace</b>. E-Trace (Efficient Trace, v2.0) does not record every instruction; it compresses and emits only branch outcomes and discontinuities, and a decoder reconstructs the execution path by matching them against the program binary. N-Trace (v1.0) uses the Nexus standard message format instead. The trace control interface, connectors, and encapsulation format have each been ratified as separate specifications as well.</p>
+    <p><b>Semihosting</b> (Semihosting v1.0) goes the other way: a target program with no operating system borrows the files and console of the debugger host. Because RISC-V has only one <code>ebreak</code>, a special three-instruction sequence is used to distinguish a semihosting call from a breakpoint inserted by the debugger. The operation number goes in <code>a0</code>, the argument in <code>a1</code>, and the result comes back in <code>a0</code>.</p>
+    <div class="codebox" data-title="Semihosting call sequence — all three instructions must be 32 bits">slli x0, x0, 0x1f   <span class="comment"># 0x01f01013  NOP marking the start</span>
+ebreak              <span class="comment"># 0x00100073  traps to the debugger</span>
+srai x0, x0, 7      <span class="comment"># 0x40705013  NOP marking the end</span></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="firmware-standards">
+    <h2>Platform Specifications: BRS, UEFI, ACPI, and Servers</h2>
+    <p>The specifications so far are components. The promise that “if you provide these components in this combination, a commercial Linux distribution will install as is” is made by the platform specifications. Just as an x86 PC can boot the same installation USB stick on any vendor's motherboard thanks to UEFI and ACPI, RISC-V has chosen the same path.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Specification</th><th>Key contents</th></tr></thead>
+      <tbody>
+        <tr><td><b>BRS v1.0</b></td><td>Defines two recipes. <b>BRS-I</b> (Interoperable) is the UEFI + ACPI combination that lets general-purpose operating systems run unmodified; <b>BRS-B</b> (Bespoke) is a combination tailored to a specific use. Requires SBI v2.0 or later and HSM.</td></tr>
+        <tr><td><b>UEFI Protocol v1.0.0</b></td><td>Passes the boot hart ID through <code>GetBootHartId()</code> of <code>RISCV_EFI_BOOT_PROTOCOL</code>. This is needed because the calling convention of UEFI applications makes it impossible to pass the hartid in a0, and the Device Tree <code>/chosen</code> approach cannot be used on ACPI systems.</td></tr>
+        <tr><td><b>ACPI tables</b></td><td><b>RHCT</b> (RISC-V Hart Capabilities Table: ISA string, cache, and MMU information), per-hart <b>RINTC</b> structures and PLIC/APLIC structures in the <b>MADT</b>, and, if there is an IOMMU, the <b>RIMT</b> (RISC-V IO Mapping Table). The ACPI FFH specification connects features such as low-power states and CPPC to SBI calls.</td></tr>
+        <tr><td><b>Server Platform v1.0</b></td><td>Application-processor harts must support the <b>RVA23S64</b> profile plus Sv48, Sdtrig, Sdext, Zkr, Ssccfg, Ssstrict, and Ssaia; the platform must follow BRS-I, describe the IOMMU with RIMT, and implement UEFI Secure Boot.</td></tr>
+        <tr><td><b>RPMI v1.0</b></td><td>A message format between application processors and the platform microcontroller that manages power and clocks. S-mode can exchange these messages through the SBI MPXY extension.</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="Comparing the Device Tree path with the UEFI and ACPI path">
+        <defs><marker id="describe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <text x="200" y="24" text-anchor="middle" class="t t-bold">Embedded · board-centric (BRS-B, etc.)</text>
+        <text x="620" y="24" text-anchor="middle" class="t t-bold">General-purpose server · PC (BRS-I)</text>
+        <rect x="40" y="40" width="320" height="44" rx="9" class="f-surface"/><text x="200" y="67" text-anchor="middle" class="t">OpenSBI (M) · SBI</text>
+        <path d="M200 86 V110" class="s-accent flow-dash" marker-end="url(#describe-arrow)"/>
+        <rect x="40" y="114" width="320" height="44" rx="9" class="f-elev"/><text x="200" y="141" text-anchor="middle" class="t">U-Boot (S)</text>
+        <path d="M200 160 V184" class="s-accent flow-dash" marker-end="url(#describe-arrow)"/>
+        <rect x="40" y="188" width="320" height="50" rx="9" class="f-violet-soft"/><text x="200" y="210" text-anchor="middle" class="t t-bold">Kernel</text><text x="200" y="228" text-anchor="middle" class="t-faint">a0=hartid · a1=Device Tree (DTB)</text>
+        <rect x="460" y="40" width="320" height="44" rx="9" class="f-surface"/><text x="620" y="67" text-anchor="middle" class="t">OpenSBI (M) · SBI v2.0+ · HSM</text>
+        <path d="M620 86 V110" class="s-accent flow-dash" marker-end="url(#describe-arrow)"/>
+        <rect x="460" y="114" width="320" height="44" rx="9" class="f-elev"/><text x="620" y="134" text-anchor="middle" class="t">UEFI firmware such as EDK2 (S)</text><text x="620" y="151" text-anchor="middle" class="t-faint" style="font-size:11px">GetBootHartId · ACPI tables · SMBIOS</text>
+        <path d="M620 160 V184" class="s-accent flow-dash" marker-end="url(#describe-arrow)"/>
+        <rect x="460" y="188" width="320" height="50" rx="9" class="f-violet-soft"/><text x="620" y="210" text-anchor="middle" class="t t-bold">Kernel</text><text x="620" y="228" text-anchor="middle" class="t-faint">learns HW from RHCT · MADT(RINTC) · RIMT</text>
+      </svg></div>
+      <figcaption><b>Figure 22-12.</b> Two ways of describing the hardware to the operating system. Board-centric systems pass a Device Tree in a1, while general-purpose systems describe it through UEFI services and ACPI tables. Either way, an SBI implementation underneath provides M-mode services.</figcaption>
+    </figure>
+    <div class="callout history"><strong>Following the path the PC took</strong><p>Early RISC-V boards got by with a Device Tree and a board-specific bootloader. In the server market, however, “one distribution install image that installs on every server” is a baseline requirement. The BRS and Server Platform specifications turn that requirement into a single checklist that bundles the RVA23 profile (Chapter 23), UEFI, ACPI, and this chapter's SBI, AIA, and IOMMU.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>A hart starts in M-mode after reset, and the baton passes ZSBL → FSBL → runtime firmware (OpenSBI) → bootloader (S) → kernel (S) → init (U). Only the runtime firmware stays resident in M-mode.</li>
+      <li><b>SBI</b> is the convention by which S-mode asks the higher execution environment for services via ecall: <code>a7</code>=EID, <code>a6</code>=FID, <code>a0</code>–<code>a5</code>=arguments; on return, <code>a0</code>=error and <code>a1</code>=value. An EID is usually the ASCII code of its name (TIME = <code>0x54494D45</code>).</li>
+      <li>Secondary harts are woken with the <b>HSM</b> extension's <code>sbi_hart_start(hartid, start_addr, opaque)</code>. A woken hart starts in S-mode with the MMU off, with a0=hartid and a1=opaque.</li>
+      <li>Timers, IPIs, and remote fences can either go through the firmware via SBI or be handled directly in hardware with Sstc (<code>stimecmp</code>) and the AIA IMSIC. The trend is toward the latter.</li>
+      <li>Interrupt architecture has evolved from CLINT/ACLINT (timer and software) → PLIC (wires, claim/complete MMIO) → AIA (APLIC + IMSIC, MSI writes and the <code>*topei</code> CSRs).</li>
+      <li>The IOMMU isolates device DMA with two-stage translation using the same page-table formats as the CPU, and it can also steer MSIs to guest interrupt files.</li>
+      <li>The Debug spec halts harts through a DTM → DMI → Debug Module chain and accesses registers with abstract commands. The BRS, UEFI, ACPI, and Server Platform specifications tie all these components together into a promise of software compatibility.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>In an SBI call, which register holds the extension ID (EID)?</p><div class="options">
+        <button class="option">a0</button>
+        <button class="option">a6</button>
+        <button class="option" data-correct>a7</button>
+        <button class="option">t0</button>
+      </div><div class="quiz-explanation">a7=EID, a6=FID, a0–a5=arguments. On return, a0 is the error code and a1 is the value.</div></div>
+      <div class="quiz-question"><p>Read as ASCII, which extension is EID <code>0x48534D</code>?</p><div class="options">
+        <button class="option">TIME — timer</button>
+        <button class="option" data-correct>HSM — hart state management</button>
+        <button class="option">SRST — system reset</button>
+        <button class="option">sPI — IPI</button>
+      </div><div class="quiz-explanation"><code>0x48</code> 'H', <code>0x53</code> 'S', <code>0x4D</code> 'M'. It is the HSM extension, which starts, stops, and suspends harts.</div></div>
+      <div class="quiz-question"><p>What error code comes back if you call <code>sbi_hart_start</code> again on a hart that is already in the STARTED state?</p><div class="options">
+        <button class="option">SBI_ERR_INVALID_PARAM (−3)</button>
+        <button class="option" data-correct>SBI_ERR_ALREADY_AVAILABLE (−6)</button>
+        <button class="option">SBI_ERR_ALREADY_STARTED (−7)</button>
+        <button class="option">SBI_ERR_NOT_SUPPORTED (−2)</button>
+      </div><div class="quiz-explanation">The hart start error table in the HSM spec specifies SBI_ERR_ALREADY_AVAILABLE for “a hart that is already started.” It is easy to confuse with the similarly named ALREADY_STARTED.</div></div>
+      <div class="quiz-question"><p>With the Sstc extension, how many entries into M-mode are needed to handle one timer event?</p><div class="options">
+        <button class="option" data-correct>0</button>
+        <button class="option">1</button>
+        <button class="option">2</button>
+        <button class="option">One per hart</button>
+      </div><div class="quiz-explanation">S-mode writes stimecmp directly, and when it expires the hardware raises STIP. The SBI path enters M-mode twice: once for the ecall that sets the timer and once for the M timer interrupt.</div></div>
+      <div class="quiz-question"><p>How does a handler find out “which device's interrupt is this?” with the PLIC?</p><div class="options">
+        <button class="option">It reads the low bits of mcause</button>
+        <button class="option" data-correct>It reads the context's claim/complete register via MMIO</button>
+        <button class="option">It reads the stopei CSR</button>
+        <button class="option">It reads every device's status register in turn</button>
+      </div><div class="quiz-explanation">A claim read returns the ID of the highest-priority pending interrupt and clears its pending bit. After handling, the handler writes the ID to the same register to complete it. stopei is the AIA IMSIC's method.</div></div>
+      <div class="quiz-question"><p>In the AIA, how does a device send interrupt identity 42 to S-mode on hart 1?</p><div class="options">
+        <button class="option">It writes 42 to hart 1's sip CSR</button>
+        <button class="option">It writes to PLIC priority register 42</button>
+        <button class="option" data-correct>It writes 42 to seteipnum_le in the S interrupt-file page of hart 1's IMSIC</button>
+        <button class="option">It does an ecall to OpenSBI</button>
+      </div><div class="quiz-explanation">An MSI is just a memory write. Writing an identity to seteipnum_le at offset <code>0x000</code> of the interrupt-file page sets that pending bit.</div></div>
+      <div class="quiz-question"><p>Which regno value selects integer register x10 (a0) in the Debug Module's Access Register command?</p><div class="options">
+        <button class="option"><code>0x000a</code></button>
+        <button class="option" data-correct><code>0x100a</code></button>
+        <button class="option"><code>0x7b1</code></button>
+        <button class="option"><code>0x1020</code></button>
+      </div><div class="quiz-explanation">regno <code>0x1000–0x101F</code> are the integer registers, so x10 is <code>0x100a</code>. <code>0x0000–0x0FFF</code> are CSRs (<code>0x7b1</code> is dpc), and floating-point registers start at <code>0x1020</code>.</div></div>
+      <div class="quiz-question"><p>On a RISC-V system that boots with UEFI, what is the standard way for the OS loader to obtain the boot hart ID?</p><div class="options">
+        <button class="option">Read the a0 register</button>
+        <button class="option">Read the mhartid CSR</button>
+        <button class="option" data-correct>Call GetBootHartId() of RISCV_EFI_BOOT_PROTOCOL</button>
+        <button class="option">Read the ACPI RIMT table</button>
+      </div><div class="quiz-explanation">Because of the UEFI calling convention, the hartid cannot be received in a0, and mhartid is an M-mode CSR that cannot be read from S-mode. RIMT is the table that describes the IOMMU.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/sbi/v3.0/index.html" target="_blank" rel="noopener">RISC-V Supervisor Binary Interface Specification v3.0</a> — calling convention, error codes, all extensions</li>
+      <li><a href="https://docs.riscv.org/reference/aia/v1.0/index.html" target="_blank" rel="noopener">The RISC-V Advanced Interrupt Architecture v1.0</a> — IMSIC, APLIC, interrupt CSRs</li>
+      <li><a href="https://docs.riscv.org/reference/plic/v1.0.0/index.html" target="_blank" rel="noopener">RISC-V Platform-Level Interrupt Controller Specification v1.0.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/iommu/index.html" target="_blank" rel="noopener">RISC-V IOMMU Architecture Specification</a></li>
+      <li><a href="https://docs.riscv.org/reference/debug/v1.0/index.html" target="_blank" rel="noopener">The RISC-V Debug Specification v1.0</a> — Debug Module, DTM, Sdext, Sdtrig</li>
+      <li><a href="https://docs.riscv.org/reference/e-trace/index.html" target="_blank" rel="noopener">Efficient Trace for RISC-V (E-Trace)</a> · <a href="https://docs.riscv.org/reference/nexus-trace/index.html" target="_blank" rel="noopener">N-Trace</a> · <a href="https://docs.riscv.org/reference/semihosting/index.html" target="_blank" rel="noopener">Semihosting</a></li>
+      <li><a href="https://docs.riscv.org/reference/brs/v1.0/index.html" target="_blank" rel="noopener">RISC-V Boot and Runtime Services (BRS) v1.0</a> · <a href="https://docs.riscv.org/reference/uefi/v1.0.0/boot_protocol.html" target="_blank" rel="noopener">RISC-V UEFI Protocol</a></li>
+      <li><a href="https://docs.riscv.org/reference/server-platform/index.html" target="_blank" rel="noopener">RISC-V Server Platform</a> · <a href="https://docs.riscv.org/reference/server-soc/index.html" target="_blank" rel="noopener">Server SoC</a> · <a href="https://docs.riscv.org/reference/rpmi/index.html" target="_blank" rel="noopener">RPMI</a> · <a href="https://docs.riscv.org/reference/acpi-rimt/index.html" target="_blank" rel="noopener">ACPI RIMT</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Volume II: Privileged Architecture — CSR address listing</a> (stimecmp, dcsr, dpc, trigger CSRs)</li>
+      <li>OpenSBI project documentation (github.com/riscv-software-src/opensbi) · Linux kernel documentation <i>RISC-V Kernel Boot Requirements and Constraints</i></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Boot-flow animation: places stage boxes on the mode lanes (M/S/U) and shows four harts
+   moving between boxes as the stages advance.
+   On narrow screens, the lanes and stages swap direction (modes become columns, stages run downward) to keep the text legible.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const NARROW_LAYOUT_WIDTH = 560;
+  const MOVE_DURATION_SECONDS = 0.9;
+  const AUTO_ADVANCE_SECONDS = 3.6;
+  const CALL_DOT_PERIOD_SECONDS = 1.4;
+  const LABEL_COLUMN_WIDTH = 58;
+  const NARROW_HEADER_HEIGHT = 26;
+  const HART_COUNT = 4;
+  const BOOT_HART_INDEX = 0;
+
+  const LANES = [
+    { label: "M-mode", colorName: "violet", softColorName: "violetSoft" },
+    { label: "S-mode", colorName: "accent", softColorName: "accentSoft" },
+    { label: "U-mode", colorName: "teal", softColorName: "tealSoft" },
+  ];
+  const STAGES = [
+    { key: "zsbl", lane: 0, title: "ZSBL", subtitle: "On-chip ROM" },
+    { key: "fsbl", lane: 0, title: "FSBL", subtitle: "U-Boot SPL" },
+    { key: "opensbi", lane: 0, title: "OpenSBI", subtitle: "SBI impl." },
+    { key: "bootloader", lane: 1, title: "U-Boot·EDK2", subtitle: "Bootloader" },
+    { key: "linux", lane: 1, title: "Linux", subtitle: "Kernel" },
+    { key: "init", lane: 2, title: "init", subtitle: "User space" },
+  ];
+  const MODE_OF_LANE = ["M", "S", "U"];
+
+  // Helper for writing hart states compactly: stage is a key from STAGES, isParked says whether the hart is asleep and waiting
+  const hart = (stage, status, isParked) => ({ stage, status, isParked: Boolean(isParked) });
+
+  const STEPS = [
+    { activeStage: "zsbl", call: null,
+      harts: [hart("zsbl", "Reset"), hart("zsbl", "Reset"), hart("zsbl", "Reset"), hart("zsbl", "Reset")],
+      description: "<b>① Reset.</b> When power comes on, every hart wakes up in <b>M-mode</b> and starts executing at the implementation-defined reset vector. This is usually the first code in the on-chip mask ROM, the ZSBL (zero-stage bootloader). Neither DRAM nor the MMU is usable yet; this is the most primitive state there is." },
+    { activeStage: "zsbl", call: null,
+      harts: [hart("zsbl", "Pick boot medium"), hart("zsbl", "wfi wait", true), hart("zsbl", "wfi wait", true), hart("zsbl", "wfi wait", true)],
+      description: "<b>② ZSBL.</b> Only the boot hart does any work. It checks the boot pins to decide whether to read from SPI flash, an SD card, or eMMC, then copies the next stage (FSBL) into on-chip SRAM. The other harts sleep in <code>wfi</code>, waiting for a signal." },
+    { activeStage: "fsbl", call: { from: "zsbl", to: "fsbl", label: "jump" },
+      harts: [hart("fsbl", "Init DRAM"), hart("zsbl", "wfi wait", true), hart("zsbl", "wfi wait", true), hart("zsbl", "wfi wait", true)],
+      description: "<b>③ FSBL (e.g., U-Boot SPL).</b> Running in the small SRAM, it initializes the DRAM controller. It then reads an image containing both OpenSBI and U-Boot proper into DRAM and jumps to OpenSBI. Still in M-mode." },
+    { activeStage: "opensbi", call: { from: "fsbl", to: "opensbi", label: "jump" },
+      harts: [hart("opensbi", "Cold boot"), hart("opensbi", "Await warm boot", true), hart("opensbi", "Await warm boot", true), hart("opensbi", "Await warm boot", true)],
+      description: "<b>④ Entering OpenSBI.</b> All harts enter OpenSBI. The hart that first succeeds at an atomic operation takes on the cold boot (the hart lottery), and the rest wait. The cold-boot hart initializes the console, timer, and IPI devices, fences off the firmware region with PMP, and uses <code>medeleg</code> and <code>mideleg</code> to delegate the traps S-mode will handle." },
+    { activeStage: "bootloader", call: { from: "opensbi", to: "bootloader", label: "mret" },
+      harts: [hart("bootloader", "Enter S-mode"), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true)],
+      description: "<b>⑤ Handing off to S-mode.</b> The cold-boot hart sets <code>mstatus.MPP</code> to S and <code>mepc</code> to the next stage's address, then executes <code>mret</code>. It puts the hartid in a0 and the Device Tree address in a1. The other harts are parked inside OpenSBI in the HSM state <b>STOPPED</b>. OpenSBI stays resident in M-mode to receive later SBI calls." },
+    { activeStage: "bootloader", call: null,
+      harts: [hart("bootloader", "Load kernel"), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true)],
+      description: "<b>⑥ Bootloader (U-Boot proper or EDK2).</b> Runs in S-mode. It reads the kernel image, the Device Tree or ACPI tables, and the initramfs from disk or the network. Under UEFI, the OS loader obtains the boot hart ID through <code>GetBootHartId()</code> of <code>RISCV_EFI_BOOT_PROTOCOL</code>." },
+    { activeStage: "linux", call: { from: "bootloader", to: "linux", label: "jump to kernel" },
+      harts: [hart("linux", "Enable MMU"), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true), hart("opensbi", "STOPPED", true)],
+      description: "<b>⑦ Linux initialization.</b> The kernel starts with a0=hartid, a1=DTB, and <code>satp</code>=0 (MMU off). It builds page tables, turns on the MMU via <code>satp</code>, and discovers the hardware from the Device Tree or ACPI. With <code>sbi_get_spec_version()</code> and <code>sbi_probe_extension()</code> it also checks which SBI extensions the firmware provides." },
+    { activeStage: "linux", call: { from: "linux", to: "opensbi", label: "sbi_hart_start" },
+      harts: [hart("linux", "Call hart_start"), hart("opensbi", "START_PENDING"), hart("opensbi", "START_PENDING"), hart("opensbi", "START_PENDING")],
+      description: "<b>⑧ Waking the secondary harts.</b> The boot hart calls <code>sbi_hart_start(hartid, start_addr, opaque)</code> for each hart (HSM, EID <code>0x48534D</code>, FID 0). OpenSBI moves the target hart to START_PENDING, wakes it, and sends it to <code>start_addr</code> in S-mode. The woken hart has a0=hartid, a1=opaque, satp=0, and sstatus.SIE=0." },
+    { activeStage: "linux", call: null,
+      harts: [hart("linux", "STARTED"), hart("linux", "STARTED"), hart("linux", "STARTED"), hart("linux", "STARTED")],
+      description: "<b>⑨ All harts running.</b> All four harts reach the HSM state STARTED and join the Linux scheduler. From now on, IPIs between harts, remote TLB invalidation, and timer programming are handled with SBI calls (or with hardware paths such as AIA and Sstc)." },
+    { activeStage: "init", call: { from: "init", to: "linux", label: "ecall (system call)" },
+      harts: [hart("init", "PID 1"), hart("linux", "Kernel thread"), hart("init", "Shell"), hart("linux", "Idle")],
+      description: "<b>⑩ User space.</b> The kernel runs the first user process, init, in U-mode. Now all three layers are alive. U-mode makes system calls to the kernel with ecall (cause 8), and the kernel makes SBI calls to OpenSBI with ecall (cause 9). It is the same instruction, but the cause value differs depending on the mode that executed it, so the receiver can tell them apart." },
+  ];
+
+  const canvas = document.getElementById("boot-canvas");
+  const descriptionElement = document.getElementById("boot-description");
+  const hartGrid = document.getElementById("boot-hart-grid");
+  const autoButton = document.getElementById("boot-auto");
+  let stepIndex = 0;
+  let movementProgress = 1;
+  let startPositions = null;
+  let lastLayout = null;
+  let isAutoPlaying = false;
+  let autoElapsedSeconds = 0;
+  let callDotPhase = 0;
+
+  function computeLayout(width, height) {
+    const isNarrow = width < NARROW_LAYOUT_WIDTH;
+    const boxes = {};
+    const lanes = [];
+    if (!isNarrow) {
+      const laneHeight = (height - 12) / LANES.length;
+      const columnWidth = (width - LABEL_COLUMN_WIDTH - 6) / STAGES.length;
+      LANES.forEach((lane, laneIndex) => lanes.push({ x: 4, y: 6 + laneIndex * laneHeight, width: width - 8, height: laneHeight - 4, labelX: LABEL_COLUMN_WIDTH / 2, labelY: 6 + laneIndex * laneHeight + laneHeight / 2 }));
+      STAGES.forEach((stage, stageIndex) => {
+        boxes[stage.key] = { x: LABEL_COLUMN_WIDTH + stageIndex * columnWidth + 5, y: 6 + stage.lane * laneHeight + 10, width: columnWidth - 10, height: laneHeight - 24 };
+      });
+    } else {
+      const columnWidth = (width - 8) / LANES.length;
+      const rowHeight = (height - NARROW_HEADER_HEIGHT - 8) / STAGES.length;
+      LANES.forEach((lane, laneIndex) => lanes.push({ x: 4 + laneIndex * columnWidth, y: 4, width: columnWidth - 4, height: height - 8, labelX: 4 + laneIndex * columnWidth + columnWidth / 2, labelY: 4 + NARROW_HEADER_HEIGHT / 2 }));
+      STAGES.forEach((stage, stageIndex) => {
+        boxes[stage.key] = { x: 4 + stage.lane * columnWidth + 5, y: NARROW_HEADER_HEIGHT + 4 + stageIndex * rowHeight + 3, width: columnWidth - 14, height: rowHeight - 6 };
+      });
+    }
+    return { isNarrow, boxes, lanes };
+  }
+
+  // Count each hart's position within its box so harts in the same box can sit side by side
+  function tokenPosition(layout, stepData, hartIndex) {
+    const current = stepData.harts[hartIndex];
+    const box = layout.boxes[current.stage];
+    const sameStageIndexes = [];
+    stepData.harts.forEach((other, index) => { if (other.stage === current.stage) sameStageIndexes.push(index); });
+    const order = sameStageIndexes.indexOf(hartIndex);
+    const count = sameStageIndexes.length;
+    const radius = tokenRadius(layout);
+    const spacing = Math.min(radius * 2 + 5, (box.width - 6) / count);
+    return { x: box.x + box.width / 2 + (order - (count - 1) / 2) * spacing, y: box.y + box.height - radius - 5 };
+  }
+  function tokenRadius(layout) {
+    return layout.isNarrow ? 7 : 9;
+  }
+
+  // Point where a line segment meets a box border: makes arrows start at the edge rather than inside the box
+  function edgePoint(box, towardX, towardY) {
+    const centerX = box.x + box.width / 2;
+    const centerY = box.y + box.height / 2;
+    const deltaX = towardX - centerX;
+    const deltaY = towardY - centerY;
+    const scaleX = deltaX === 0 ? Infinity : (box.width / 2) / Math.abs(deltaX);
+    const scaleY = deltaY === 0 ? Infinity : (box.height / 2) / Math.abs(deltaY);
+    const scale = Math.min(scaleX, scaleY);
+    return { x: centerX + deltaX * scale, y: centerY + deltaY * scale };
+  }
+
+  function draw(context, width, height, colors) {
+    const layout = computeLayout(width, height);
+    lastLayout = layout;
+    const stepData = STEPS[stepIndex];
+    const titleSize = layout.isNarrow ? 11.5 : 14;
+    const subtitleSize = layout.isNarrow ? 10 : 12;
+
+    layout.lanes.forEach((lane, laneIndex) => {
+      context.fillStyle = colors[LANES[laneIndex].softColorName];
+      book.roundedRectangle(context, lane.x, lane.y, lane.width, lane.height, 10);
+      context.fill();
+      const labelText = layout.isNarrow ? LANES[laneIndex].label : MODE_OF_LANE[laneIndex];
+      book.drawText(context, labelText, lane.labelX, lane.labelY - (layout.isNarrow ? 0 : 9), { size: layout.isNarrow ? 12 : 18, bold: true, color: colors[LANES[laneIndex].colorName], align: "center" });
+      if (!layout.isNarrow) book.drawText(context, "mode", lane.labelX, lane.labelY + 12, { size: 11, color: colors.faint, align: "center" });
+    });
+
+    STAGES.forEach((stage) => {
+      const box = layout.boxes[stage.key];
+      const isActive = stage.key === stepData.activeStage;
+      // The translucent gold highlight must sit on an opaque background, or the lane color would show through
+      context.fillStyle = colors.elevated;
+      book.roundedRectangle(context, box.x, box.y, box.width, box.height, 8);
+      context.fill();
+      if (isActive) {
+        context.fillStyle = colors.goldSoft;
+        context.fill();
+      }
+      context.strokeStyle = isActive ? colors.gold : colors.border;
+      context.lineWidth = isActive ? 2.4 : 1.2;
+      context.stroke();
+      book.drawText(context, stage.title, box.x + box.width / 2, box.y + (layout.isNarrow ? 11 : 18), { size: titleSize, bold: true, color: colors.text, align: "center" });
+      book.drawText(context, stage.subtitle, box.x + box.width / 2, box.y + (layout.isNarrow ? 24 : 37), { size: subtitleSize, color: colors.faint, align: "center" });
+    });
+
+    if (stepData.call) drawCall(context, layout, stepData.call, colors);
+
+    for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) {
+      const target = tokenPosition(layout, stepData, hartIndex);
+      let position = target;
+      if (startPositions && movementProgress < 1) {
+        const fraction = book.easeInOut(movementProgress);
+        position = { x: book.linearInterpolate(startPositions[hartIndex].x, target.x, fraction), y: book.linearInterpolate(startPositions[hartIndex].y, target.y, fraction) };
+      }
+      drawToken(context, layout, position, hartIndex, stepData.harts[hartIndex].isParked, colors);
+    }
+  }
+
+  function drawCall(context, layout, call, colors) {
+    const fromBox = layout.boxes[call.from];
+    const toBox = layout.boxes[call.to];
+    const fromCenter = { x: fromBox.x + fromBox.width / 2, y: fromBox.y + fromBox.height / 2 };
+    const toCenter = { x: toBox.x + toBox.width / 2, y: toBox.y + toBox.height / 2 };
+    const start = edgePoint(fromBox, toCenter.x, toCenter.y);
+    const end = edgePoint(toBox, fromCenter.x, fromCenter.y);
+    book.drawArrow(context, start.x, start.y, end.x, end.y, { color: colors.gold, width: 2.2, headSize: 9, dash: [6, 5] });
+    const dotX = book.linearInterpolate(start.x, end.x, callDotPhase);
+    const dotY = book.linearInterpolate(start.y, end.y, callDotPhase);
+    context.fillStyle = colors.gold;
+    context.beginPath();
+    context.arc(dotX, dotY, 4.5, 0, Math.PI * 2);
+    context.fill();
+    const labelSize = layout.isNarrow ? 10 : 12;
+    context.font = "700 " + labelSize + "px " + colors.mono;
+    const labelWidth = context.measureText(call.label).width + 10;
+    const middleX = (start.x + end.x) / 2;
+    const middleY = (start.y + end.y) / 2;
+    context.fillStyle = colors.background;
+    book.roundedRectangle(context, middleX - labelWidth / 2, middleY - 9, labelWidth, 18, 5);
+    context.fill();
+    book.drawText(context, call.label, middleX, middleY, { size: labelSize, bold: true, color: colors.gold, align: "center", mono: true });
+  }
+
+  function drawToken(context, layout, position, hartIndex, isParked, colors) {
+    const radius = tokenRadius(layout);
+    let fillColor = colors.accent;
+    if (hartIndex === BOOT_HART_INDEX) fillColor = colors.gold;
+    if (isParked) fillColor = colors.faint;
+    context.fillStyle = fillColor;
+    context.beginPath();
+    context.arc(position.x, position.y, radius, 0, Math.PI * 2);
+    context.fill();
+    book.drawText(context, String(hartIndex), position.x, position.y + 0.5, { size: radius + 2, bold: true, color: colors.onAccent, align: "center", mono: true });
+  }
+
+  const canvasController = book.createCanvas(canvas, draw, { aspectRatio: 0.5, minimumHeight: 440, maximumHeight: 480 });
+
+  function renderTextParts() {
+    const stepData = STEPS[stepIndex];
+    descriptionElement.innerHTML = stepData.description;
+    hartGrid.innerHTML = stepData.harts.map((hartState, index) => {
+      const stage = STAGES.find((item) => item.key === hartState.stage);
+      const mode = MODE_OF_LANE[stage.lane];
+      const roleText = index === BOOT_HART_INDEX ? "boot" : "secondary";
+      const classNames = ["cell"];
+      if (!hartState.isParked) classNames.push("active");
+      if (hartState.isParked) classNames.push("zero");
+      return '<div class="' + classNames.join(" ") + '"><div class="cell-name"><span>hart ' + index + "</span><span>" + roleText + '</span></div><div class="cell-value">' + mode + " · " + stage.title + '</div><div class="cell-name"><span>' + hartState.status + "</span></div></div>";
+    }).join("");
+    document.getElementById("boot-step-readout").textContent = (stepIndex + 1) + " / " + STEPS.length;
+    const bootStage = STAGES.find((item) => item.key === stepData.harts[BOOT_HART_INDEX].stage);
+    document.getElementById("boot-mode-readout").textContent = MODE_OF_LANE[bootStage.lane];
+    document.getElementById("boot-awake-readout").textContent = String(stepData.harts.filter((hartState) => !hartState.isParked).length);
+  }
+
+  function goToStep(nextIndex) {
+    const clampedIndex = book.clamp(nextIndex, 0, STEPS.length - 1);
+    if (lastLayout) {
+      // Remember the currently drawn positions as starting points so harts glide instead of teleporting
+      const currentStep = STEPS[stepIndex];
+      startPositions = [];
+      for (let hartIndex = 0; hartIndex < HART_COUNT; hartIndex += 1) startPositions.push(tokenPosition(lastLayout, currentStep, hartIndex));
+    }
+    stepIndex = clampedIndex;
+    movementProgress = 0;
+    callDotPhase = 0;
+    renderTextParts();
+    canvasController.redraw();
+  }
+
+  function setAutoPlaying(shouldPlay) {
+    isAutoPlaying = shouldPlay;
+    autoElapsedSeconds = 0;
+    autoButton.textContent = isAutoPlaying ? "Pause" : "Auto play";
+  }
+
+  book.animationLoop(canvas, (deltaSeconds) => {
+    if (movementProgress < 1) movementProgress = Math.min(1, movementProgress + deltaSeconds / MOVE_DURATION_SECONDS);
+    callDotPhase = (callDotPhase + deltaSeconds / CALL_DOT_PERIOD_SECONDS) % 1;
+    if (isAutoPlaying) {
+      autoElapsedSeconds += deltaSeconds;
+      if (autoElapsedSeconds >= AUTO_ADVANCE_SECONDS) {
+        autoElapsedSeconds = 0;
+        if (stepIndex >= STEPS.length - 1) setAutoPlaying(false);
+        else goToStep(stepIndex + 1);
+      }
+    }
+    canvasController.redraw();
+  });
+
+  document.getElementById("boot-next").addEventListener("click", () => { setAutoPlaying(false); goToStep(stepIndex + 1); });
+  document.getElementById("boot-previous").addEventListener("click", () => { setAutoPlaying(false); goToStep(stepIndex - 1); });
+  document.getElementById("boot-reset").addEventListener("click", () => { setAutoPlaying(false); goToStep(0); });
+  autoButton.addEventListener("click", () => {
+    if (isAutoPlaying) { setAutoPlaying(false); return; }
+    if (stepIndex >= STEPS.length - 1) goToStep(0);
+    setAutoPlaying(true);
+  });
+  renderTextParts();
+})();
+
+/* ---------------------------------------------------------------------------
+   SBI call explorer: when a function is chosen, shows the registers just before ecall and the assembly,
+   and explains the S-mode → M-mode → S-mode round trip with a dot moving across the canvas.
+   Values and error codes follow the function descriptions in the SBI v3.0 specification.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const SECONDS_PER_SEGMENT = 1.1;
+  const ENVIRONMENT_CALL_FROM_SUPERVISOR = 9;
+  const BASE_EXTENSION_ID = 0x10;
+  const PRINTABLE_FIRST = 0x20;
+  const PRINTABLE_LAST = 0x7e;
+  const BYTE_MASK = 0xff;
+  const BITS_PER_BYTE = 8;
+  const MAXIMUM_EXTENSION_ID_BYTES = 4;
+
+  const ERROR_NAMES = {
+    0: "SBI_SUCCESS", "-1": "SBI_ERR_FAILED", "-2": "SBI_ERR_NOT_SUPPORTED", "-3": "SBI_ERR_INVALID_PARAM",
+    "-4": "SBI_ERR_DENIED", "-5": "SBI_ERR_INVALID_ADDRESS", "-6": "SBI_ERR_ALREADY_AVAILABLE",
+  };
+
+  /* Each function: extension name, EID, FID, arguments (register → value and meaning), and the argument overrides and results for the normal and error cases.
+     A value of null means the spec does not define a1 for that function. */
+  const FUNCTIONS = [
+    { key: "get_spec_version", name: "sbi_get_spec_version", shortName: "spec_version", extensionId: BASE_EXTENSION_ID, functionId: 0, signature: "struct sbiret sbi_get_spec_version(void)",
+      argumentsList: [],
+      success: { error: 0, value: "0x03000000", meaning: "upper 7 bits (30:24) = major version 3, lower 24 bits = minor version 0 → v3.0", handler: "Returns the version of the SBI spec the implementation follows. As part of the Base extension, it always succeeds." },
+      failure: null },
+    { key: "probe_extension", name: "sbi_probe_extension", shortName: "probe", extensionId: BASE_EXTENSION_ID, functionId: 3, signature: "struct sbiret sbi_probe_extension(long extension_id)",
+      argumentsList: [{ register: "a0", name: "extension_id", value: "0x48534d", note: "HSM present?" }],
+      success: { error: 0, value: "1", meaning: "1 = the extension is present", handler: "Found HSM (0x48534D) in the extension table. If present, it returns 1 (or another implementation-defined nonzero value)." },
+      failure: { overrides: { a0: { value: "0x12345678", note: "no such ext." } }, error: 0, value: "0", meaning: "0 = no such extension (not an error)", handler: "A failed probe is not an error. It answers “not present” with error=0, value=0." } },
+    { key: "set_timer", name: "sbi_set_timer", shortName: "set_timer", extensionId: 0x54494d45, functionId: 0, signature: "struct sbiret sbi_set_timer(uint64_t stime_value)",
+      argumentsList: [{ register: "a0", name: "stime_value", value: "0x1312d00", note: "absolute time" }],
+      success: { error: 0, value: null, meaning: "undefined (always SBI_SUCCESS)", handler: "Sets the M-mode timer compare register to stime_value and, since that is a future time, clears any pending S timer interrupt (STIP)." },
+      failure: null },
+    { key: "send_ipi", name: "sbi_send_ipi", shortName: "send_ipi", extensionId: 0x735049, functionId: 0, signature: "struct sbiret sbi_send_ipi(unsigned long hart_mask, unsigned long hart_mask_base)",
+      argumentsList: [{ register: "a0", name: "hart_mask", value: "0b1110", note: "harts 1·2·3" }, { register: "a1", name: "hart_mask_base", value: "0", note: "from hart 0" }],
+      success: { error: 0, value: null, meaning: "IPI sent to every target hart", handler: "Raises M software interrupts on harts 1, 2, and 3; the firmware on each hart converts them into S software interrupts (SSIP)." },
+      failure: { overrides: { a0: { value: "0b1", note: "hart 8" }, a1: { value: "8", note: "from hart 8" } }, error: -3, value: null, meaning: "there is no hart 8 (4-hart system)", handler: "Hart 8, selected by hart_mask_base=8 and hart_mask=1, does not exist on this platform, so it returns SBI_ERR_INVALID_PARAM." } },
+    { key: "remote_sfence_vma", name: "sbi_remote_sfence_vma", shortName: "rfence", extensionId: 0x52464e43, functionId: 1, signature: "struct sbiret sbi_remote_sfence_vma(unsigned long hart_mask, unsigned long hart_mask_base, unsigned long start_addr, unsigned long size)",
+      argumentsList: [{ register: "a0", name: "hart_mask", value: "0b1110", note: "harts 1·2·3" }, { register: "a1", name: "hart_mask_base", value: "0", note: "from hart 0" }, { register: "a2", name: "start_addr", value: "0x400000", note: "virtual addr." }, { register: "a3", name: "size", value: "0x1000", note: "one page" }],
+      success: { error: 0, value: null, meaning: "remote fence requested on target harts", handler: "Sends IPIs to the target harts so that each executes SFENCE.VMA over the range 0x400000–0x400FFF." },
+      failure: { overrides: { a0: { value: "0b1", note: "hart 8" }, a1: { value: "8", note: "from hart 8" } }, error: -3, value: null, meaning: "a nonexistent hart is among the targets", handler: "The target hart list includes hart 8, which does not exist, so it returns SBI_ERR_INVALID_PARAM." } },
+    { key: "hart_start", name: "sbi_hart_start", shortName: "hart_start", extensionId: 0x48534d, functionId: 0, signature: "struct sbiret sbi_hart_start(unsigned long hartid, unsigned long start_addr, unsigned long opaque)",
+      argumentsList: [{ register: "a0", name: "hartid", value: "2", note: "hart 2" }, { register: "a1", name: "start_addr", value: "0x80201000", note: "physical addr." }, { register: "a2", name: "opaque", value: "0x80c00000", note: "passed in a1" }],
+      success: { error: 0, value: null, meaning: "hart 2 goes STOPPED → START_PENDING → STARTED", handler: "Moves hart 2 to START_PENDING, wakes it, and sends it to 0x80201000 in S-mode. Hart 2 starts with a0=2, a1=0x80c00000." },
+      failure: { overrides: {}, error: -6, value: null, meaning: "hart 2 is already running", handler: "Hart 2 is already in the STARTED state, so it returns SBI_ERR_ALREADY_AVAILABLE." } },
+    { key: "hart_get_status", name: "sbi_hart_get_status", shortName: "get_status", extensionId: 0x48534d, functionId: 2, signature: "struct sbiret sbi_hart_get_status(unsigned long hartid)",
+      argumentsList: [{ register: "a0", name: "hartid", value: "3", note: "hart 3" }],
+      success: { error: 0, value: "1", meaning: "1 = STOPPED", handler: "Returns hart 3's HSM state number. 0=STARTED, 1=STOPPED, 2=START_PENDING …" },
+      failure: { overrides: { a0: { value: "99", note: "hart 99" } }, error: -3, value: null, meaning: "no such hart ID", handler: "Hart 99 is not a valid hartid, so it returns SBI_ERR_INVALID_PARAM." } },
+    { key: "system_reset", name: "sbi_system_reset", shortName: "system_reset", extensionId: 0x53525354, functionId: 0, signature: "struct sbiret sbi_system_reset(uint32_t reset_type, uint32_t reset_reason)",
+      argumentsList: [{ register: "a0", name: "reset_type", value: "0", note: "0=shutdown" }, { register: "a1", name: "reset_reason", value: "0", note: "no reason" }],
+      success: { error: null, value: null, meaning: "does not return on success", handler: "Powers off the system (reset_type 0=Shutdown, 1=Cold reboot, 2=Warm reboot). On success, the instruction after the ecall is never executed." },
+      failure: { overrides: { a0: { value: "3", note: "reserved value" } }, error: -3, value: null, meaning: "reset_type 3 is in the reserved range", handler: "0x00000003–0xEFFFFFFF are reserved reset_type values, so it returns SBI_ERR_INVALID_PARAM." } },
+    { key: "debug_console_write", name: "sbi_debug_console_write", shortName: "console_write", extensionId: 0x4442434e, functionId: 0, signature: "struct sbiret sbi_debug_console_write(unsigned long num_bytes, unsigned long base_addr_lo, unsigned long base_addr_hi)",
+      argumentsList: [{ register: "a0", name: "num_bytes", value: "14", note: "\"Hello, RISC-V\\n\"" }, { register: "a1", name: "base_addr_lo", value: "0x80c01000", note: "phys. addr. low" }, { register: "a2", name: "base_addr_hi", value: "0", note: "phys. addr. high" }],
+      success: { error: 0, value: "14", meaning: "all 14 bytes were written", handler: "Sends the 14 bytes at physical address 0x80c01000 to the console (UART). Because the call is non-blocking and may write only part of the data, it returns the number of bytes written in a1." },
+      failure: { overrides: {}, error: -4, value: null, meaning: "console writes are not permitted", handler: "The firmware has blocked console writes from this S-mode software, so it returns SBI_ERR_DENIED." } },
+  ];
+  const ARGUMENT_REGISTERS = ["a0", "a1", "a2", "a3", "a4", "a5"];
+
+  const selectElement = document.getElementById("sbi-function");
+  const registerGrid = document.getElementById("sbi-registers");
+  const assemblyElement = document.getElementById("sbi-assembly");
+  const signatureElement = document.getElementById("sbi-signature");
+  const descriptionElement = document.getElementById("sbi-description");
+  const canvas = document.getElementById("sbi-canvas");
+  let currentFunction = FUNCTIONS[0];
+  let currentCase = "success";
+  let progress = 0;
+  let isRunning = false;
+  let reachedNodeIndex = -1;
+
+  FUNCTIONS.forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.key;
+    option.textContent = item.name;
+    selectElement.appendChild(option);
+  });
+
+  /** Reads the EID bytes from the most significant end and, if all are printable characters, shows them as an ASCII name. */
+  function extensionIdAsText(extensionId) {
+    const characters = [];
+    for (let byteIndex = MAXIMUM_EXTENSION_ID_BYTES - 1; byteIndex >= 0; byteIndex -= 1) {
+      const byteValue = Math.floor(extensionId / Math.pow(2, BITS_PER_BYTE * byteIndex)) & BYTE_MASK;
+      if (byteValue === 0 && characters.length === 0) continue;
+      if (byteValue < PRINTABLE_FIRST || byteValue > PRINTABLE_LAST) return null;
+      characters.push(String.fromCharCode(byteValue));
+    }
+    if (characters.length < 2) return null;
+    return characters.join("");
+  }
+
+  function hexText(value) {
+    return "0x" + value.toString(16);
+  }
+
+  /** Builds the argument list actually loaded, according to the normal/error case. */
+  function effectiveArguments() {
+    const isFailure = currentCase === "failure" && currentFunction.failure;
+    return currentFunction.argumentsList.map((argument) => {
+      const override = isFailure ? currentFunction.failure.overrides[argument.register] : null;
+      if (override) return Object.assign({}, argument, override, { isChanged: true });
+      return argument;
+    });
+  }
+  function currentOutcome() {
+    if (currentCase === "failure" && currentFunction.failure) return currentFunction.failure;
+    return currentFunction.success;
+  }
+
+  function renderStatic() {
+    const extensionText = extensionIdAsText(currentFunction.extensionId);
+    const argumentsList = effectiveArguments();
+    signatureElement.textContent = currentFunction.signature;
+    const cells = [];
+    cells.push({ register: "a7", value: hexText(currentFunction.extensionId), note: extensionText ? "EID \"" + extensionText + "\"" : "EID (Base)", isUsed: true, isChanged: false });
+    cells.push({ register: "a6", value: String(currentFunction.functionId), note: "FID", isUsed: true, isChanged: false });
+    ARGUMENT_REGISTERS.forEach((register) => {
+      const argument = argumentsList.find((item) => item.register === register);
+      if (argument) cells.push({ register, value: argument.value, note: argument.name, isUsed: true, isChanged: Boolean(argument.isChanged) });
+      else cells.push({ register, value: "—", note: "unused", isUsed: false, isChanged: false });
+    });
+    registerGrid.innerHTML = cells.map((cell) => {
+      const classNames = ["cell"];
+      if (!cell.isUsed) classNames.push("zero");
+      if (cell.isChanged) classNames.push("changed");
+      return '<div class="' + classNames.join(" ") + '"><div class="cell-name"><span>' + cell.register + '</span></div><div class="cell-value">' + cell.value + '</div><div class="cell-name"><span>' + cell.note + "</span></div></div>";
+    }).join("");
+
+    const lines = [];
+    lines.push("# " + currentFunction.name);
+    lines.push("li   a7, " + hexText(currentFunction.extensionId) + (extensionText ? "    # EID \"" + extensionText + "\"" : "    # EID: Base extension"));
+    lines.push("li   a6, " + currentFunction.functionId + "             # FID");
+    argumentsList.forEach((argument) => lines.push("li   " + argument.register + ", " + argument.value + "    # " + argument.name));
+    lines.push("ecall");
+    if (currentOutcome().error === null) lines.push("# On success, control never returns here");
+    else lines.push("bnez a0, sbi_error        # a0 = error");
+    assemblyElement.innerHTML = Riscv.highlightAssembly(lines.join("\n"));
+
+    document.getElementById("sbi-extension-readout").textContent = hexText(currentFunction.extensionId) + (extensionText ? " \"" + extensionText + "\"" : "");
+    document.getElementById("sbi-function-readout").textContent = String(currentFunction.functionId);
+    document.getElementById("sbi-case").querySelector('[data-value="failure"]').disabled = !currentFunction.failure;
+  }
+
+  // The body font (Pretendard) draws an x between digits like a multiplication sign, so hexadecimal is wrapped in a monospace font
+  const HEXADECIMAL_PATTERN = /0x[0-9A-Fa-f]+(?:–0x[0-9A-Fa-f]+)?/g;
+  function monospaceHexadecimal(text) {
+    return text.replace(HEXADECIMAL_PATTERN, (match) => "<code>" + match + "</code>");
+  }
+
+  function nodeList() {
+    const outcome = currentOutcome();
+    const extensionText = extensionIdAsText(currentFunction.extensionId);
+    const nodes = [
+      { lane: 0, xFraction: 0.1, title: "Set up args", detail: "a7·a6·a0–a5",
+        text: "<b>① Set up arguments.</b> The kernel fills in <code>a7</code>=<code>" + hexText(currentFunction.extensionId) + "</code>" + (extensionText ? " (\"" + extensionText + "\")" : " (Base)") + ", <code>a6</code>=" + currentFunction.functionId + ", and the arguments, then executes <code>ecall</code>." },
+      { lane: 1, xFraction: 0.3, title: "Trap entry", detail: "mcause=" + ENVIRONMENT_CALL_FROM_SUPERVISOR,
+        text: "<b>② Trap to M-mode.</b> An ecall in S-mode traps to M-mode. <code>mcause</code>=" + ENVIRONMENT_CALL_FROM_SUPERVISOR + " (Environment call from S-mode), <code>mepc</code>=the ecall address. OpenSBI's trap handler saves the registers." },
+      { lane: 1, xFraction: 0.5, title: "Find ext.", detail: "a7=EID",
+        text: "<b>③ Find the extension.</b> OpenSBI uses the value in <code>a7</code> to find a registered extension and <code>a6</code> to pick the function. Had the EID or FID not existed, it would return SBI_ERR_NOT_SUPPORTED (−2) right here." },
+      { lane: 1, xFraction: 0.7, title: "Run func.", detail: currentFunction.shortName,
+        text: "<b>④ Handling " + currentFunction.name + ".</b> " + monospaceHexadecimal(outcome.handler) },
+    ];
+    if (outcome.error === null) return nodes;
+    const errorName = ERROR_NAMES[String(outcome.error)] || String(outcome.error);
+    const valueText = outcome.value === null ? "undefined" : outcome.value;
+    nodes.push({ lane: 0, xFraction: 0.9, title: "Return", detail: "a0=" + outcome.error,
+      text: "<b>⑤ Return.</b> <code>mepc</code> is advanced by 4 to point at the instruction after the ecall, followed by <code>mret</code>. The kernel receives <code>a0</code>=" + outcome.error + " (" + errorName + ") and <code>a1</code>=" + monospaceHexadecimal(valueText) + ". " + monospaceHexadecimal(outcome.meaning) + "." });
+    return nodes;
+  }
+
+  function nodeBoxWidth(width) {
+    return Math.min(118, width * 0.18);
+  }
+  // On narrow screens, pull the center coordinates inward so the boxes at both ends are not clipped by the canvas
+  function nodePosition(node, width, height) {
+    const laneHeight = height / 2;
+    const halfBox = nodeBoxWidth(width) / 2 + 6;
+    return { x: book.clamp(width * node.xFraction, halfBox, width - halfBox), y: laneHeight * node.lane + laneHeight / 2 + 6 };
+  }
+
+  function draw(context, width, height, colors) {
+    const laneHeight = height / 2;
+    const isNarrow = width < 520;
+    const labels = ["S-mode · Kernel", "M-mode · OpenSBI"];
+    const laneColors = [colors.violetSoft, colors.surface];
+    labels.forEach((label, laneIndex) => {
+      context.fillStyle = laneColors[laneIndex];
+      book.roundedRectangle(context, 4, 4 + laneIndex * laneHeight, width - 8, laneHeight - 8, 10);
+      context.fill();
+      book.drawText(context, label, 12, 16 + laneIndex * laneHeight, { size: 11, bold: true, color: laneIndex === 0 ? colors.violet : colors.dim });
+    });
+    const nodes = nodeList();
+    const positions = nodes.map((node) => nodePosition(node, width, height));
+    context.strokeStyle = colors.border;
+    context.lineWidth = 2;
+    context.setLineDash([5, 5]);
+    context.beginPath();
+    positions.forEach((position, index) => { if (index === 0) context.moveTo(position.x, position.y); else context.lineTo(position.x, position.y); });
+    context.stroke();
+    context.setLineDash([]);
+    const boxWidth = nodeBoxWidth(width);
+    const boxHeight = isNarrow ? 40 : 46;
+    nodes.forEach((node, index) => {
+      const position = positions[index];
+      const isReached = index <= reachedNodeIndex;
+      context.fillStyle = colors.elevated;
+      book.roundedRectangle(context, position.x - boxWidth / 2, position.y - boxHeight / 2, boxWidth, boxHeight, 8);
+      context.fill();
+      if (isReached) {
+        context.fillStyle = colors.goldSoft;
+        context.fill();
+      }
+      context.strokeStyle = isReached ? colors.gold : colors.border;
+      context.lineWidth = isReached ? 2 : 1;
+      context.stroke();
+      book.drawText(context, node.title, position.x, position.y - (isNarrow ? 7 : 8), { size: isNarrow ? 10.5 : 13, bold: true, color: colors.text, align: "center" });
+      book.drawText(context, node.detail, position.x, position.y + (isNarrow ? 9 : 11), { size: isNarrow ? 9 : 11, color: colors.dim, align: "center", mono: true });
+    });
+    if (isRunning || reachedNodeIndex >= 0) {
+      const segmentIndex = Math.min(Math.floor(progress), positions.length - 2);
+      const fraction = Math.min(1, progress - segmentIndex);
+      const from = positions[Math.max(0, segmentIndex)];
+      const to = positions[Math.min(positions.length - 1, segmentIndex + 1)];
+      const dotX = book.linearInterpolate(from.x, to.x, book.easeInOut(fraction));
+      const dotY = book.linearInterpolate(from.y, to.y, book.easeInOut(fraction));
+      context.fillStyle = colors.gold;
+      context.beginPath();
+      context.arc(dotX, dotY, 7, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  const canvasController = book.createCanvas(canvas, draw, { aspectRatio: 0.3, minimumHeight: 190, maximumHeight: 250 });
+
+  function updateDescription() {
+    const nodes = nodeList();
+    if (reachedNodeIndex < 0) {
+      descriptionElement.innerHTML = "Press <b>Execute ecall</b> to see, step by step, how the call goes from S-mode to M-mode and back.";
+      return;
+    }
+    descriptionElement.innerHTML = nodes[Math.min(reachedNodeIndex, nodes.length - 1)].text;
+  }
+
+  function updateResultReadout() {
+    const outcome = currentOutcome();
+    const nodes = nodeList();
+    const isFinished = reachedNodeIndex >= nodes.length - 1;
+    const errorElement = document.getElementById("sbi-error-readout");
+    const valueElement = document.getElementById("sbi-value-readout");
+    if (!isFinished) { errorElement.textContent = "—"; valueElement.textContent = "—"; return; }
+    if (outcome.error === null) { errorElement.textContent = "No return"; valueElement.textContent = "—"; return; }
+    errorElement.innerHTML = String(outcome.error) + '<br><span style="font-size:11.5px;font-weight:600">' + (ERROR_NAMES[String(outcome.error)] || "") + "</span>";
+    valueElement.textContent = outcome.value === null ? "undefined" : outcome.value;
+  }
+
+  function resetRun() {
+    isRunning = false;
+    progress = 0;
+    reachedNodeIndex = -1;
+    updateDescription();
+    updateResultReadout();
+    canvasController.redraw();
+  }
+
+  book.animationLoop(canvas, (deltaSeconds) => {
+    if (!isRunning) return;
+    const lastIndex = nodeList().length - 1;
+    progress = Math.min(lastIndex, progress + deltaSeconds / SECONDS_PER_SEGMENT);
+    const reached = Math.floor(progress + 0.0001);
+    if (reached !== reachedNodeIndex) {
+      reachedNodeIndex = reached;
+      updateDescription();
+      updateResultReadout();
+    }
+    if (progress >= lastIndex) isRunning = false;
+    canvasController.redraw();
+  });
+
+  selectElement.addEventListener("change", () => {
+    currentFunction = FUNCTIONS.find((item) => item.key === selectElement.value);
+    if (!currentFunction.failure) caseControl.set("success");
+    renderStatic();
+    resetRun();
+  });
+  const caseControl = book.segmented("sbi-case", (value) => {
+    currentCase = value;
+    if (!currentFunction) return;
+    renderStatic();
+    resetRun();
+  });
+  document.getElementById("sbi-run").addEventListener("click", () => {
+    progress = 0;
+    reachedNodeIndex = 0;
+    isRunning = true;
+    updateDescription();
+    updateResultReadout();
+  });
+  document.getElementById("sbi-reset").addEventListener("click", resetRun);
+  renderStatic();
+  resetRun();
+})();
+
+/* ---------------------------------------------------------------------------
+   PLIC vs. AIA comparison animation: steps through how the same “single device interrupt”
+   reaches a hart along three different paths, counting the MMIO and CSR accesses the hart makes.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const SECONDS_PER_PHASE = 1.5;
+  const NARROW_WIDTH = 520;
+  const PLIC_CONTEXT_NUMBER = 3;
+  const PLIC_CLAIM_BASE_OFFSET = 0x200004;
+  const PLIC_CONTEXT_STRIDE = 0x1000;
+  const claimOffsetText = "0x" + (PLIC_CLAIM_BASE_OFFSET + PLIC_CONTEXT_STRIDE * PLIC_CONTEXT_NUMBER).toString(16);
+
+  // For each mode: the text for the device, controller, and hart boxes, and the list of phases
+  const MODES = {
+    plic: {
+      device: ["UART", "source 10", "wired IRQ"],
+      controller: ["PLIC", "IP[10] · priority 3", "threshold 0 · claim"],
+      hartInput: ["EIP line", "sip.SEIP"],
+      hartCore: ["Handler", "hart 1 · S"],
+      linkStyle: ["wire", "wire"],
+      phases: [
+        { path: ["deviceOut", "controllerIn"], label: "IRQ line", highlight: "controller", counts: {},
+          text: "<b>① Raise the line.</b> The UART raises its interrupt line. The PLIC gateway forwards one request to the core, and the core sets pending bit IP[10] to 1." },
+        { path: ["controllerOut", "hartInput"], label: "EIP", highlight: "hartInput", counts: {},
+          text: "<b>② Deliver to the context.</b> Source 10's priority (3) exceeds the threshold (0) of context " + PLIC_CONTEXT_NUMBER + " (S-mode on hart 1), and its enable bit is set. When the PLIC raises that context's <b>EIP line</b>, hart 1's <code>sip.SEIP</code> becomes 1 and an S-mode external interrupt trap occurs." },
+        { path: ["hartCore", "controllerOut"], label: "MMIO read", highlight: "controller", counts: { memoryMappedAccess: 1 },
+          text: "<b>③ claim.</b> The handler does not know which device called. So it <b>reads via MMIO</b> the PLIC's claim register (<code>base + " + claimOffsetText + "</code> = <code>0x200004 + 0x1000 × " + PLIC_CONTEXT_NUMBER + "</code>). It is a slow read that crosses the bus and waits for an answer." },
+        { path: ["controllerOut", "hartCore"], label: "ID 10", highlight: "hartCore", counts: {},
+          text: "<b>④ Get the ID.</b> The PLIC returns ID 10, the highest-priority pending interrupt, and atomically clears IP[10]. The handler calls the UART driver associated with ID 10." },
+        { path: ["hartCore", "controllerOut"], label: "complete write", highlight: "controller", counts: { memoryMappedAccess: 1 },
+          text: "<b>⑤ complete.</b> When handling is done, the handler <b>writes 10 via MMIO</b> to the same address to signal completion. The gateway accepts the next request from source 10 only after it receives this signal. In total, the hart made 2 MMIO accesses." },
+      ],
+    },
+    aplic: {
+      device: ["UART", "source 10", "wired IRQ"],
+      controller: ["APLIC", "DM=1 (MSI mode)", "target: hart 1, EIID 10"],
+      hartInput: ["IMSIC S file", "eip · eie"],
+      hartCore: ["Handler", "hart 1 · S"],
+      linkStyle: ["wire", "message"],
+      phases: [
+        { path: ["deviceOut", "controllerIn"], label: "IRQ line", highlight: "controller", counts: {},
+          text: "<b>① Raise the line.</b> The UART's line goes into source 10 of the APLIC. This APLIC domain is configured with <code>domaincfg.DM</code>=1, that is, <b>MSI delivery mode</b>." },
+        { path: ["controllerOut", "hartInput"], label: "MSI write", highlight: "hartInput", counts: { messageWrite: 1 },
+          text: "<b>② Convert to an MSI and send.</b> Following source 10's target register, the APLIC selects hart 1 and identity (EIID) 10 and issues <b>a single memory write</b>. The destination is <code>seteipnum_le</code> at offset <code>0x000</code> of the S interrupt-file page in hart 1's IMSIC, and the value is 10." },
+        { path: ["hartInput", "hartCore"], label: "eip[10]=1", highlight: "hartCore", counts: {},
+          text: "<b>③ Pending bit.</b> The IMSIC sets eip[10] in the S file to 1. Since eie[10] is also set, hart 1's SEIP goes up and a trap occurs." },
+        { path: ["hartCore", "hartInput"], label: "csrrw stopei", highlight: "hartInput", counts: { csrAccess: 1 },
+          text: "<b>④ Get the identity.</b> With a single <code>csrrw a0, stopei, zero</code>, the handler reads the highest-priority identity (10, in bits 26:16) and clears its pending bit. This is a <b>CSR access</b> inside the hart, not an MMIO access across the bus." },
+        { path: ["hartCore", "hartCore"], label: "handle", highlight: "hartCore", counts: {},
+          text: "<b>⑤ Done.</b> The UART driver finishes its work. The IMSIC has no complete step. The hart made 0 MMIO accesses and 1 CSR access." },
+      ],
+    },
+    pcie: {
+      device: ["NVMe", "PCIe device", "MSI only"],
+      controller: ["IOMMU", "Interconnect", "MSI addr. check"],
+      hartInput: ["IMSIC S file", "eip · eie"],
+      hartCore: ["Handler", "hart 1 · S"],
+      linkStyle: ["message", "message"],
+      phases: [
+        { path: ["deviceOut", "controllerIn"], label: "DMA write", highlight: "controller", counts: { messageWrite: 1 },
+          text: "<b>① MSI write.</b> A PCIe device has no interrupt wire. It issues a <b>memory write</b> of the MSI data (identity 42) to a preconfigured MSI address." },
+        { path: ["controllerOut", "hartInput"], label: "seteipnum_le ← 42", highlight: "hartInput", counts: {},
+          text: "<b>② Arrival.</b> The write passes through the IOMMU (which, if present, also checks and translates the MSI address) and the interconnect, and arrives with value 42 at <code>seteipnum_le</code> in the S file of hart 1's IMSIC. If each device is assigned a different identity, the handler never needs to ask the device anything." },
+        { path: ["hartInput", "hartCore"], label: "eip[42]=1", highlight: "hartCore", counts: {},
+          text: "<b>③ Pending bit.</b> eip[42] becomes 1, SEIP goes up, and a trap occurs." },
+        { path: ["hartCore", "hartInput"], label: "csrrw stopei", highlight: "hartInput", counts: { csrAccess: 1 },
+          text: "<b>④ Get the identity.</b> <code>csrrw a0, stopei, zero</code> receives identity 42 and clears the pending bit." },
+        { path: ["hartCore", "hartCore"], label: "handle", highlight: "hartCore", counts: {},
+          text: "<b>⑤ Done.</b> From device to hart, neither a wire nor the PLIC was involved. When a device is handed to a virtual machine, the same write can be sent to a guest interrupt file, delivering the interrupt to the guest without hypervisor intervention (Chapter 21)." },
+      ],
+    },
+  };
+
+  const canvas = document.getElementById("interrupt-canvas");
+  const descriptionElement = document.getElementById("interrupt-description");
+  let modeKey = "plic";
+  let phaseIndex = -1;
+  let phaseProgress = 0;
+  let isPlaying = false;
+  let shouldContinue = false;
+
+  function computeLayout(width, height) {
+    const top = height * 0.1;
+    const boxHeight = height * 0.8;
+    const device = { x: width * 0.02, y: height * 0.3, width: width * 0.22, height: height * 0.4 };
+    const controller = { x: width * 0.33, y: top, width: width * 0.28, height: boxHeight };
+    const hart = { x: width * 0.69, y: top, width: width * 0.29, height: boxHeight };
+    const hartInput = { x: hart.x + 6, y: hart.y + boxHeight * 0.1, width: hart.width - 12, height: boxHeight * 0.34 };
+    const hartCore = { x: hart.x + 6, y: hart.y + boxHeight * 0.56, width: hart.width - 12, height: boxHeight * 0.34 };
+    const anchors = {
+      deviceOut: { x: device.x + device.width, y: device.y + device.height / 2 },
+      controllerIn: { x: controller.x, y: device.y + device.height / 2 },
+      controllerOut: { x: controller.x + controller.width, y: hartInput.y + hartInput.height / 2 },
+      hartInput: { x: hartInput.x, y: hartInput.y + hartInput.height / 2 },
+      hartCore: { x: hartCore.x + hartCore.width / 2, y: hartCore.y + hartCore.height / 2 },
+    };
+    return { device, controller, hart, hartInput, hartCore, anchors, isNarrow: width < NARROW_WIDTH };
+  }
+
+  function drawBox(context, box, lines, isHighlighted, fillColor, colors, isNarrow) {
+    context.fillStyle = colors.elevated;
+    book.roundedRectangle(context, box.x, box.y, box.width, box.height, 9);
+    context.fill();
+    context.fillStyle = fillColor;
+    context.fill();
+    context.strokeStyle = isHighlighted ? colors.gold : colors.border;
+    context.lineWidth = isHighlighted ? 2.6 : 1.2;
+    context.stroke();
+    const lineGap = isNarrow ? 14 : 18;
+    const startY = box.y + box.height / 2 - ((lines.length - 1) * lineGap) / 2;
+    lines.forEach((line, index) => {
+      book.drawText(context, line, box.x + box.width / 2, startY + index * lineGap, { size: index === 0 ? (isNarrow ? 11.5 : 14) : (isNarrow ? 9.5 : 12), bold: index === 0, color: index === 0 ? colors.text : colors.dim, align: "center" });
+    });
+  }
+
+  function drawLink(context, from, to, style, colors) {
+    context.save();
+    context.strokeStyle = style === "wire" ? colors.accent : colors.gold;
+    context.lineWidth = style === "wire" ? 3 : 2;
+    if (style !== "wire") context.setLineDash([6, 5]);
+    context.beginPath();
+    context.moveTo(from.x, from.y);
+    context.lineTo(to.x, to.y);
+    context.stroke();
+    context.restore();
+  }
+
+  function draw(context, width, height, colors) {
+    const layout = computeLayout(width, height);
+    const mode = MODES[modeKey];
+    const phase = phaseIndex >= 0 ? mode.phases[phaseIndex] : null;
+    const highlight = phase ? phase.highlight : "";
+    drawLink(context, layout.anchors.deviceOut, layout.anchors.controllerIn, mode.linkStyle[0], colors);
+    drawLink(context, layout.anchors.controllerOut, layout.anchors.hartInput, mode.linkStyle[1], colors);
+    drawBox(context, layout.device, mode.device, highlight === "device", colors.surface, colors, layout.isNarrow);
+    drawBox(context, layout.controller, mode.controller, highlight === "controller", modeKey === "plic" ? colors.accentSoft : colors.tealSoft, colors, layout.isNarrow);
+    context.fillStyle = colors.surface;
+    book.roundedRectangle(context, layout.hart.x, layout.hart.y, layout.hart.width, layout.hart.height, 10);
+    context.fill();
+    context.strokeStyle = colors.border;
+    context.lineWidth = 1;
+    context.stroke();
+    drawBox(context, layout.hartInput, mode.hartInput, highlight === "hartInput", modeKey === "plic" ? colors.violetSoft : colors.goldSoft, colors, layout.isNarrow);
+    drawBox(context, layout.hartCore, mode.hartCore, highlight === "hartCore", colors.violetSoft, colors, layout.isNarrow);
+    book.drawText(context, "hart 1", layout.hart.x + layout.hart.width / 2, layout.hart.y + layout.hart.height * 0.5, { size: layout.isNarrow ? 9.5 : 11, color: colors.faint, align: "center" });
+    book.drawText(context, "wire = solid · memory write = dashed", 8, height - 10, { size: layout.isNarrow ? 9.5 : 11, color: colors.faint });
+
+    if (phase) {
+      const from = layout.anchors[phase.path[0]];
+      const to = layout.anchors[phase.path[1]];
+      const fraction = book.easeInOut(phaseProgress);
+      const dotX = book.linearInterpolate(from.x, to.x, fraction);
+      const dotY = book.linearInterpolate(from.y, to.y, fraction);
+      context.fillStyle = colors.gold;
+      context.beginPath();
+      context.arc(dotX, dotY, layout.isNarrow ? 6 : 8, 0, Math.PI * 2);
+      context.fill();
+      const labelSize = layout.isNarrow ? 9.5 : 12;
+      context.font = "700 " + labelSize + "px " + colors.mono;
+      const labelWidth = context.measureText(phase.label).width + 10;
+      const labelX = book.clamp(dotX, labelWidth / 2 + 2, width - labelWidth / 2 - 2);
+      const labelY = Math.max(12, dotY - 18);
+      context.fillStyle = colors.background;
+      book.roundedRectangle(context, labelX - labelWidth / 2, labelY - 9, labelWidth, 18, 5);
+      context.fill();
+      context.strokeStyle = colors.gold;
+      context.lineWidth = 1;
+      context.stroke();
+      book.drawText(context, phase.label, labelX, labelY, { size: labelSize, bold: true, color: colors.gold, align: "center", mono: true });
+    }
+  }
+
+  const canvasController = book.createCanvas(canvas, draw, { aspectRatio: 0.42, minimumHeight: 230, maximumHeight: 330 });
+
+  function totals() {
+    const sums = { memoryMappedAccess: 0, messageWrite: 0, csrAccess: 0 };
+    MODES[modeKey].phases.forEach((phase, index) => {
+      if (index > phaseIndex) return;
+      Object.keys(sums).forEach((name) => { sums[name] += phase.counts[name] || 0; });
+    });
+    return sums;
+  }
+
+  function renderText() {
+    const mode = MODES[modeKey];
+    if (phaseIndex < 0) descriptionElement.innerHTML = "Press <b>Raise interrupt</b> to see, in five phases, how one device interrupt reaches the hart's handler. You can also go slowly with <b>One step</b>.";
+    else descriptionElement.innerHTML = mode.phases[phaseIndex].text;
+    const sums = totals();
+    document.getElementById("interrupt-phase-readout").textContent = (phaseIndex + 1) + " / " + mode.phases.length;
+    document.getElementById("interrupt-mmio-readout").textContent = String(sums.memoryMappedAccess);
+    document.getElementById("interrupt-write-readout").textContent = String(sums.messageWrite);
+    document.getElementById("interrupt-csr-readout").textContent = String(sums.csrAccess);
+  }
+
+  function startPhase(index) {
+    phaseIndex = index;
+    phaseProgress = 0;
+    isPlaying = true;
+    renderText();
+  }
+
+  function reset() {
+    phaseIndex = -1;
+    phaseProgress = 0;
+    isPlaying = false;
+    shouldContinue = false;
+    renderText();
+    canvasController.redraw();
+  }
+
+  book.animationLoop(canvas, (deltaSeconds) => {
+    if (!isPlaying) return;
+    phaseProgress = Math.min(1, phaseProgress + deltaSeconds / SECONDS_PER_PHASE);
+    if (phaseProgress >= 1) {
+      isPlaying = false;
+      const isLastPhase = phaseIndex >= MODES[modeKey].phases.length - 1;
+      if (shouldContinue && !isLastPhase) startPhase(phaseIndex + 1);
+      else shouldContinue = false;
+    }
+    canvasController.redraw();
+  });
+
+  book.segmented("interrupt-mode", (value) => { modeKey = value; reset(); });
+  document.getElementById("interrupt-fire").addEventListener("click", () => {
+    shouldContinue = true;
+    startPhase(0);
+  });
+  document.getElementById("interrupt-step").addEventListener("click", () => {
+    shouldContinue = false;
+    const nextIndex = phaseIndex + 1;
+    if (nextIndex >= MODES[modeKey].phases.length) { reset(); return; }
+    startPhase(nextIndex);
+  });
+  document.getElementById("interrupt-reset").addEventListener("click", reset);
+  reset();
+})();
+
+/* ---------------------------------------------------------------------------
+   Debug Module simulator: the debugger reads and writes DM registers over the DMI to
+   halt the hart, read and write registers with an abstract command (Access Register), and resume it.
+   Register numbers and bit positions follow the RISC-V Debug Specification v1.0.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const DMI_ADDRESS = { data0: 0x04, data1: 0x05, dmcontrol: 0x10, dmstatus: 0x11, abstractcs: 0x16, command: 0x17 };
+  const HALT_REQUEST_BIT = 0x80000000;
+  const RESUME_REQUEST_BIT = 0x40000000;
+  const DEBUG_MODULE_ACTIVE_BIT = 0x1;
+  const DMSTATUS_RUNNING = 0x00000c83;   // allrunning·anyrunning·authenticated, version=3(1.0)
+  const DMSTATUS_HALTED = 0x00000383;    // allhalted·anyhalted·authenticated, version=3
+  const DMSTATUS_RESUMED = 0x00030c83;   // running state above + allresumeack·anyresumeack
+  const ABSTRACTCS_IDLE = 0x02000002;    // progbufsize=2, datacount=2, busy=0, cmderr=0
+  const COMMAND_ERROR_SHIFT = 8;
+  const COMMAND_ERROR_HALT_RESUME = 4;
+  const COMMAND_ERROR_CLEAR_VALUE = 0x00000700; // cmderr is a write-1-to-clear (W1C) field
+  const ACCESS_REGISTER_SIZE_SHIFT = 20;
+  const ACCESS_REGISTER_TRANSFER_BIT = 1 << 17;
+  const ACCESS_REGISTER_WRITE_BIT = 1 << 16;
+  const SIZE_32_BITS = 2;
+  const SIZE_64_BITS = 3;
+  const GENERAL_REGISTER_BASE = 0x1000;
+  const DCSR_DEBUG_VERSION_1_0 = 4 << 28;
+  const DCSR_CAUSE_SHIFT = 6;
+  const DCSR_CAUSE_HALT_REQUEST = 3;
+  const PRIVILEGE_SUPERVISOR = 1;
+  const PROGRAM_ADDRESSES = [0x80200100, 0x80200104, 0x80200108];
+  const INSTRUCTIONS_PER_SECOND = 2;
+  const WRITE_VALUE = 42n;
+  const LOW_WORD_MASK = 0xffffffffn;
+  const LINK_HIGHLIGHT_MILLISECONDS = 900;
+  const MAXIMUM_LOG_LINES = 16;
+
+  const REGISTER_CHOICES = {
+    a0: { regno: GENERAL_REGISTER_BASE + 10, size: SIZE_64_BITS, label: "a0 (x10)" },
+    sp: { regno: GENERAL_REGISTER_BASE + 2, size: SIZE_64_BITS, label: "sp (x2)" },
+    ra: { regno: GENERAL_REGISTER_BASE + 1, size: SIZE_64_BITS, label: "ra (x1)" },
+    dpc: { regno: 0x7b1, size: SIZE_64_BITS, label: "dpc (CSR 0x7b1)" },
+    dcsr: { regno: 0x7b0, size: SIZE_32_BITS, label: "dcsr (CSR 0x7b0)" },
+  };
+
+  const logElement = document.getElementById("debug-log");
+  const commandFieldElement = document.getElementById("debug-command-field");
+  let state = null;
+  let selectedRegister = "a0";
+  let instructionTimer = 0;
+  const highlightTimers = {};
+
+  function freshState() {
+    return {
+      isHalted: false, programIndex: 0,
+      registers: { a0: 0n, sp: 0x3fffffe9d0n, ra: 0x80200040n },
+      dpc: null, dcsr: null,
+      dmcontrol: DEBUG_MODULE_ACTIVE_BIT, dmstatus: DMSTATUS_RUNNING, abstractcs: ABSTRACTCS_IDLE,
+      command: null, data0: 0, data1: 0, transactionCount: 0, logLines: [],
+    };
+  }
+
+  function hex32(value) {
+    return "0x" + (value >>> 0).toString(16).padStart(8, "0");
+  }
+  function hex64(value) {
+    return "0x" + BigInt.asUintN(64, value).toString(16).padStart(16, "0");
+  }
+
+  function highlight(elementIds) {
+    elementIds.forEach((id) => {
+      const element = document.getElementById(id);
+      if (!element) return;
+      element.classList.add("is-active");
+      clearTimeout(highlightTimers[id]);
+      highlightTimers[id] = setTimeout(() => element.classList.remove("is-active"), LINK_HIGHLIGHT_MILLISECONDS);
+    });
+  }
+
+  function addLog(text) {
+    state.logLines.push(text);
+    if (state.logLines.length > MAXIMUM_LOG_LINES) state.logLines.shift();
+  }
+  // Log one DMI write/read and briefly light up the connecting lines
+  function dmiWrite(registerName, value, note) {
+    state.transactionCount += 1;
+    state[registerName] = value;
+    addLog("→ DMI write " + registerName.padEnd(10) + "(0x" + DMI_ADDRESS[registerName].toString(16).padStart(2, "0") + ") ← " + hex32(value) + (note ? "   " + note : ""));
+    highlight(["debug-sim-link-jtag", "debug-sim-link-dmi", "debug-sim-dtm", "debug-sim-module"]);
+  }
+  function dmiRead(registerName, note) {
+    state.transactionCount += 1;
+    const value = state[registerName];
+    addLog("← DMI read  " + registerName.padEnd(10) + "(0x" + DMI_ADDRESS[registerName].toString(16).padStart(2, "0") + ") → " + hex32(value) + (note ? "   " + note : ""));
+    highlight(["debug-sim-link-jtag", "debug-sim-link-dmi", "debug-sim-dtm", "debug-sim-module"]);
+    return value;
+  }
+
+  function commandWord(regno, size, isWrite) {
+    let word = (size << ACCESS_REGISTER_SIZE_SHIFT) | ACCESS_REGISTER_TRANSFER_BIT | regno;
+    if (isWrite) word |= ACCESS_REGISTER_WRITE_BIT;
+    return word >>> 0;
+  }
+
+  function readRegisterValue(name) {
+    if (name === "dpc") return state.dpc;
+    if (name === "dcsr") return BigInt(state.dcsr);
+    return state.registers[name];
+  }
+
+  function halt() {
+    if (state.isHalted) { addLog("# The hart is already halted"); render(); return; }
+    dmiWrite("dmcontrol", (HALT_REQUEST_BIT | DEBUG_MODULE_ACTIVE_BIT) >>> 0, "haltreq=1, dmactive=1");
+    state.isHalted = true;
+    state.dpc = BigInt(PROGRAM_ADDRESSES[state.programIndex]);
+    state.dcsr = (DCSR_DEBUG_VERSION_1_0 | (DCSR_CAUSE_HALT_REQUEST << DCSR_CAUSE_SHIFT) | PRIVILEGE_SUPERVISOR) >>> 0;
+    state.dmstatus = DMSTATUS_HALTED;
+    highlight(["debug-sim-link-hart", "debug-sim-hart"]);
+    dmiRead("dmstatus", "allhalted=1 → halt confirmed");
+    dmiWrite("dmcontrol", DEBUG_MODULE_ACTIVE_BIT, "haltreq=0 (deassert request)");
+    addLog("# Hart entered Debug Mode: dpc=" + hex64(state.dpc) + ", dcsr.cause=3(haltreq), prv=1(S)");
+    render();
+  }
+
+  function resume() {
+    if (!state.isHalted) { addLog("# The hart is already running"); render(); return; }
+    dmiWrite("dmcontrol", (RESUME_REQUEST_BIT | DEBUG_MODULE_ACTIVE_BIT) >>> 0, "resumereq=1, dmactive=1");
+    state.isHalted = false;
+    state.programIndex = PROGRAM_ADDRESSES.indexOf(Number(state.dpc));
+    state.dmstatus = DMSTATUS_RESUMED;
+    highlight(["debug-sim-link-hart", "debug-sim-hart"]);
+    dmiRead("dmstatus", "allresumeack=1, allrunning=1");
+    addLog("# Execution continues from the dpc address");
+    render();
+  }
+
+  function clearCommandErrorIfNeeded() {
+    const commandError = (state.abstractcs >>> COMMAND_ERROR_SHIFT) & 0x7;
+    if (commandError === 0) return;
+    dmiWrite("abstractcs", COMMAND_ERROR_CLEAR_VALUE, "clear cmderr (W1C)");
+    state.abstractcs = ABSTRACTCS_IDLE;
+  }
+
+  function readSelectedRegister() {
+    clearCommandErrorIfNeeded();
+    const choice = REGISTER_CHOICES[selectedRegister];
+    const word = commandWord(choice.regno, choice.size, false);
+    dmiWrite("command", word, "Access Register: read " + choice.label);
+    if (!state.isHalted) {
+      // Assume this DM does not support register access on a running hart (optional in the spec)
+      state.abstractcs = (ABSTRACTCS_IDLE | (COMMAND_ERROR_HALT_RESUME << COMMAND_ERROR_SHIFT)) >>> 0;
+      dmiRead("abstractcs", "busy=0, cmderr=4 (halt/resume) — must halt first");
+      render();
+      return;
+    }
+    highlight(["debug-sim-link-hart"]);
+    const value = readRegisterValue(selectedRegister);
+    state.data0 = Number(value & LOW_WORD_MASK);
+    state.data1 = choice.size === SIZE_64_BITS ? Number((BigInt.asUintN(64, value) >> 32n) & LOW_WORD_MASK) : state.data1;
+    dmiRead("abstractcs", "busy=0, cmderr=0 → success");
+    dmiRead("data0", "low 32 bits");
+    if (choice.size === SIZE_64_BITS) dmiRead("data1", "high 32 bits");
+    const shownValue = choice.size === SIZE_64_BITS ? hex64(value) : hex32(Number(value));
+    let note = "";
+    if (selectedRegister === "dcsr") note = " (debugver=4, cause=" + ((state.dcsr >>> DCSR_CAUSE_SHIFT) & 0x7) + ", prv=" + (state.dcsr & 0x3) + ")";
+    addLog("# " + choice.label + " = " + shownValue + note);
+    render();
+  }
+
+  function writeArgumentRegister() {
+    clearCommandErrorIfNeeded();
+    const choice = REGISTER_CHOICES.a0;
+    dmiWrite("data0", Number(WRITE_VALUE), "value to write, low");
+    dmiWrite("data1", 0, "value to write, high");
+    const word = commandWord(choice.regno, choice.size, true);
+    dmiWrite("command", word, "Access Register: write a0 (write=1)");
+    if (!state.isHalted) {
+      state.abstractcs = (ABSTRACTCS_IDLE | (COMMAND_ERROR_HALT_RESUME << COMMAND_ERROR_SHIFT)) >>> 0;
+      dmiRead("abstractcs", "busy=0, cmderr=4 (halt/resume) — must halt first");
+      render();
+      return;
+    }
+    highlight(["debug-sim-link-hart"]);
+    state.registers.a0 = WRITE_VALUE;
+    dmiRead("abstractcs", "busy=0, cmderr=0 → a0 = 42");
+    render();
+  }
+
+  function renderCommandField() {
+    if (state.command === null) {
+      commandFieldElement.innerHTML = '<div class="sim-note plain" style="border:0;background:none;padding:6px 0 0">No abstract command has been written yet. Press Read register or Write to see the 32-bit value written to the <code>command</code> register broken down field by field.</div>';
+      return;
+    }
+    const word = state.command >>> 0;
+    const fields = [
+      { name: "cmdtype", high: 31, low: 24, className: "function" },
+      { name: "0", high: 23, low: 23, className: "plain" },
+      { name: "aarsize", high: 22, low: 20, className: "immediate" },
+      { name: "aarpostincrement", high: 19, low: 19, className: "plain" },
+      { name: "postexec", high: 18, low: 18, className: "plain" },
+      { name: "transfer", high: 17, low: 17, className: "immediate" },
+      { name: "write", high: 16, low: 16, className: "immediate" },
+      { name: "regno", high: 15, low: 0, className: "register" },
+    ];
+    const html = fields.map((field) => {
+      const width = field.high - field.low + 1;
+      const value = (word >>> field.low) & ((2 ** width) - 1);
+      let valueText = String(value);
+      if (field.name === "regno") valueText = "0x" + value.toString(16);
+      const rangeText = field.high === field.low ? "<span>" + field.high + "</span>" : "<span>" + field.high + "</span><span>" + field.low + "</span>";
+      return '<div class="field ' + field.className + '" style="flex-grow:' + width + '" title="' + field.name + '"><div class="range">' + rangeText + '</div><div class="name">' + field.name + '</div><div class="value">' + valueText + "</div></div>";
+    }).join("");
+    commandFieldElement.innerHTML = '<div style="font-size:13px;color:var(--text-dim);margin-top:10px">Last command value <code>' + hex32(word) + "</code></div><div class=\"bitfield\">" + html + "</div>";
+  }
+
+  function render() {
+    const setText = (id, text) => { document.getElementById(id).textContent = text; };
+    setText("debug-sim-dmcontrol", "dmcontrol  " + hex32(state.dmcontrol));
+    setText("debug-sim-dmstatus", "dmstatus   " + hex32(state.dmstatus));
+    setText("debug-sim-abstractcs", "abstractcs " + hex32(state.abstractcs));
+    setText("debug-sim-command", "command    " + (state.command === null ? "—" : hex32(state.command)));
+    setText("debug-sim-data0", "data0      " + hex32(state.data0));
+    setText("debug-sim-data1", "data1      " + hex32(state.data1));
+    const stateElement = document.getElementById("debug-sim-hart-state");
+    stateElement.textContent = state.isHalted ? "Debug Mode" : "Running";
+    stateElement.setAttribute("class", state.isHalted ? "t-warn" : "t-ok");
+    setText("debug-sim-hart-pc", state.isHalted ? "pc halted" : "pc " + hex32(PROGRAM_ADDRESSES[state.programIndex]));
+    setText("debug-sim-hart-a0", "a0 = " + state.registers.a0.toString());
+    setText("debug-sim-hart-dpc", "dpc " + (state.dpc === null ? "—" : hex32(Number(state.dpc))));
+    setText("debug-sim-hart-dcsr", "dcsr.cause " + (state.dcsr === null ? "—" : String((state.dcsr >>> DCSR_CAUSE_SHIFT) & 0x7)));
+    setText("debug-state-readout", state.isHalted ? "Halted" : "Running");
+    setText("debug-halted-readout", String((state.dmstatus >>> 9) & 1));
+    setText("debug-cmderr-readout", String((state.abstractcs >>> COMMAND_ERROR_SHIFT) & 0x7));
+    setText("debug-transaction-readout", String(state.transactionCount));
+    logElement.textContent = state.logLines.join("\n");
+    logElement.scrollTop = logElement.scrollHeight;
+    renderCommandField();
+  }
+
+  function initialize() {
+    state = freshState();
+    addLog("# Debugger attached: activate the DM and check its status");
+    dmiWrite("dmcontrol", DEBUG_MODULE_ACTIVE_BIT, "dmactive=1");
+    dmiRead("dmstatus", "version=3(1.0), authenticated=1, allrunning=1");
+    render();
+  }
+
+  // While the hart is running, it slowly loops over a tiny program (addi a0, a0, 1 → nop → j)
+  book.animationLoop(document.getElementById("debug-sim"), (deltaSeconds) => {
+    if (!state || state.isHalted) return;
+    instructionTimer += deltaSeconds;
+    if (instructionTimer < 1 / INSTRUCTIONS_PER_SECOND) return;
+    instructionTimer = 0;
+    if (state.programIndex === 0) state.registers.a0 += 1n;
+    state.programIndex = (state.programIndex + 1) % PROGRAM_ADDRESSES.length;
+    document.getElementById("debug-sim-hart-pc").textContent = "pc " + hex32(PROGRAM_ADDRESSES[state.programIndex]);
+    document.getElementById("debug-sim-hart-a0").textContent = "a0 = " + state.registers.a0.toString();
+  });
+
+  book.segmented("debug-register", (value) => { selectedRegister = value; });
+  document.getElementById("debug-halt").addEventListener("click", halt);
+  document.getElementById("debug-resume").addEventListener("click", resume);
+  document.getElementById("debug-read").addEventListener("click", readSelectedRegister);
+  document.getElementById("debug-write").addEventListener("click", writeArgumentRegister);
+  document.getElementById("debug-reset").addEventListener("click", initialize);
+  initialize();
+})();
+</script>
+</body>
+</html>

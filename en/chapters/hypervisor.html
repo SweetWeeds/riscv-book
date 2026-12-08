@@ -1,0 +1,1572 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>21 The H Extension: Hypervisor · RISC-V Book</title>
+<meta name="description" content="How the RISC-V H extension v1.0 runs guest operating systems directly on hardware. HS, VS, and VU modes and the V bit, VS CSR substitution, two-stage address translation with vsatp and hgatp and its cost, guest-page faults, trap delegation, and HLV, HSV, and HFENCE, explored with figures and simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* Figure 21-9: light up the world-switch steps one after another */
+  .world-switch-glow { fill: var(--accent-2); opacity: 0; animation: world-switch-glow 6s linear infinite; }
+  @keyframes world-switch-glow { 0% { opacity: 0; } 4% { opacity: 0.42; } 14% { opacity: 0.42; } 20% { opacity: 0; } 100% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .world-switch-glow { animation: none; opacity: 0; } }
+
+  /* Mode lanes of the trap-routing simulator */
+  .trap-lane { fill: var(--surface); stroke: var(--border); stroke-width: 1; transition: fill 0.25s; }
+  .trap-lane.is-virtual { fill: var(--violet-soft); }
+  .trap-lane.is-origin { stroke: var(--violet); stroke-width: 2; }
+  .trap-lane.is-handler { fill: var(--accent-2-soft); stroke: var(--accent-2); stroke-width: 2.4; }
+  .trap-controls select { max-width: 100%; }
+  .sim .scroll-x { overflow-x: auto; }
+  .delegation-boxes { display: flex; flex-direction: column; gap: 6px; }
+  .delegation-boxes .read-only-note { font-size: 12.5px; color: var(--bad); font-weight: 600; }
+  .trap-write-list { margin: 6px 0 0; padding-left: 1.2em; font-size: 14.5px; }
+  .trap-write-list li { margin: 2px 0; }
+
+  /* CSR substitution explorer */
+  .csr-access-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-family: var(--mono); font-size: 15px; margin-bottom: 18px; }
+  .csr-access-line .instruction-chip { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--canvas-bg); }
+  .csr-access-line .flow-arrow { color: var(--accent-2); font-weight: 800; }
+  .csr-access-line .target-chip { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; font-family: var(--mono); font-size: 14px; }
+  .csr-access-line .target-chip.is-exception { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+  .csr-banks { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .csr-banks { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .csr-banks h4 { margin: 0 0 8px; font-size: 14px; color: var(--text-dim); }
+  .csr-banks .cell-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
+  .csr-banks .cell { cursor: pointer; }
+  .cell.is-exception { background: var(--bad-soft); border-color: var(--bad); }
+  .cell.is-ignored { opacity: 0.45; }
+  .csr-selector .segmented { max-width: 100%; }
+</style>
+</head>
+<body data-chapter="hypervisor">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 21</div>
+    <h1>The H Extension: Hypervisor</h1>
+    <p class="lead">A single cloud server runs dozens of operating systems at once. Each of them believes it owns the machine: it swaps page tables, disables interrupts, and executes privileged instructions. <strong>The H extension is an extension of the privileged architecture that lets such guest operating systems run directly on the hardware, mostly without trapping.</strong> It rests on two ideas: a fake S-mode just for guests (VS-mode) together with the duplicate CSRs that mode uses, and two-stage address translation, which translates guest physical addresses one more time.</p>
+    <ul class="objectives">
+      <li>Explain the cost of classic trap-and-emulate virtualization and how the H extension eliminates it.</li>
+      <li>Draw the relationship between the V bit and the HS, VS, and VU modes.</li>
+      <li>Know the rule by which accesses to <code>sstatus</code>, <code>sepc</code>, and <code>satp</code> are redirected to <code>vsstatus</code>, <code>vsepc</code>, and <code>vsatp</code> when V=1.</li>
+      <li>Understand two-stage translation through VS-stage (vsatp) and G-stage (hgatp), and the 16 KiB root table of Sv39x4.</li>
+      <li>Derive for yourself the worst-case memory access count of a nested page walk, <code>n·m + n + m</code>.</li>
+      <li>Follow guest-page faults, virtual-instruction exceptions, and the M→HS→VS trap delegation path.</li>
+      <li>Know HLV, HLVX, HSV, HFENCE.VVMA, and HFENCE.GVMA, the world-switch sequence, and guest interrupt injection.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html" target="_blank" rel="noopener">Privileged · "H" Extension v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Privileged · CSR Listing</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/aia/v1.0/IMSIC.html" target="_blank" rel="noopener">AIA v1.0 · IMSIC</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-virtualization">
+    <h2>Why Hardware Virtualization?</h2>
+    <p>The oldest way to build a virtual machine is <span class="term">trap-and-emulate</span>. Run the guest operating system in the low-privilege U-mode, and every time the guest executes a privileged instruction (<code>csrw satp</code>, <code>sret</code>, <code>sfence.vma</code> …) an illegal-instruction exception hands control to the hypervisor. The hypervisor decodes that instruction, applies the result to fake registers it keeps for the guest, and returns to the guest. The conditions for a “virtualizable architecture” that Popek and Goldberg laid out in 1974 are precisely the conditions under which this approach works.</p>
+    <p>The base RISC-V privileged architecture was designed to make this approach easy: there are only a few privileged instructions, and all of them reliably trap. But <b>each trap costs hundreds of cycles</b>, and a guest kernel performs privileged operations far more often than you might think. Virtual memory is the biggest problem. The hardware cannot use the page tables the guest has written as they are, so the hypervisor must watch the guest's page tables, build a separate <span class="term">shadow page table</span> filled with real addresses, and keep the two in sync at all times.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 360" role="img" aria-label="Comparison of classic trap-and-emulate and the H extension approach">
+        <defs>
+          <marker id="why-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <marker id="why-arrow-line" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="why-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+        </defs>
+        <!-- Left: the classic approach -->
+        <g transform="translate(10,10)">
+          <rect width="410" height="338" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+          <text x="205" y="28" text-anchor="middle" class="t t-bold">① Classic: trap-and-emulate</text>
+          <rect x="20" y="46" width="250" height="44" rx="9" class="f-elev"/>
+          <text x="145" y="73" text-anchor="middle" class="t">Guest app</text><text x="258" y="73" text-anchor="end" class="t-faint">U</text>
+          <rect x="20" y="102" width="250" height="56" rx="9" class="f-violet-soft"/>
+          <text x="145" y="124" text-anchor="middle" class="t t-bold">Guest OS</text>
+          <text x="145" y="145" text-anchor="middle" class="t-faint">Demoted, runs in U-mode</text>
+          <text x="258" y="124" text-anchor="end" class="t-faint">U</text>
+          <rect x="20" y="190" width="250" height="62" rx="9" class="f-gold-soft"/>
+          <text x="145" y="214" text-anchor="middle" class="t t-bold">Hypervisor</text>
+          <text x="145" y="236" text-anchor="middle" class="t-faint">Emulation · shadow page tables</text>
+          <text x="258" y="214" text-anchor="end" class="t-faint">S</text>
+          <rect x="20" y="266" width="250" height="40" rx="9" class="f-surface"/>
+          <text x="145" y="291" text-anchor="middle" class="t">Firmware (M)</text>
+          <path d="M296 128 V184" class="s-bad flow-dash" marker-end="url(#why-arrow-bad)"/>
+          <text x="304" y="162" class="t-bad" style="font-size:13px">trap</text>
+          <path d="M356 186 V132" class="s-line s-dashed" marker-end="url(#why-arrow-line)"/>
+          <text x="364" y="162" class="t-dim">return</text>
+          <text x="205" y="330" text-anchor="middle" class="t-dim">csrw satp · sret · page-table writes … all trap</text>
+        </g>
+        <!-- Right: the H extension -->
+        <g transform="translate(440,10)">
+          <rect width="410" height="338" rx="14" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+          <text x="205" y="28" text-anchor="middle" class="t t-bold">② H extension: hardware support</text>
+          <rect x="20" y="46" width="250" height="44" rx="9" class="f-elev"/>
+          <text x="145" y="73" text-anchor="middle" class="t">Guest app</text><text x="258" y="73" text-anchor="end" class="t-faint">VU</text>
+          <rect x="20" y="102" width="250" height="56" rx="9" class="f-violet-soft"/>
+          <text x="145" y="124" text-anchor="middle" class="t t-bold">Guest OS</text>
+          <text x="145" y="145" text-anchor="middle" class="t-faint">Manages its own CSRs directly</text>
+          <text x="258" y="124" text-anchor="end" class="t-faint">VS</text>
+          <rect x="300" y="108" width="92" height="42" rx="8" class="f-teal-soft"/>
+          <text x="346" y="134" text-anchor="middle" class="t-mono">vsatp</text>
+          <path d="M272 129 H296" class="s-ok flow-dash" marker-end="url(#why-arrow-ok)"/>
+          <text x="346" y="170" text-anchor="middle" class="t-ok" style="font-size:13px">no trap</text>
+          <rect x="20" y="190" width="250" height="62" rx="9" class="f-gold-soft"/>
+          <text x="145" y="214" text-anchor="middle" class="t t-bold">Hypervisor</text>
+          <text x="145" y="236" text-anchor="middle" class="t-faint">G-stage tables · handles rare traps</text>
+          <text x="258" y="214" text-anchor="end" class="t-faint">HS</text>
+          <path d="M145 160 V186" class="s-line s-dashed" marker-end="url(#why-arrow-line)"/>
+          <rect x="20" y="266" width="250" height="40" rx="9" class="f-surface"/>
+          <text x="145" y="291" text-anchor="middle" class="t">Firmware (M)</text>
+          <text x="205" y="330" text-anchor="middle" class="t-dim">Traps only on guest-page faults · virtual instr.</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 21-1.</b> Two approaches to virtualization. On the left, the guest OS is demoted to U-mode, so every privileged operation causes a trap (red arrow). On the right, with the H extension, the guest OS runs in VS-mode and modifies its own CSRs (<code>vsatp</code> and so on) directly without trapping; the hypervisor steps in only when it truly has to.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Approach</th><th>Where the guest OS runs</th><th>Memory virtualization</th><th>Typical cost</th></tr></thead>
+      <tbody>
+        <tr><td><b>Trap-and-emulate</b></td><td>U-mode (demoted)</td><td>Shadow page tables</td><td>A trap on every privileged instruction and page-table update</td></tr>
+        <tr><td><b>Para-virtualization</b></td><td>U-mode + modified kernel</td><td>Page-table requests via hypercalls</td><td>The guest kernel must be modified</td></tr>
+        <tr><td><b>H extension</b> (hardware support)</td><td>VS-mode</td><td>Two-stage address translation (vsatp + hgatp)</td><td>Longer page walks on TLB misses</td></tr>
+      </tbody>
+    </table></div>
+    <p>The H extension runs guest operating systems <b>unmodified</b> while drastically reducing the number of traps. The price is hardware complexity and the cost of two-stage page walks; later in this chapter we will count that cost precisely. To enable the H extension, the base must be RV32I or RV64I with 32 integer registers (an E base is not allowed), <code>mtval</code> must not be read-only zero, and page-based translation must be available (Sv32 on RV32, at least Sv39 on RV64). Bit 7 of <code>misa</code> (the letter H) indicates this extension.</p>
+    <div class="callout history"><strong>Ratification of the H extension</strong><p>H extension v1.0 was ratified at the end of 2021 together with several other extensions. Later, the RVA23 profile made H mandatory in the S-mode profile for application processors (RVA23S64), so hypervisor support has become a baseline for any general-purpose RISC-V chip that runs Linux (<a href="profiles.html">Chapter 23</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="modes">
+    <h2>The V Bit and the Five Modes</h2>
+    <p>The H extension does not insert a new privilege level. Instead, it adds one more bit to the hart, the <span class="term">virtualization mode</span> bit <b>V</b>. V is not visible as a CSR value; it is internal hart state that changes only on traps and trap returns. When V=1, the hart is currently running a guest and two-stage address translation is enabled. The original S-mode is renamed <b>HS-mode</b> (hypervisor-extended supervisor), and it is where a hypervisor, or an OS with hosting capabilities such as KVM, runs.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 400" role="img" aria-label="M, HS, U, VS, and VU modes divided by the V bit">
+        <defs>
+          <marker id="modes-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <marker id="modes-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+          <marker id="modes-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <path id="modes-path-guest-ecall" d="M635 254 V200"/>
+          <path id="modes-path-host-ecall" d="M225 254 V200"/>
+          <path id="modes-path-sbi" d="M225 128 V76"/>
+          <path id="modes-path-trap" d="M458 152 H404"/>
+          <path id="modes-path-return" d="M402 174 H456"/>
+        </defs>
+        <rect x="30" y="16" width="800" height="56" rx="12" class="f-surface"/>
+        <text x="430" y="40" text-anchor="middle" class="t t-bold">M-mode · firmware (OpenSBI, etc.)</text>
+        <text x="430" y="60" text-anchor="middle" class="t-faint">V = 0 · highest privilege · receives every trap not delegated</text>
+
+        <rect x="30" y="90" width="390" height="250" rx="14" fill="var(--surface)" opacity="0.6"/>
+        <text x="48" y="114" class="t-accent">V = 0</text>
+        <text x="404" y="114" text-anchor="end" class="t-faint">two-stage off</text>
+        <rect x="440" y="90" width="390" height="250" rx="14" fill="var(--violet-soft)"/>
+        <text x="458" y="114" class="t-violet">V = 1</text>
+        <text x="814" y="114" text-anchor="end" class="t-faint">two-stage on</text>
+
+        <rect x="50" y="130" width="350" height="66" rx="10" class="f-gold-soft"/>
+        <text x="225" y="157" text-anchor="middle" class="t t-bold">HS-mode · hypervisor</text>
+        <text x="225" y="180" text-anchor="middle" class="t-faint">nominal S · host OS (KVM, etc.)</text>
+        <rect x="50" y="256" width="350" height="64" rx="10" class="f-elev"/>
+        <text x="225" y="282" text-anchor="middle" class="t t-bold">U-mode · host processes</text>
+        <text x="225" y="304" text-anchor="middle" class="t-faint">nominal U · e.g. a VMM such as QEMU</text>
+
+        <rect x="460" y="130" width="350" height="66" rx="10" class="f-elev"/>
+        <text x="635" y="157" text-anchor="middle" class="t t-bold">VS-mode · guest kernel</text>
+        <text x="635" y="180" text-anchor="middle" class="t-faint">nominal S · uses the vs* CSRs</text>
+        <rect x="460" y="256" width="350" height="64" rx="10" class="f-elev"/>
+        <text x="635" y="282" text-anchor="middle" class="t t-bold">VU-mode · guest apps</text>
+        <text x="635" y="304" text-anchor="middle" class="t-faint">nominal U</text>
+
+        <use href="#modes-path-guest-ecall" class="s-gold flow-dash" marker-end="url(#modes-arrow-gold)"/>
+        <use href="#modes-path-host-ecall" class="s-gold flow-dash" marker-end="url(#modes-arrow-gold)"/>
+        <use href="#modes-path-sbi" class="s-gold flow-dash" marker-end="url(#modes-arrow-gold)"/>
+        <use href="#modes-path-trap" class="s-bad" marker-end="url(#modes-arrow-bad)"/>
+        <use href="#modes-path-return" class="s-ok" marker-end="url(#modes-arrow-ok)"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.4s" repeatCount="indefinite"><mpath href="#modes-path-guest-ecall"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-1.1s" repeatCount="indefinite"><mpath href="#modes-path-host-ecall"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite"><mpath href="#modes-path-sbi"/></animateMotion></circle>
+
+        <g transform="translate(30,364)">
+          <line x1="0" y1="0" x2="34" y2="0" class="s-bad"/><text x="42" y="5" class="t-dim">trap → HS (V ← 0)</text>
+          <line x1="230" y1="0" x2="264" y2="0" class="s-ok"/><text x="272" y="5" class="t-dim">SRET, hstatus.SPV = 1 (V ← 1)</text>
+          <line x1="540" y1="0" x2="574" y2="0" class="s-gold s-dashed"/><text x="582" y="5" class="t-dim">ecall (syscall · SBI call)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 21-2.</b> Privilege modes of the H extension. The left side (V=0) is the same M/S/U structure as without the H extension; the right side (V=1) holds the VS and VU modes for guests. A trap from a guest into HS sets V to 0, and when the hypervisor executes <code>sret</code> with <code>hstatus.SPV=1</code>, V becomes 1 and execution returns to the guest.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>V</th><th>Nominal privilege</th><th>Abbreviation</th><th>Name</th><th>Two-stage translation</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>U</td><td><b>U</b></td><td>User mode</td><td>Off</td></tr>
+        <tr><td>0</td><td>S</td><td><b>HS</b></td><td>Hypervisor-extended supervisor mode</td><td>Off</td></tr>
+        <tr><td>0</td><td>M</td><td><b>M</b></td><td>Machine mode</td><td>Off</td></tr>
+        <tr><td>1</td><td>U</td><td><b>VU</b></td><td>Virtual user mode</td><td>On</td></tr>
+        <tr><td>1</td><td>S</td><td><b>VS</b></td><td>Virtual supervisor mode</td><td>On</td></tr>
+      </tbody>
+    </table></div>
+    <p>Pay attention to the phrase <span class="term">nominal privilege</span>. The nominal privilege of VS-mode is S. That is why, inside a guest kernel, both <code>sret</code> and <code>csrr a0, sstatus</code> execute as usual. In terms of actual privilege the order is <b>M &gt; HS &gt; VS &gt; VU</b>, so HS is higher than VS. This ordering underlies the trap delegation rules we will see later.</p>
+    <div class="callout tip"><strong>Type 1 and type 2 hypervisors</strong><p>The specification has both in mind. In a type 1 hypervisor such as Xen, HS-mode itself is the hypervisor; in a type 2 hypervisor such as Linux KVM, an ordinary kernel runs in HS and also runs virtual machines. KVM keeps a virtual machine manager such as QEMU in U-mode and enters the V=1 world with <code>sret</code> only when it runs a guest. Because HS-mode behaves exactly like S-mode, an ordinary S-mode OS runs unmodified both in HS and as a VS guest.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="csrs">
+    <h2>Hypervisor CSRs and VS CSR Substitution</h2>
+    <p>The CSRs added by the H extension fall into two groups. One is the <b>hypervisor CSRs</b> (starting with <code>h</code>), used only by HS-mode, which determine how guests are handled. The other is the <b>VS CSRs</b> (starting with <code>vs</code>), guest-only copies that duplicate the ordinary S CSRs. The addresses reveal the pattern: if an S CSR is at <code>0x1xx</code>, its matching VS CSR is at <code>0x2xx</code>, and most hypervisor CSRs are at <code>0x6xx</code>.</p>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>CSR</th><th class="number">Address</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>hstatus</code></td><td class="number">0x600</td><td>Status register that controls and records guest execution (SPV, SPVP, GVA, VTSR …)</td></tr>
+        <tr><td><code>hedeleg</code></td><td class="number">0x602</td><td>Further delegates exceptions that reached HS down to VS</td></tr>
+        <tr><td><code>hideleg</code></td><td class="number">0x603</td><td>Further delegates interrupts that reached HS down to VS</td></tr>
+        <tr><td><code>hie</code></td><td class="number">0x604</td><td>Enable bits for VS-level interrupts and the guest external interrupt (SGEI)</td></tr>
+        <tr><td><code>hip</code></td><td class="number">0x644</td><td>Pending bits for the same interrupts</td></tr>
+        <tr><td><code>hvip</code></td><td class="number">0x645</td><td>Lets the hypervisor inject virtual interrupts into the guest</td></tr>
+        <tr><td><code>hcounteren</code></td><td class="number">0x606</td><td>Whether the guest may read cycle, time, instret, and so on</td></tr>
+        <tr><td><code>htimedelta</code></td><td class="number">0x605</td><td>The <code>time</code> the guest reads = real <code>time</code> + htimedelta</td></tr>
+        <tr><td><code>hgeie</code></td><td class="number">0x607</td><td>Guest external interrupt enables</td></tr>
+        <tr><td><code>hgeip</code></td><td class="number">0xE12</td><td>Guest external interrupt pending (read-only)</td></tr>
+        <tr><td><code>henvcfg</code></td><td class="number">0x60A</td><td>Execution environment configuration for V=1 (PBMTE, ADUE, STCE, CBZE …)</td></tr>
+        <tr><td><code>htval</code></td><td class="number">0x643</td><td>Written on a trap: guest physical address ≫ 2</td></tr>
+        <tr><td><code>htinst</code></td><td class="number">0x64A</td><td>Written on a trap: transformed instruction or pseudoinstruction value</td></tr>
+        <tr><td><code>hgatp</code></td><td class="number">0x680</td><td>MODE, VMID, and root PPN for G-stage translation</td></tr>
+      </tbody>
+    </table></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>VS CSR</th><th class="number">Address</th><th>Substitutes for S CSR</th><th class="number">S CSR address</th></tr></thead>
+      <tbody>
+        <tr><td><code>vsstatus</code></td><td class="number">0x200</td><td><code>sstatus</code></td><td class="number">0x100</td></tr>
+        <tr><td><code>vsie</code></td><td class="number">0x204</td><td><code>sie</code></td><td class="number">0x104</td></tr>
+        <tr><td><code>vstvec</code></td><td class="number">0x205</td><td><code>stvec</code></td><td class="number">0x105</td></tr>
+        <tr><td><code>vsscratch</code></td><td class="number">0x240</td><td><code>sscratch</code></td><td class="number">0x140</td></tr>
+        <tr><td><code>vsepc</code></td><td class="number">0x241</td><td><code>sepc</code></td><td class="number">0x141</td></tr>
+        <tr><td><code>vscause</code></td><td class="number">0x242</td><td><code>scause</code></td><td class="number">0x142</td></tr>
+        <tr><td><code>vstval</code></td><td class="number">0x243</td><td><code>stval</code></td><td class="number">0x143</td></tr>
+        <tr><td><code>vsip</code></td><td class="number">0x244</td><td><code>sip</code></td><td class="number">0x144</td></tr>
+        <tr><td><code>vstimecmp</code> (Sstc)</td><td class="number">0x24D</td><td><code>stimecmp</code></td><td class="number">0x14D</td></tr>
+        <tr><td><code>vsatp</code></td><td class="number">0x280</td><td><code>satp</code></td><td class="number">0x180</td></tr>
+      </tbody>
+    </table></div>
+    <p>M-mode also gains two CSRs: <code>mtval2</code> (<code>0x34B</code>), which holds a guest physical address, and <code>mtinst</code> (<code>0x34A</code>), which holds a transformed instruction. They play the same role on the M side that <code>htval</code> and <code>htinst</code> play in HS.</p>
+
+    <h3>The Substitution Rule</h3>
+    <p>This is the cleverest part of the H extension. When V=1 and the guest kernel executes <code>csrr a0, sepc</code> (address <code>0x141</code>), the hart reads <code>vsepc</code>, not <code>sepc</code>. The guest kernel believes it is in real S-mode and uses the usual address, but the hardware quietly routes the access to the guest's copy. Meanwhile, the real HS <code>sepc</code> keeps its value and has no effect on machine behavior.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="The V bit routing an S CSR address to a VS CSR">
+        <defs>
+          <marker id="substitution-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="substitution-arrow-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <rect x="16" y="110" width="214" height="80" rx="10" class="f-elev"/>
+        <text x="123" y="142" text-anchor="middle" class="t-mono" style="font-size:15px">csrr a0, sepc</text>
+        <text x="123" y="168" text-anchor="middle" class="t-faint">CSR address 0x141</text>
+        <path d="M232 150 H294" class="s-accent flow-dash" marker-end="url(#substitution-arrow)"/>
+        <polygon points="300,95 352,117 352,183 300,205" class="f-accent-soft"/>
+        <text x="326" y="156" text-anchor="middle" class="t-accent">V</text>
+        <text x="326" y="80" text-anchor="middle" class="t-dim">selected by V</text>
+        <path d="M326 86 V104" class="s-line"/>
+        <path d="M352 130 C 396 130 396 75 436 75" class="s-line s-dashed" marker-end="url(#substitution-arrow-faint)"/>
+        <text x="404" y="126" class="t-faint">V = 0</text>
+        <path d="M352 170 C 396 170 396 225 436 225" class="s-accent flow-dash" marker-end="url(#substitution-arrow)"/>
+        <text x="404" y="182" class="t-accent" style="font-size:13px">V = 1</text>
+        <!-- HS-level S CSRs -->
+        <rect x="440" y="14" width="404" height="122" rx="12" class="f-surface"/>
+        <text x="454" y="36" class="t-dim">HS-level S CSRs · used when V = 0</text>
+        <g class="t-mono" style="font-size:12px">
+          <rect x="452" y="48" width="72" height="30" rx="6" class="f-elev"/><text x="488" y="68" text-anchor="middle" class="t-mono" style="font-size:12px">sstatus</text>
+          <rect x="530" y="48" width="72" height="30" rx="6" class="f-elev"/><text x="566" y="68" text-anchor="middle" class="t-mono" style="font-size:12px">sie</text>
+          <rect x="608" y="48" width="72" height="30" rx="6" class="f-elev"/><text x="644" y="68" text-anchor="middle" class="t-mono" style="font-size:12px">stvec</text>
+          <rect x="686" y="48" width="72" height="30" rx="6" class="f-elev"/><text x="722" y="68" text-anchor="middle" class="t-mono" style="font-size:12px">sscratch</text>
+          <rect x="764" y="48" width="72" height="30" rx="6" class="f-surface-2"/><text x="800" y="68" text-anchor="middle" class="t-mono" style="font-size:12px">sepc</text>
+          <rect x="452" y="88" width="72" height="30" rx="6" class="f-elev"/><text x="488" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">scause</text>
+          <rect x="530" y="88" width="72" height="30" rx="6" class="f-elev"/><text x="566" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">stval</text>
+          <rect x="608" y="88" width="72" height="30" rx="6" class="f-elev"/><text x="644" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">sip</text>
+          <rect x="686" y="88" width="72" height="30" rx="6" class="f-elev"/><text x="722" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">satp</text>
+          <text x="800" y="108" text-anchor="middle" class="t-faint">…</text>
+        </g>
+        <!-- VS CSR -->
+        <rect x="440" y="164" width="404" height="122" rx="12" class="f-violet-soft"/>
+        <text x="454" y="186" class="t-dim">VS CSRs · used instead when V = 1</text>
+        <g>
+          <rect x="452" y="198" width="72" height="30" rx="6" class="f-elev"/><text x="488" y="218" text-anchor="middle" class="t-mono" style="font-size:12px">vsstatus</text>
+          <rect x="530" y="198" width="72" height="30" rx="6" class="f-elev"/><text x="566" y="218" text-anchor="middle" class="t-mono" style="font-size:12px">vsie</text>
+          <rect x="608" y="198" width="72" height="30" rx="6" class="f-elev"/><text x="644" y="218" text-anchor="middle" class="t-mono" style="font-size:12px">vstvec</text>
+          <rect x="686" y="198" width="72" height="30" rx="6" class="f-elev"/><text x="722" y="218" text-anchor="middle" class="t-mono" style="font-size:12px">vsscratch</text>
+          <rect x="764" y="198" width="72" height="30" rx="6" class="f-gold-soft blink-highlight"/><text x="800" y="218" text-anchor="middle" class="t-mono" style="font-size:12px">vsepc</text>
+          <rect x="452" y="238" width="72" height="30" rx="6" class="f-elev"/><text x="488" y="258" text-anchor="middle" class="t-mono" style="font-size:12px">vscause</text>
+          <rect x="530" y="238" width="72" height="30" rx="6" class="f-elev"/><text x="566" y="258" text-anchor="middle" class="t-mono" style="font-size:12px">vstval</text>
+          <rect x="608" y="238" width="72" height="30" rx="6" class="f-elev"/><text x="644" y="258" text-anchor="middle" class="t-mono" style="font-size:12px">vsip</text>
+          <rect x="686" y="238" width="72" height="30" rx="6" class="f-elev"/><text x="722" y="258" text-anchor="middle" class="t-mono" style="font-size:12px">vsatp</text>
+          <text x="800" y="258" text-anchor="middle" class="t-faint">…</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 21-3.</b> VS CSR substitution. The same instruction, <code>csrr a0, sepc</code>, is routed to <code>vsepc</code> (gold) when V=1. The guest cannot touch a VS CSR directly through its own address (<code>0x241</code>); doing so raises a virtual-instruction exception. Only M and HS can access the VS CSRs by name.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“When V=1, the VS CSRs substitute for the corresponding supervisor CSRs, taking over all functions of the usual supervisor CSRs except as specified otherwise. Instructions that normally read or modify a supervisor CSR shall instead access the corresponding VS CSR.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html" target="_blank" rel="noopener">Volume II, “H” Extension — Hypervisor and Virtual Supervisor CSRs</a> — VS copies exist only for CSRs that a trap writes automatically or that are used immediately after a trap or right before an SRET. Those are the ones software cannot swap in at exactly the right moment.</p></div>
+    <p>For that reason, not every S CSR has a counterpart. <code>senvcfg</code>, <code>scounteren</code>, and <code>scontext</code> have no VS copies, so the same registers remain in use even when V=1. The hypervisor must save and restore these CSRs by hand when it switches guests.</p>
+
+    <div class="sim" id="csr-substitution-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>CSR Substitution Explorer</h3></div>
+      <div class="sim-pad">
+        <div class="csr-access-line">
+          <span class="instruction-chip" id="csr-instruction-text">csrr a0, sepc</span>
+          <span class="flow-arrow">→</span>
+          <span class="target-chip" id="csr-target-text">sepc (0x141)</span>
+        </div>
+        <div class="csr-banks">
+          <div><h4>HS-level S CSRs</h4><div class="cell-grid" id="csr-supervisor-bank"></div></div>
+          <div><h4>VS CSR</h4><div class="cell-grid" id="csr-virtual-bank"></div></div>
+          <div><h4>Hypervisor CSRs</h4><div class="cell-grid" id="csr-hypervisor-bank"></div></div>
+        </div>
+      </div>
+      <div class="step-description" id="csr-description">Pick a CSR and toggle V.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Current mode</span><div class="segmented" id="csr-mode-segmented"><button data-value="0" class="on">HS-mode (V=0)</button><button data-value="1">VS-mode (V=1)</button></div></div>
+        <div class="control"><span>Hypervisor settings</span>
+          <label class="checkbox"><input type="checkbox" id="csr-vtvm-checkbox"> hstatus.VTVM = 1</label>
+          <label class="checkbox"><input type="checkbox" id="csr-stce-checkbox" checked> henvcfg.STCE = 1</label>
+        </div>
+        <div class="control wide csr-selector"><span>Instruction to execute: csrr a0, ___</span><div class="segmented" id="csr-name-segmented"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Address in the instruction</span><span class="value" id="csr-readout-requested">0x141</span></div>
+        <div class="stat"><span class="key">CSR actually accessed</span><span class="value" id="csr-readout-target">sepc</span></div>
+        <div class="stat"><span class="key">Result</span><span class="value" id="csr-readout-result">OK</span></div>
+      </div>
+      <div class="sim-note">Switch to V=1, pick <code>satp</code>, and turn on <code>hstatus.VTVM</code>. This is the switch a hypervisor uses when it wants to intercept the guest replacing its page tables. Also check what happens when you read <code>hgatp</code> or <code>vsstatus</code> by name with V=1, and why <code>senvcfg</code> is not redirected.</div>
+    </div>
+
+    <h3>hstatus at a Glance</h3>
+    <p><code>hstatus</code> does for guests what <code>mstatus</code> does for M-mode. The key fields are those the hardware records when a trap comes in (SPV, SPVP, GVA) and those that intercept specific guest operations (VTSR, VTW, VTVM).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 240" role="img" aria-label="RV64 hstatus bit layout">
+        <text x="20" y="22" class="t-faint">hstatus (HSXLEN = 64) · bits 63–23</text>
+        <g>
+          <rect x="20" y="44" width="200" height="48" class="f-surface"/><text x="120" y="73" text-anchor="middle" class="t-dim">WPRI</text>
+          <text x="24" y="38" class="t-faint">63</text><text x="216" y="38" text-anchor="end" class="t-faint">50</text>
+          <rect x="220" y="44" width="120" height="48" class="f-teal-soft"/><text x="280" y="73" text-anchor="middle" class="t-mono t-bold">HUPMM</text>
+          <text x="224" y="38" class="t-faint">49</text><text x="336" y="38" text-anchor="end" class="t-faint">48</text>
+          <rect x="340" y="44" width="200" height="48" class="f-surface"/><text x="440" y="73" text-anchor="middle" class="t-dim">WPRI</text>
+          <text x="344" y="38" class="t-faint">47</text><text x="536" y="38" text-anchor="end" class="t-faint">34</text>
+          <rect x="540" y="44" width="120" height="48" class="f-teal-soft"/><text x="600" y="73" text-anchor="middle" class="t-mono t-bold">VSXL</text>
+          <text x="544" y="38" class="t-faint">33</text><text x="656" y="38" text-anchor="end" class="t-faint">32</text>
+          <rect x="660" y="44" width="200" height="48" class="f-surface"/><text x="760" y="73" text-anchor="middle" class="t-dim">WPRI</text>
+          <text x="664" y="38" class="t-faint">31</text><text x="856" y="38" text-anchor="end" class="t-faint">23</text>
+        </g>
+        <text x="20" y="116" class="t-faint">bits 22–0</text>
+        <g>
+          <rect x="20" y="136" width="70" height="48" class="f-violet-soft"/><text x="55" y="165" text-anchor="middle" class="t-mono t-bold">VTSR</text><text x="55" y="130" text-anchor="middle" class="t-faint">22</text>
+          <rect x="90" y="136" width="70" height="48" class="f-violet-soft"/><text x="125" y="165" text-anchor="middle" class="t-mono t-bold">VTW</text><text x="125" y="130" text-anchor="middle" class="t-faint">21</text>
+          <rect x="160" y="136" width="70" height="48" class="f-violet-soft"/><text x="195" y="165" text-anchor="middle" class="t-mono t-bold">VTVM</text><text x="195" y="130" text-anchor="middle" class="t-faint">20</text>
+          <rect x="230" y="136" width="70" height="48" class="f-surface"/><text x="265" y="165" text-anchor="middle" class="t-dim">WPRI</text><text x="265" y="130" text-anchor="middle" class="t-faint">19:18</text>
+          <rect x="300" y="136" width="70" height="48" class="f-teal-soft"/><text x="335" y="165" text-anchor="middle" class="t-mono t-bold">VGEIN</text><text x="335" y="130" text-anchor="middle" class="t-faint">17:12</text>
+          <rect x="370" y="136" width="70" height="48" class="f-surface"/><text x="405" y="165" text-anchor="middle" class="t-dim">WPRI</text><text x="405" y="130" text-anchor="middle" class="t-faint">11:10</text>
+          <rect x="440" y="136" width="70" height="48" class="f-gold-soft"/><text x="475" y="165" text-anchor="middle" class="t-mono t-bold">HU</text><text x="475" y="130" text-anchor="middle" class="t-faint">9</text>
+          <rect x="510" y="136" width="70" height="48" class="f-accent-soft"/><text x="545" y="165" text-anchor="middle" class="t-mono t-bold">SPVP</text><text x="545" y="130" text-anchor="middle" class="t-faint">8</text>
+          <rect x="580" y="136" width="70" height="48" class="f-accent-soft"/><text x="615" y="165" text-anchor="middle" class="t-mono t-bold">SPV</text><text x="615" y="130" text-anchor="middle" class="t-faint">7</text>
+          <rect x="650" y="136" width="70" height="48" class="f-accent-soft"/><text x="685" y="165" text-anchor="middle" class="t-mono t-bold">GVA</text><text x="685" y="130" text-anchor="middle" class="t-faint">6</text>
+          <rect x="720" y="136" width="70" height="48" class="f-elev"/><text x="755" y="165" text-anchor="middle" class="t-mono t-bold">VSBE</text><text x="755" y="130" text-anchor="middle" class="t-faint">5</text>
+          <rect x="790" y="136" width="70" height="48" class="f-surface"/><text x="825" y="165" text-anchor="middle" class="t-dim">WPRI</text><text x="825" y="130" text-anchor="middle" class="t-faint">4:0</text>
+        </g>
+        <g transform="translate(20,212)">
+          <rect width="14" height="14" class="f-accent-soft"/><text x="20" y="12" class="t-dim">Written by HW on a trap</text>
+          <rect x="210" width="14" height="14" class="f-violet-soft"/><text x="230" y="12" class="t-dim">Intercept VS-mode ops</text>
+          <rect x="410" width="14" height="14" class="f-gold-soft"/><text x="430" y="12" class="t-dim">HLV/HSV from U-mode</text>
+          <rect x="620" width="14" height="14" class="f-teal-soft"/><text x="640" y="12" class="t-dim">Int. select · width · masking</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 21-4.</b> The bit layout of <code>hstatus</code> on RV64 (Figure 2 in the specification). When HSXLEN=32, VSXL and HUPMM do not exist and the remaining fields are in the same positions.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Field</th><th>Bits</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><b>SPV</b></td><td>7</td><td>Records the previous V on a trap into HS. An SRET with V=0 sets V ← SPV.</td></tr>
+        <tr><td><b>SPVP</b></td><td>8</td><td>On a trap from V=1, records the previous nominal privilege (VS=1, VU=0). Determines the privilege with which HLV/HSV access guest memory.</td></tr>
+        <tr><td><b>GVA</b></td><td>6</td><td>1 if the trap wrote a guest virtual address to <code>stval</code>.</td></tr>
+        <tr><td><b>VSBE</b></td><td>5</td><td>Endianness of VS-mode memory accesses (0 = little).</td></tr>
+        <tr><td><b>HU</b></td><td>9</td><td>If 1, HLV, HLVX, and HSV may also be used in U-mode.</td></tr>
+        <tr><td><b>VGEIN</b></td><td>17:12</td><td>Number of the guest external interrupt to route to the VS external interrupt (0 = none).</td></tr>
+        <tr><td><b>VTVM · VTW · VTSR</b></td><td>20 · 21 · 22</td><td>Intercept VS-mode satp accesses and SFENCE.VMA / WFI / SRET with a virtual-instruction exception. The counterparts of TVM, TW, and TSR in <code>mstatus</code>.</td></tr>
+        <tr><td><b>VSXL</b></td><td>33:32</td><td>XLEN of VS-mode (same encoding as misa.MXL).</td></tr>
+        <tr><td><b>HUPMM</b></td><td>49:48</td><td>Pointer masking for U-mode HLV/HSV (Ssnpm).</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="two-stage">
+    <h2>Two-Stage Address Translation: VS-Stage and G-Stage</h2>
+    <p>Memory virtualization is the second pillar of the H extension. When V=1, every memory access is translated <b>twice</b>. The first stage, <span class="term">VS-stage</span>, is an ordinary Sv39/Sv48 page table that the guest kernel manages through <code>vsatp</code>; it translates a guest virtual address (GVA) into a <span class="term">guest physical address</span><span class="english">(GPA)</span>. The second stage, <span class="term">G-stage</span>, is managed by the hypervisor through <code>hgatp</code> and translates the GPA into a real <span class="term">supervisor physical address</span><span class="english">(SPA)</span>. The guest does not even know that G-stage exists. That is why shadow page tables are no longer needed.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="A guest virtual address passing through VS-stage and G-stage to become a physical address">
+        <defs>
+          <marker id="two-stage-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="two-stage-arrow-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <text x="430" y="30" text-anchor="middle" class="t-dim">With V = 1, every memory access goes through two stages</text>
+        <rect x="16" y="60" width="120" height="76" rx="10" class="f-elev"/>
+        <text x="76" y="92" text-anchor="middle" class="t t-bold">GVA</text><text x="76" y="114" text-anchor="middle" class="t-faint">guest virtual</text>
+        <path d="M138 98 H174" class="s-accent flow-dash" marker-end="url(#two-stage-arrow)"/>
+        <rect x="180" y="60" width="160" height="76" rx="10" class="f-violet-soft"/>
+        <text x="260" y="86" text-anchor="middle" class="t t-bold">VS-stage</text><text x="260" y="107" text-anchor="middle" class="t-faint">guest page table</text><text x="260" y="124" text-anchor="middle" class="t-faint">pointed to by vsatp</text>
+        <path d="M342 98 H374" class="s-accent flow-dash" marker-end="url(#two-stage-arrow)"/>
+        <rect x="380" y="60" width="120" height="76" rx="10" class="f-elev"/>
+        <text x="440" y="92" text-anchor="middle" class="t t-bold">GPA</text><text x="440" y="114" text-anchor="middle" class="t-faint">guest physical</text>
+        <path d="M502 98 H534" class="s-accent flow-dash" marker-end="url(#two-stage-arrow)"/>
+        <rect x="540" y="60" width="160" height="76" rx="10" class="f-gold-soft"/>
+        <text x="620" y="86" text-anchor="middle" class="t t-bold">G-stage</text><text x="620" y="107" text-anchor="middle" class="t-faint">hypervisor table</text><text x="620" y="124" text-anchor="middle" class="t-faint">pointed to by hgatp</text>
+        <path d="M702 98 H734" class="s-accent flow-dash" marker-end="url(#two-stage-arrow)"/>
+        <rect x="740" y="60" width="104" height="76" rx="10" class="f-ok-soft"/>
+        <text x="792" y="92" text-anchor="middle" class="t t-bold">SPA</text><text x="792" y="114" text-anchor="middle" class="t-faint">real physical</text>
+        <line x1="76" y1="147" x2="792" y2="147" stroke="var(--border)" stroke-width="2" stroke-dasharray="3 5"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3.2s" begin="-0.6s" repeatCount="indefinite" path="M76 147 H792"/></circle>
+        <text x="260" y="172" text-anchor="middle" class="t-violet" style="font-size:13px">managed by guest OS</text>
+        <text x="620" y="172" text-anchor="middle" class="t-gold" style="font-size:13px">managed by hypervisor</text>
+        <path d="M260 180 V206 H620 V186" class="s-line s-dashed" marker-end="url(#two-stage-arrow-faint)"/>
+        <text x="440" y="228" text-anchor="middle" class="t-dim">Each VS-stage page-table read (its address is a GPA) also goes through G-stage</text>
+      </svg></div>
+      <figcaption><b>Figure 21-5.</b> Two-stage address translation. The gold dot traces a single memory access as it turns from GVA → GPA → SPA. The dashed arrow is the important part: the VS-stage page table itself lives in guest physical memory, so even reading a guest PTE must go through G-stage translation.</figcaption>
+    </figure>
+
+    <h3>hgatp and Sv39x4</h3>
+    <p><code>hgatp</code> looks much like <code>satp</code>. It holds MODE, the virtual machine identifier <b>VMID</b>, and the PPN of the G-stage root table. Just as an ASID distinguishes processes, a VMID distinguishes virtual machines, so the TLB need not be flushed entirely when switching guests. For HSXLEN=64 the MODE values are 0 (Bare), 8 (Sv39x4), 9 (Sv48x4), and 10 (Sv57x4); the rest are reserved. For HSXLEN=32 only 0 (Bare) and 1 (Sv32x4) exist.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 252" role="img" aria-label="Bit layout of the hgatp register and an Sv39x4 guest physical address">
+        <text x="20" y="20" class="t t-bold">hgatp (HSXLEN = 64)</text>
+        <rect x="20" y="46" width="140" height="40" class="f-accent-soft"/><text x="90" y="71" text-anchor="middle" class="t-mono t-bold">MODE</text>
+        <rect x="160" y="46" width="70" height="40" class="f-surface"/><text x="195" y="71" text-anchor="middle" class="t-dim">0</text>
+        <rect x="230" y="46" width="230" height="40" class="f-teal-soft"/><text x="345" y="71" text-anchor="middle" class="t-mono t-bold">VMID</text>
+        <rect x="460" y="46" width="380" height="40" class="f-gold-soft"/><text x="650" y="71" text-anchor="middle" class="t-mono t-bold">PPN</text>
+        <text x="24" y="40" class="t-faint">63</text><text x="156" y="40" text-anchor="end" class="t-faint">60</text>
+        <text x="164" y="40" class="t-faint">59</text><text x="226" y="40" text-anchor="end" class="t-faint">58</text>
+        <text x="234" y="40" class="t-faint">57</text><text x="456" y="40" text-anchor="end" class="t-faint">44</text>
+        <text x="464" y="40" class="t-faint">43</text><text x="836" y="40" text-anchor="end" class="t-faint">0</text>
+        <text x="90" y="104" text-anchor="middle" class="t-faint">0 Bare · 8 Sv39x4</text>
+        <text x="90" y="120" text-anchor="middle" class="t-faint">9 Sv48x4 · 10 Sv57x4</text>
+        <text x="345" y="104" text-anchor="middle" class="t-faint">VM identifier (≤ 14 bits)</text>
+        <text x="650" y="104" text-anchor="middle" class="t-faint">physical page number of the G-stage root table</text>
+        <text x="650" y="120" text-anchor="middle" class="t-faint">16 KiB aligned → PPN[1:0] is always 0</text>
+
+        <text x="20" y="150" class="t t-bold">Sv39x4 guest physical address (41 bits)</text>
+        <rect x="20" y="174" width="280" height="40" class="f-gold-soft"/><text x="160" y="199" text-anchor="middle" class="t-mono t-bold">VPN[2] · 11 bits</text>
+        <rect x="300" y="174" width="180" height="40" class="f-accent-soft"/><text x="390" y="199" text-anchor="middle" class="t-mono t-bold">VPN[1] · 9</text>
+        <rect x="480" y="174" width="180" height="40" class="f-accent-soft"/><text x="570" y="199" text-anchor="middle" class="t-mono t-bold">VPN[0] · 9</text>
+        <rect x="660" y="174" width="180" height="40" class="f-surface"/><text x="750" y="199" text-anchor="middle" class="t-mono">page offset · 12</text>
+        <text x="24" y="168" class="t-faint">40</text><text x="296" y="168" text-anchor="end" class="t-faint">30</text>
+        <text x="304" y="168" class="t-faint">29</text><text x="476" y="168" text-anchor="end" class="t-faint">21</text>
+        <text x="484" y="168" class="t-faint">20</text><text x="656" y="168" text-anchor="end" class="t-faint">12</text>
+        <text x="664" y="168" class="t-faint">11</text><text x="836" y="168" text-anchor="end" class="t-faint">0</text>
+        <text x="160" y="234" text-anchor="middle" class="t-dim">2048 PTEs × 8 B = 16 KiB root</text>
+        <text x="390" y="234" text-anchor="middle" class="t-dim">512 PTE · 4 KiB</text>
+        <text x="570" y="234" text-anchor="middle" class="t-dim">512 PTE · 4 KiB</text>
+        <text x="750" y="234" text-anchor="middle" class="t-dim">offset in a 4 KiB page</text>
+      </svg></div>
+      <figcaption><b>Figure 21-6.</b> Top: RV64 <code>hgatp</code>. Bottom: the 41-bit guest physical address as divided by Sv39x4. It is identical to an Sv39 virtual address except that VPN[2] is 2 bits wider, so only the root table grows fourfold (to 16 KiB). If any of bits 63:41 is 1, a guest-page fault occurs.</figcaption>
+    </figure>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“In each case, the size of the incoming address is widened by 2 bits (to 34, 41, 50, or 59 bits). To accommodate the 2 extra bits, the root page table (only) is expanded by a factor of four to be 16 KiB instead of the usual 4 KiB.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html" target="_blank" rel="noopener">Volume II, “H” Extension — Guest Physical Address Translation</a> — The specification explains that this was done so that a guest can be given a physical address space up to four times larger than the virtual address space. For example, even a chip that supports only Sv39 can produce 41-bit guest physical addresses.</p></div>
+
+    <h3>Rules Specific to G-Stage</h3>
+    <ul>
+      <li><b>Every G-stage access is treated as a U-mode access.</b> So G-stage leaf PTEs must have <b>U=1</b>; if U=0, a guest-page fault occurs. Because the PTE format is the same, a hypervisor can even share part of its own page tables with G-stage.</li>
+      <li><b>Accesses that read VS page tables</b> are permission-checked in G-stage as <b>implicit reads</b> (writes, for A/D updates), regardless of the original access type (instruction fetch, load, or store). If an exception occurs, however, it is reported with the original access type: during an instruction fetch it becomes an instruction guest-page fault (20).</li>
+      <li>The G bit in G-stage PTEs is not used yet; software should leave it 0.</li>
+      <li><code>vsstatus.MXR</code> affects only VS-stage, while the HS-level <code>sstatus.MXR</code> affects both stages.</li>
+    </ul>
+    <div class="callout warn"><strong>G-stage faults are guest-page faults</strong><p>When something goes wrong in G-stage, the result is not an ordinary page fault (12, 13, 15) but a <b>guest-page fault</b> (20, 21, 23). These exceptions cannot be delegated to the guest; HS (or M) always receives them, because the guest does not know about G-stage and therefore cannot fix it. A hypervisor typically takes this fault to actually allocate memory for the guest (lazy allocation) or to emulate an MMIO device access.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="nested-walk">
+    <h2>The Cost of a Nested Page Walk</h2>
+    <p>Let's count the worst case, where every TLB lookup misses. Suppose the guest uses an <b>n</b>-level page table (3 for Sv39) and the hypervisor uses an <b>m</b>-level G-stage (3 for Sv39x4).</p>
+    <ol>
+      <li>The guest page walk starts from <code>vsatp.PPN</code>, and that value is a <b>GPA</b>. The address of the root-table PTE, <code>vsatp.PPN × 4096 + VPN[n−1] × 8</code>, is also a GPA, so before that PTE can be read, a G-stage walk (m reads) must find its SPA. Only then is the PTE itself read (1 read). That is <b>m + 1</b> reads per guest level.</li>
+      <li>The next table, pointed to by the PPN inside the guest PTE, is also a GPA. So all n guest levels repeat the same work: <b>n × (m + 1)</b> reads.</li>
+      <li>What the final leaf PTE yields is the <b>GPA</b> of the data. Turning it into an SPA takes one more G-stage walk: <b>+ m</b> reads.</li>
+    </ol>
+    <p>Altogether there are <b>n(m+1) + m = nm + n + m = (n+1)(m+1) − 1</b> page-table reads, plus one separate access for the data itself. Running an Sv39 guest on Sv39x4 gives 3·3 + 3 + 3 = <b>15 reads</b>; Sv48 on Sv48x4 gives 4·4 + 4 + 4 = <b>24 reads</b>. Compared with 3 and 4 reads respectively without virtualization, that is 5–6 times as many. The number 24 also matches the result of Bhargava et al. (ASPLOS 2008), who analyzed x86-64's 4-level × 4-level nested paging.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 390" role="img" aria-label="Order of the two-dimensional page walk for an Sv39 guest and an Sv39x4 G-stage">
+        <text x="274" y="40" text-anchor="middle" class="t-dim">G-stage L2</text>
+        <text x="404" y="40" text-anchor="middle" class="t-dim">G-stage L1</text>
+        <text x="534" y="40" text-anchor="middle" class="t-dim">G-stage L0</text>
+        <text x="664" y="40" text-anchor="middle" class="t-dim">Guest PTE read</text>
+        <text x="790" y="40" text-anchor="middle" class="t-dim">Reads per row</text>
+        <path d="M274 84 H664 L274 150 H664 L274 216 H664 L274 282 H664" class="s-accent flow-dash" fill="none"/>
+        <g>
+          <text x="28" y="89" class="t t-bold">VS level 2 PTE</text>
+          <text x="28" y="155" class="t t-bold">VS level 1 PTE</text>
+          <text x="28" y="221" class="t t-bold">VS level 0 PTE</text>
+          <text x="28" y="287" class="t t-bold">Data GPA</text>
+          <text x="28" y="107" class="t-faint">addr. from vsatp.PPN</text>
+          <text x="28" y="173" class="t-faint">addr. from prev. PPN</text>
+          <text x="28" y="239" class="t-faint">addr. from prev. PPN</text>
+          <text x="28" y="305" class="t-faint">GPA from the leaf PTE</text>
+        </g>
+        <g>
+          <rect x="215" y="56" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="345" y="56" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="475" y="56" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="605" y="56" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="215" y="122" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="345" y="122" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="475" y="122" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="605" y="122" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="215" y="188" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="345" y="188" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="475" y="188" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="605" y="188" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="215" y="254" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="345" y="254" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="475" y="254" width="118" height="56" rx="9" fill="var(--bg-elev)"/><rect x="605" y="254" width="118" height="56" rx="9" fill="var(--bg-elev)"/>
+          <rect x="215" y="56" width="118" height="56" rx="9" class="f-teal-soft"/><text x="274" y="90" text-anchor="middle" class="t t-bold" style="font-size:17px">1</text>
+          <rect x="345" y="56" width="118" height="56" rx="9" class="f-teal-soft"/><text x="404" y="90" text-anchor="middle" class="t t-bold" style="font-size:17px">2</text>
+          <rect x="475" y="56" width="118" height="56" rx="9" class="f-teal-soft"/><text x="534" y="90" text-anchor="middle" class="t t-bold" style="font-size:17px">3</text>
+          <rect x="605" y="56" width="118" height="56" rx="9" class="f-violet-soft"/><text x="664" y="90" text-anchor="middle" class="t t-bold" style="font-size:17px">4</text>
+          <rect x="215" y="122" width="118" height="56" rx="9" class="f-teal-soft"/><text x="274" y="156" text-anchor="middle" class="t t-bold" style="font-size:17px">5</text>
+          <rect x="345" y="122" width="118" height="56" rx="9" class="f-teal-soft"/><text x="404" y="156" text-anchor="middle" class="t t-bold" style="font-size:17px">6</text>
+          <rect x="475" y="122" width="118" height="56" rx="9" class="f-teal-soft"/><text x="534" y="156" text-anchor="middle" class="t t-bold" style="font-size:17px">7</text>
+          <rect x="605" y="122" width="118" height="56" rx="9" class="f-violet-soft"/><text x="664" y="156" text-anchor="middle" class="t t-bold" style="font-size:17px">8</text>
+          <rect x="215" y="188" width="118" height="56" rx="9" class="f-teal-soft"/><text x="274" y="222" text-anchor="middle" class="t t-bold" style="font-size:17px">9</text>
+          <rect x="345" y="188" width="118" height="56" rx="9" class="f-teal-soft"/><text x="404" y="222" text-anchor="middle" class="t t-bold" style="font-size:17px">10</text>
+          <rect x="475" y="188" width="118" height="56" rx="9" class="f-teal-soft"/><text x="534" y="222" text-anchor="middle" class="t t-bold" style="font-size:17px">11</text>
+          <rect x="605" y="188" width="118" height="56" rx="9" class="f-violet-soft"/><text x="664" y="222" text-anchor="middle" class="t t-bold" style="font-size:17px">12</text>
+          <rect x="215" y="254" width="118" height="56" rx="9" class="f-teal-soft"/><text x="274" y="288" text-anchor="middle" class="t t-bold" style="font-size:17px">13</text>
+          <rect x="345" y="254" width="118" height="56" rx="9" class="f-teal-soft"/><text x="404" y="288" text-anchor="middle" class="t t-bold" style="font-size:17px">14</text>
+          <rect x="475" y="254" width="118" height="56" rx="9" class="f-teal-soft"/><text x="534" y="288" text-anchor="middle" class="t t-bold" style="font-size:17px">15</text>
+          <rect x="605" y="254" width="118" height="56" rx="9" class="f-gold-soft"/><text x="664" y="288" text-anchor="middle" class="t t-bold">Data</text>
+        </g>
+        <text x="790" y="89" text-anchor="middle" class="t-mono">3 + 1</text>
+        <text x="790" y="155" text-anchor="middle" class="t-mono">3 + 1</text>
+        <text x="790" y="221" text-anchor="middle" class="t-mono">3 + 1</text>
+        <text x="790" y="287" text-anchor="middle" class="t-mono">3</text>
+        <text x="430" y="346" text-anchor="middle" class="t t-bold" style="font-size:15px">3 × (3 + 1) + 3 = 15 page-table reads = (3 + 1)(3 + 1) − 1</text>
+        <text x="430" y="372" text-anchor="middle" class="t-dim">3 without virtualization · a single TLB miss costs five times as much</text>
+      </svg></div>
+      <figcaption><b>Figure 21-7.</b> The two-dimensional page walk of an Sv39 guest × Sv39x4 G-stage. Teal cells are G-stage PTE reads, violet cells are guest PTE reads, and the numbers give the access order. Each row is “translate one GPA through G-stage (3 reads) → read the guest PTE at that SPA (1 read)”; the last row translates the GPA of the data.</figcaption>
+    </figure>
+
+    <div class="sim" id="nested-walk-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Two-Dimensional Page Walk Counter</h3></div>
+      <div class="sim-view"><canvas id="nested-walk-canvas"></canvas></div>
+      <div class="step-description" id="nested-walk-description">Press <b>Step</b> or <b>Play</b> to see the memory accesses happen one at a time, assuming every TLB lookup misses.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Guest (vsatp)</span><div class="segmented" id="nested-walk-guest"><button data-value="sv39" class="on">Sv39</button><button data-value="sv48">Sv48</button><button data-value="sv57">Sv57</button></div></div>
+        <div class="control"><span>Host (hgatp)</span><div class="segmented" id="nested-walk-host"><button data-value="bare">Bare</button><button data-value="sv39x4" class="on">Sv39x4</button><button data-value="sv48x4">Sv48x4</button><button data-value="sv57x4">Sv57x4</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="nested-walk-step">Step</button><button class="button" id="nested-walk-play">Play</button><button class="button" id="nested-walk-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Page-table reads</span><span class="value" id="nested-walk-count">0 / 15</span></div>
+        <div class="stat"><span class="key">Formula n·m + n + m</span><span class="value" id="nested-walk-formula">3·3 + 3 + 3</span></div>
+        <div class="stat"><span class="key">Without virtualization</span><span class="value" id="nested-walk-native">3</span></div>
+        <div class="stat"><span class="key">Ratio</span><span class="value" id="nested-walk-ratio">5.0×</span></div>
+      </div>
+      <div class="sim-note">Switch the host to <b>Bare</b> and G-stage disappears, leaving only as many reads as there are guest levels. Increase the guest and host levels one at a time and watch how the numbers in the table grow, then think about why hypervisors like to use large pages (2 MiB, 1 GiB) in G-stage. Large pages reduce m.</div>
+    </div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Guest \ G-stage</th><th class="number">Bare (m=0)</th><th class="number">Sv39x4 (m=3)</th><th class="number">Sv48x4 (m=4)</th><th class="number">Sv57x4 (m=5)</th></tr></thead>
+      <tbody>
+        <tr><td>Sv39 (n=3)</td><td class="number">3</td><td class="number">15</td><td class="number">19</td><td class="number">23</td></tr>
+        <tr><td>Sv48 (n=4)</td><td class="number">4</td><td class="number">19</td><td class="number">24</td><td class="number">29</td></tr>
+        <tr><td>Sv57 (n=5)</td><td class="number">5</td><td class="number">23</td><td class="number">29</td><td class="number">35</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>That is why the TLB and the VMID matter</strong><p>Real chips rarely pay this cost. The TLB remembers GVA → SPA directly, and page-walk caches hold on to intermediate results. The specification says to treat the combination of <code>hgatp.VMID</code> and the VS-level ASID as the effective ASID. Thanks to that, translations from many virtual machines can coexist in the TLB and still be told apart, and the TLB need not be flushed on a world switch. The number of VMID bits is implementation-defined: up to 14 bits for Sv39x4, Sv48x4, and Sv57x4, and up to 7 bits for Sv32x4.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="traps">
+    <h2>Guest-Page Faults and Trap Delegation</h2>
+    <p>The H extension also adds cause codes: four exceptions and four interrupts for guests. An <code>ecall</code> from VS-mode gets code <b>10</b>, distinct from the HS-mode ecall (9), so that the two kinds of ecall can be delegated separately.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Kind</th><th class="number">Code</th><th>Name</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td>Exception</td><td class="number">8</td><td>Environment call from U-mode or VU-mode</td><td>System call from a user or guest app</td></tr>
+        <tr><td>Exception</td><td class="number">10</td><td>Environment call from VS-mode</td><td>SBI call from the guest kernel</td></tr>
+        <tr><td>Exception</td><td class="number">20</td><td>Instruction guest-page fault</td><td>G-stage failure during instruction fetch</td></tr>
+        <tr><td>Exception</td><td class="number">21</td><td>Load guest-page fault</td><td>G-stage failure during a load</td></tr>
+        <tr><td>Exception</td><td class="number">22</td><td>Virtual instruction</td><td>With V=1, an instruction that HS would allow is blocked</td></tr>
+        <tr><td>Exception</td><td class="number">23</td><td>Store/AMO guest-page fault</td><td>G-stage failure during a store or AMO</td></tr>
+        <tr><td>Interrupt</td><td class="number">2 · 6 · 10</td><td>Virtual supervisor software / timer / external</td><td>VS-level interrupts (VSSI, VSTI, VSEI)</td></tr>
+        <tr><td>Interrupt</td><td class="number">12</td><td>Supervisor guest external interrupt</td><td>Guest external interrupt signaled to HS (SGEI)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Virtual-Instruction Exceptions</h3>
+    <p>When an instruction is blocked with V=1 but would have been allowed to execute in HS-mode (it is <b>HS-qualified</b>), the hart raises a <span class="term">virtual-instruction exception</span><span class="english">(virtual instruction, 22)</span> instead of an illegal-instruction exception (2). Examples include a guest kernel reading <code>hgatp</code>, executing <code>sret</code> while <code>VTSR=1</code>, writing <code>satp</code> while <code>VTVM=1</code>, or executing a hypervisor instruction such as HLV or HFENCE. The specification explains that M usually delegates virtual-instruction exceptions straight to HS, whereas illegal-instruction exceptions are usually examined by M first, so virtual-instruction exceptions should be handled faster.</p>
+
+    <h3>Delegation Happens in Two Steps</h3>
+    <p>By default, all exceptions and interrupts go to M. <code>medeleg</code>/<code>mideleg</code> send them down to HS, and if the trap occurred with V=1, <code>hedeleg</code>/<code>hideleg</code> send them one step further down to VS. A trap never goes to a mode less privileged than the one it came from, so a trap that occurs in HS never goes to VS.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 310" role="img" aria-label="How the destination of a trap taken with V=1 is decided">
+        <defs>
+          <marker id="delegation-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="delegation-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <rect x="16" y="124" width="150" height="62" rx="10" class="f-violet-soft"/>
+        <text x="91" y="150" text-anchor="middle" class="t t-bold">Trap occurs</text>
+        <text x="91" y="171" text-anchor="middle" class="t-faint">V = 1 (VS · VU)</text>
+        <path d="M168 155 H178" class="s-accent" marker-end="url(#delegation-arrow)"/>
+        <polygon points="180,155 270,105 360,155 270,205" class="f-elev"/>
+        <text x="270" y="150" text-anchor="middle" class="t-mono">medeleg[cause]</text>
+        <text x="270" y="172" text-anchor="middle" class="t-dim">= 1 ?</text>
+        <rect x="200" y="20" width="140" height="54" rx="10" class="f-surface"/>
+        <text x="270" y="44" text-anchor="middle" class="t t-bold">M-mode</text>
+        <text x="270" y="63" text-anchor="middle" class="t-faint">V ← 0, MPV ← 1</text>
+        <path d="M270 104 V78" class="s-bad flow-dash" marker-end="url(#delegation-arrow-bad)"/>
+        <text x="280" y="96" class="t-bad" style="font-size:12px">no</text>
+        <text x="352" y="44" class="t-dim">Traps not delegated all go to M</text>
+        <path d="M361 155 H416" class="s-accent flow-dash" marker-end="url(#delegation-arrow)"/>
+        <text x="388" y="146" text-anchor="middle" class="t-ok" style="font-size:12px">yes</text>
+        <polygon points="420,155 510,105 600,155 510,205" class="f-elev"/>
+        <text x="510" y="150" text-anchor="middle" class="t-mono">hedeleg[cause]</text>
+        <text x="510" y="172" text-anchor="middle" class="t-dim">= 1 ?</text>
+        <rect x="430" y="236" width="160" height="54" rx="10" class="f-gold-soft"/>
+        <text x="510" y="259" text-anchor="middle" class="t t-bold">HS-mode</text>
+        <text x="510" y="278" text-anchor="middle" class="t-faint">V ← 0, SPV ← 1</text>
+        <path d="M510 206 V232" class="s-bad flow-dash" marker-end="url(#delegation-arrow-bad)"/>
+        <text x="520" y="224" class="t-bad" style="font-size:12px">no</text>
+        <path d="M601 155 H648" class="s-accent flow-dash" marker-end="url(#delegation-arrow)"/>
+        <text x="624" y="146" text-anchor="middle" class="t-ok" style="font-size:12px">yes</text>
+        <rect x="652" y="124" width="190" height="62" rx="10" class="f-violet-soft"/>
+        <text x="747" y="150" text-anchor="middle" class="t t-bold">VS-mode</text>
+        <text x="747" y="171" text-anchor="middle" class="t-faint">V stays 1 · vs* written</text>
+        <text x="418" y="258" text-anchor="end" class="t-faint">Read-only 0 bits of hedeleg:</text>
+        <text x="418" y="276" text-anchor="end" class="t-faint">9·10·11·16·20·21·22·23 → never to VS</text>
+      </svg></div>
+      <figcaption><b>Figure 21-8.</b> Where a synchronous exception taken with V=1 is handled. Interrupts follow the same structure using <code>mideleg</code> and <code>hideleg</code>. For VS-level interrupts (2, 6, 10), the corresponding <code>mideleg</code> bits are read-only 1 when the H extension is present, so they always bypass M.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Receiving mode</th><th>Change to V</th><th>What the hardware records</th></tr></thead>
+      <tbody>
+        <tr><td><b>M</b></td><td>V ← 0</td><td><code>mepc</code>, <code>mcause</code>, <code>mtval</code>, <code>mtval2</code>, <code>mtinst</code>, and MPV (RV64 bit 39), MPP, GVA (bit 38), MPIE, MIE in <code>mstatus</code>. On RV32, MPV and GVA are bits 7 and 6 of <code>mstatush</code>.</td></tr>
+        <tr><td><b>HS</b></td><td>V ← 0</td><td><code>sepc</code>, <code>scause</code>, <code>stval</code>, <code>htval</code>, <code>htinst</code>, SPV, SPVP (only when coming from V=1), and GVA in <code>hstatus</code>, and SPP, SPIE, SIE in <code>sstatus</code></td></tr>
+        <tr><td><b>VS</b></td><td>V stays 1</td><td><code>vsepc</code>, <code>vscause</code>, <code>vstval</code>, and SPP, SPIE, SIE in <code>vsstatus</code>. <code>hstatus</code> and HS's <code>sstatus</code> are left unchanged</td></tr>
+      </tbody>
+    </table></div>
+    <p>When a guest-page fault reaches HS, <code>stval</code> receives the <b>guest virtual address</b> as usual, and <code>htval</code> receives <b>the faulting guest physical address shifted right by 2 bits</b> (or 0). The shift by 2 bits lets even RV32 hold a 34-bit GPA, the same way PMP address registers and PTEs hold physical addresses. If the fault occurred while reading a VS page table, <code>htval</code> holds the GPA of that PTE, and <code>htinst</code> receives a special pseudoinstruction value, <code>0x00003000</code> (RV64, a 64-bit read for VS-stage translation) or <code>0x00003020</code> (a write for an A/D update), to signal this situation. For an RV32 guest the values are <code>0x00002000</code> and <code>0x00002020</code>.</p>
+
+    <div class="sim" id="trap-routing-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Trap Routing Simulator</h3></div>
+      <div class="sim-pad">
+        <div class="scroll-x"><svg viewBox="0 0 860 300" id="trap-routing-svg" role="img" aria-label="Diagram showing which mode a trap goes to" style="min-width:600px; display:block; width:100%; height:auto">
+          <defs>
+            <marker id="trap-route-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          </defs>
+          <rect id="trap-lane-M" x="10" y="12" width="840" height="62" rx="10" class="trap-lane"/>
+          <rect id="trap-lane-HS" x="10" y="84" width="840" height="62" rx="10" class="trap-lane"/>
+          <rect id="trap-lane-VS" x="10" y="156" width="840" height="62" rx="10" class="trap-lane is-virtual"/>
+          <rect id="trap-lane-VU" x="10" y="228" width="840" height="62" rx="10" class="trap-lane is-virtual"/>
+          <text x="26" y="40" class="t t-bold">M-mode</text><text x="26" y="60" class="t-faint">firmware · V = 0</text>
+          <text x="26" y="112" class="t t-bold">HS-mode</text><text x="26" y="132" class="t-faint">hypervisor · V = 0</text>
+          <text x="26" y="184" class="t t-bold">VS-mode</text><text x="26" y="204" class="t-faint">guest kernel · V = 1</text>
+          <text x="26" y="256" class="t t-bold">VU-mode</text><text x="26" y="276" class="t-faint">guest app · V = 1</text>
+          <path id="trap-route-path" d="M300 187 C 450 187, 450 115, 600 115" class="s-gold s-dashed" marker-end="url(#trap-route-arrow)"/>
+          <circle id="trap-origin-marker" cx="300" cy="187" r="9" class="f-accent"/>
+          <text id="trap-origin-label" x="300" y="170" text-anchor="middle" class="t-dim">origin</text>
+          <circle id="trap-route-dot" cx="300" cy="187" r="7" fill="var(--accent-2)"/>
+          <text id="trap-handler-label" x="616" y="120" class="t-gold">scause</text>
+        </svg></div>
+      </div>
+      <div class="step-description" id="trap-description">Pick an event and press <b>Fire trap</b>.</div>
+      <div class="sim-controls trap-controls">
+        <label class="control"><span>Event</span>
+          <select id="trap-event-select">
+            <option value="ecall-from-virtual-user">ecall from VU (system call from a guest app)</option>
+            <option value="ecall-from-virtual-supervisor">ecall from VS (SBI call from the guest kernel)</option>
+            <option value="page-fault">load page fault in VU (no VS-stage mapping)</option>
+            <option value="guest-page-fault" selected>load guest-page fault in VS (no G-stage mapping)</option>
+            <option value="virtual-instruction">csrr a0, hgatp in VS (virtual instruction)</option>
+            <option value="illegal-instruction">illegal instruction in VU</option>
+            <option value="guest-timer">guest timer interrupt (VSTI)</option>
+          </select>
+        </label>
+        <div class="control"><span>Delegation settings</span>
+          <div class="delegation-boxes">
+            <label class="checkbox"><input type="checkbox" id="trap-first-checkbox"> <span id="trap-first-label">medeleg[21]</span></label>
+            <label class="checkbox"><input type="checkbox" id="trap-second-checkbox"> <span id="trap-second-label">hedeleg[21]</span></label>
+            <span class="read-only-note" id="trap-read-only-note"></span>
+          </div>
+        </div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="trap-fire-button">Fire trap</button><button class="button" id="trap-default-button">Typical delegation</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Handling mode</span><span class="value" id="trap-readout-handler">—</span></div>
+        <div class="stat"><span class="key">V after the trap</span><span class="value" id="trap-readout-virtualization">—</span></div>
+        <div class="stat"><span class="key">Cause register</span><span class="value" id="trap-readout-cause">—</span></div>
+      </div>
+      <div class="sim-note">“Typical delegation” is a setup in which the firmware hands guest-related exceptions (10, 20, 21, 22, 23) to HS, and the hypervisor hands system calls and page faults from guest apps (8, 12, 13, 15) to the guest. Try turning on <code>hedeleg</code> for a guest-page fault. Why is it blocked? Also toggle <code>hideleg[6]</code> for the timer interrupt and watch the cause code change from 6 to 5.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="instructions">
+    <h2>Hypervisor Instructions and the World Switch</h2>
+    <h3>HLV · HLVX · HSV: Reading Memory Through the Guest's Eyes</h3>
+    <p>A hypervisor often needs to read memory through a guest's virtual addresses: to follow a buffer address the guest passed in an SBI call, or to fetch and decode the guest instruction that caused an MMIO fault. Instead of walking both stages of page tables in software, it uses the <span class="term">virtual-machine load/store</span> instructions. These instructions execute in HS with V=0 (or in M, or in U if HU=1), but their memory accesses alone go through two-stage translation <b>as though V=1 and the privilege were hstatus.SPVP</b>.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Encoding (funct7 · rs2 · funct3=100 · opcode=1110011)</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td>HLV.B / HLV.BU</td><td><code>0110000</code> · <code>00000</code> / <code>00001</code></td><td>Load a byte from a guest address (sign / zero extension)</td></tr>
+        <tr><td>HLV.H / HLV.HU</td><td><code>0110010</code> · <code>00000</code> / <code>00001</code></td><td>Load a halfword</td></tr>
+        <tr><td>HLVX.HU</td><td><code>0110010</code> · <code>00011</code></td><td>Halfword load checked against <b>execute permission</b> instead of read permission</td></tr>
+        <tr><td>HLV.W / HLV.WU</td><td><code>0110100</code> · <code>00000</code> / <code>00001</code></td><td>Load a word (HLV.WU is RV64 only)</td></tr>
+        <tr><td>HLVX.WU</td><td><code>0110100</code> · <code>00011</code></td><td>Word load checked against execute permission (valid on RV32 too)</td></tr>
+        <tr><td>HLV.D</td><td><code>0110110</code> · <code>00000</code></td><td>Load a doubleword (RV64 only)</td></tr>
+        <tr><td>HSV.B/H/W/D</td><td><code>0110001</code>/<code>0110011</code>/<code>0110101</code>/<code>0110111</code> · rs2</td><td>Store to a guest address (rd field is 0; HSV.D is RV64 only)</td></tr>
+      </tbody>
+    </table></div>
+    <p>HLVX was created to emulate fetching a guest's instructions, since instructions must be readable even from pages that are execute-only. Even so, its exceptions are reported as ordinary load exceptions, not instruction-fetch exceptions. Executing these instructions with V=1 raises a virtual-instruction exception; executing them in U-mode with HU=0 raises an illegal-instruction exception.</p>
+
+    <h3>HFENCE.VVMA and HFENCE.GVMA</h3>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Encoding</th><th>What it flushes</th></tr></thead>
+      <tbody>
+        <tr><td>HFENCE.VVMA rs1, rs2</td><td><code>0010001 rs2 rs1 000 00000 1110011</code></td><td><b>VS-stage</b> translations of the virtual machine currently in <code>hgatp.VMID</code>. rs1 = guest virtual address, rs2 = guest ASID. Equivalent to “briefly entering VS-mode and executing SFENCE.VMA.”</td></tr>
+        <tr><td>HFENCE.GVMA rs1, rs2</td><td><code>0110001 rs2 rs1 000 00000 1110011</code></td><td><b>G-stage</b> translations. rs1 = guest physical address ≫ 2, rs2 = VMID. In HS it executes only when <code>mstatus.TVM=0</code>.</td></tr>
+      </tbody>
+    </table></div>
+    <p>When <code>sfence.vma</code> is executed with V=1, its operands are interpreted as a guest virtual address and a guest ASID, and it applies only to the VS-stage translations of the current VMID. The guest kernel just uses <code>sfence.vma</code> as usual and cannot touch G-stage. A hypervisor that has modified its G-stage tables must clean up with <code>hfence.gvma</code>.</p>
+
+    <h3>The World Switch</h3>
+    <p>Stopping guest A so that the hypervisor can run guest B is called a <span class="term">world switch</span>. Thanks to the VS CSRs, it is clear what must be saved: store the guest's integer registers along with the vs* CSRs to memory, then load B's values. One thing to watch out for is that there is no way to change <code>vsatp</code> and <code>hgatp</code> at the same time.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="The steps of a world switch from guest A to guest B">
+        <defs>
+          <path id="world-switch-path" d="M145 120 L93 206 L763 206 L715 120"/>
+        </defs>
+        <rect x="20" y="20" width="250" height="100" rx="12" class="f-violet-soft"/>
+        <text x="145" y="46" text-anchor="middle" class="t t-bold">Guest A (V = 1)</text>
+        <text x="145" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">vsatp · vsepc · vsstatus …</text>
+        <text x="145" y="96" text-anchor="middle" class="t-mono" style="font-size:12px">hgatp.VMID = 1</text>
+        <rect x="590" y="20" width="250" height="100" rx="12" class="f-teal-soft"/>
+        <text x="715" y="46" text-anchor="middle" class="t t-bold">Guest B (V = 1)</text>
+        <text x="715" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">vsatp · vsepc · vsstatus …</text>
+        <text x="715" y="96" text-anchor="middle" class="t-mono" style="font-size:12px">hgatp.VMID = 2</text>
+        <text x="430" y="62" text-anchor="middle" class="t-dim">e.g. a timer interrupt:</text>
+        <text x="430" y="82" text-anchor="middle" class="t-dim">A's time slice is over</text>
+        <rect x="20" y="180" width="820" height="134" rx="12" class="f-gold-soft"/>
+        <use href="#world-switch-path" class="s-gold flow-dash"/>
+        <text x="110" y="160" text-anchor="end" class="t-bad" style="font-size:13px">trap</text>
+        <text x="748" y="160" class="t-ok" style="font-size:13px">sret</text>
+        <g>
+          <rect x="30" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="30" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-5.66s"/>
+          <text x="93" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">① Trap entry</text><text x="93" y="261" text-anchor="middle" class="t-faint">V ← 0, SPV ← 1</text>
+          <rect x="164" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="164" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-4.73s"/>
+          <text x="227" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">② Save A</text><text x="227" y="261" text-anchor="middle" class="t-faint">vs* CSRs → memory</text>
+          <rect x="298" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="298" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-3.81s"/>
+          <text x="361" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">③ vsatp ← 0</text><text x="361" y="261" text-anchor="middle" class="t-faint">VS translation off</text>
+          <rect x="432" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="432" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-2.88s"/>
+          <text x="495" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">④ hgatp ← B</text><text x="495" y="261" text-anchor="middle" class="t-faint">B's VMID · root</text>
+          <rect x="566" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="566" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-1.96s"/>
+          <text x="629" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">⑤ Restore B</text><text x="629" y="261" text-anchor="middle" class="t-faint" style="font-size:11px">vs* CSRs, vsatp last</text>
+          <rect x="700" y="216" width="126" height="58" rx="9" class="f-elev"/><rect x="700" y="216" width="126" height="58" rx="9" class="world-switch-glow" style="animation-delay:-1.03s"/>
+          <text x="763" y="240" text-anchor="middle" class="t t-bold" style="font-size:13px">⑥ sret</text><text x="763" y="261" text-anchor="middle" class="t-faint">V ← SPV = 1</text>
+        </g>
+        <text x="36" y="302" class="t-gold" style="font-size:13px">HS-mode · the hypervisor's world switch (V = 0)</text>
+        <circle r="7" fill="var(--accent-2)"><animateMotion dur="6s" begin="-6s" repeatCount="indefinite" calcMode="linear"><mpath href="#world-switch-path"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 21-9.</b> The world switch. Each step lights up in turn as the gold dot passes it. The order of steps ③–⑤ (zero <code>vsatp</code> → swap <code>hgatp</code> → write the new <code>vsatp</code>) is the order the specification itself recommends. It prevents speculative execution from caching A's VS translations in the TLB under B's VMID.</figcaption>
+    </figure>
+
+    <div class="codebox" data-title="world_switch.S — guest A → guest B (HS-mode, V=0, essentials only)"><span class="comment"># ② save A's VS CSRs (vsstatus, vsie, vstvec, vsscratch, vsepc, vscause, vstval, vsip, vsatp …)</span>
+<span class="keyword">csrr</span>  <span class="register">t0</span>, vsepc
+<span class="keyword">sd</span>    <span class="register">t0</span>, VCPU_VSEPC(<span class="register">s0</span>)          <span class="comment"># s0 = guest A's vCPU structure</span>
+<span class="comment"># ③ turn off VS-stage first</span>
+<span class="keyword">csrw</span>  vsatp, <span class="register">zero</span>
+<span class="comment"># ④ switch G-stage and VMID to B's</span>
+<span class="keyword">ld</span>    <span class="register">t1</span>, VCPU_HGATP(<span class="register">s1</span>)          <span class="comment"># s1 = guest B's vCPU structure</span>
+<span class="keyword">csrw</span>  hgatp, <span class="register">t1</span>
+<span class="comment"># ⑤ restore B's VS CSRs, vsatp last of all</span>
+<span class="keyword">ld</span>    <span class="register">t2</span>, VCPU_VSATP(<span class="register">s1</span>)
+<span class="keyword">csrw</span>  vsatp, <span class="register">t2</span>
+<span class="keyword">ld</span>    <span class="register">t3</span>, VCPU_PC(<span class="register">s1</span>)
+<span class="keyword">csrw</span>  sepc, <span class="register">t3</span>                    <span class="comment"># pc where B stopped</span>
+<span class="comment"># ⑥ hstatus.SPV (bit 7)=1, sstatus.SPP (bit 8)=1 → sret returns to VS-mode</span>
+<span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x80</span>
+<span class="keyword">csrs</span>  hstatus, <span class="register">t0</span>
+<span class="keyword">li</span>    <span class="register">t0</span>, <span class="number">0x100</span>
+<span class="keyword">csrs</span>  sstatus, <span class="register">t0</span>
+<span class="keyword">sret</span>                               <span class="comment"># V ← 1, guest B resumes</span></div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“No mechanism is provided to atomically change vsatp and hgatp together. Hence, to prevent speculative execution causing one guest’s VS-stage translations to be cached under another guest’s VMID, world-switch code should zero vsatp, then swap hgatp, then finally write the new vsatp value.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html" target="_blank" rel="noopener">Volume II, “H” Extension — Memory-Management Fences</a></p></div>
+    <p>Time must be virtualized too. When the guest reads <code>time</code>, the hardware returns the value plus <code>htimedelta</code>. This keeps the time the guest sees continuous when the guest is moved to another hart or paused and resumed. With Sstc, the guest kernel can set its timer by writing <code>stimecmp</code> (really <code>vstimecmp</code>) directly, and the comparison is against <code>time + htimedelta</code>.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="interrupts">
+    <h2>Delivering Interrupts to Guests</h2>
+    <p>The interrupts a guest kernel sees are S-level interrupts (software 1, timer 5, external 9). In hardware, however, they exist as <b>VS-level interrupts</b> (2, 6, 10). If bits 2, 6, and 10 of <code>hideleg</code> are set, VS-level interrupts are delegated to the guest and automatically translated into the S-level numbers, so the guest's <code>vscause</code> records 9, 5, or 1. This mechanism lets an unmodified kernel recognize its own interrupts as usual.</p>
+    <p>There are three ways a VS-level interrupt can become pending.</p>
+    <ul>
+      <li><b>Software injection</b>: the hypervisor writes VSEIP (10), VSTIP (6), or VSSIP (2) in <code>hvip</code>. This is used to inject interrupts from emulated devices into the guest.</li>
+      <li><b>Guest timer</b>: when Sstc's <code>vstimecmp</code> expires, <code>hip.VSTIP</code> is set.</li>
+      <li><b>Guest external interrupts</b>: when a device is attached directly to a guest (pass-through), the interrupt controller collects the interrupts meant for each virtual hart separately and signals them through bits of <code>hgeip</code>. The bit selected by <code>hstatus.VGEIN</code> becomes the guest's external interrupt (VSEIP).</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Path of an interrupt from an IMSIC guest interrupt file to the guest kernel">
+        <defs>
+          <marker id="interrupt-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="interrupt-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <path id="interrupt-msi-path" d="M220 39 H252 V247 H210"/>
+        </defs>
+        <rect x="20" y="16" width="200" height="46" rx="10" class="f-elev"/>
+        <text x="120" y="44" text-anchor="middle" class="t t-bold">Pass-through device</text>
+        <rect x="20" y="90" width="200" height="226" rx="12" class="f-surface"/>
+        <text x="120" y="112" text-anchor="middle" class="t t-bold">IMSIC (hart 0)</text>
+        <rect x="36" y="124" width="168" height="30" rx="7" class="f-elev"/><text x="120" y="144" text-anchor="middle" class="t-dim">M-level file</text>
+        <rect x="36" y="160" width="168" height="30" rx="7" class="f-elev"/><text x="120" y="180" text-anchor="middle" class="t-dim">S-level file</text>
+        <rect x="36" y="196" width="168" height="30" rx="7" class="f-elev"/><text x="120" y="216" text-anchor="middle" class="t-dim">Guest file 1</text>
+        <rect x="36" y="232" width="168" height="30" rx="7" class="f-gold-soft blink-highlight"/><text x="120" y="252" text-anchor="middle" class="t t-bold" style="font-size:13px">Guest file 2</text>
+        <rect x="36" y="268" width="168" height="30" rx="7" class="f-elev"/><text x="120" y="288" text-anchor="middle" class="t-dim">Guest file 3</text>
+        <use href="#interrupt-msi-path" class="s-gold flow-dash" marker-end="url(#interrupt-arrow-gold)"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.4s" begin="-0.5s" repeatCount="indefinite"><mpath href="#interrupt-msi-path"/></animateMotion></circle>
+        <text x="262" y="132" class="t-gold" style="font-size:13px">MSI write</text>
+
+        <rect x="330" y="96" width="200" height="72" rx="10" class="f-elev"/>
+        <text x="430" y="118" text-anchor="middle" class="t-mono t-bold">hgeip</text>
+        <rect x="358" y="132" width="40" height="24" rx="5" class="f-surface"/><text x="378" y="149" text-anchor="middle" class="t-mono">3</text>
+        <rect x="410" y="132" width="40" height="24" rx="5" class="f-gold-soft"/><text x="430" y="149" text-anchor="middle" class="t-mono">2</text>
+        <rect x="462" y="132" width="40" height="24" rx="5" class="f-surface"/><text x="482" y="149" text-anchor="middle" class="t-mono">1</text>
+        <path d="M206 262 C 300 262 300 172 404 158" class="s-accent" marker-end="url(#interrupt-arrow)"/>
+        <rect x="350" y="196" width="160" height="40" rx="9" class="f-teal-soft"/>
+        <text x="430" y="221" text-anchor="middle" class="t-mono" style="font-size:12px">hstatus.VGEIN = 2</text>
+        <path d="M430 168 V192" class="s-accent flow-dash" marker-end="url(#interrupt-arrow)"/>
+        <rect x="330" y="262" width="200" height="52" rx="10" class="f-elev"/>
+        <text x="430" y="284" text-anchor="middle" class="t-mono">hvip.VSEIP</text>
+        <text x="430" y="303" text-anchor="middle" class="t-faint">injected by the hypervisor</text>
+        <circle cx="592" cy="242" r="20" class="f-accent-soft"/>
+        <text x="592" y="247" text-anchor="middle" class="t-accent" style="font-size:12px">OR</text>
+        <path d="M512 216 L572 234" class="s-accent flow-dash" marker-end="url(#interrupt-arrow)"/>
+        <path d="M532 287 L574 254" class="s-accent" marker-end="url(#interrupt-arrow)"/>
+        <rect x="640" y="206" width="200" height="52" rx="10" class="f-elev"/>
+        <text x="740" y="228" text-anchor="middle" class="t-mono">hip.VSEIP</text>
+        <text x="740" y="247" text-anchor="middle" class="t-faint">VS external int. pending</text>
+        <path d="M612 238 L636 234" class="s-accent flow-dash" marker-end="url(#interrupt-arrow)"/>
+        <rect x="640" y="114" width="200" height="52" rx="10" class="f-violet-soft"/>
+        <text x="740" y="136" text-anchor="middle" class="t-mono">hideleg[10] = 1</text>
+        <text x="740" y="155" text-anchor="middle" class="t-faint">handed to the guest</text>
+        <path d="M740 204 V170" class="s-accent flow-dash" marker-end="url(#interrupt-arrow)"/>
+        <rect x="640" y="16" width="200" height="62" rx="10" class="f-violet-soft"/>
+        <text x="740" y="40" text-anchor="middle" class="t t-bold">Guest kernel (VS)</text>
+        <text x="740" y="62" text-anchor="middle" class="t-mono" style="font-size:12px">vscause = interrupt 9</text>
+        <path d="M740 112 V82" class="s-accent flow-dash" marker-end="url(#interrupt-arrow)"/>
+        <text x="430" y="40" text-anchor="middle" class="t-dim">A path that bypasses the hypervisor</text>
+        <text x="430" y="62" text-anchor="middle" class="t-faint">hgeie only filters SGEI to HS</text>
+      </svg></div>
+      <figcaption><b>Figure 21-10.</b> The path of a guest external interrupt. When a device writes an MSI to <b>guest interrupt file 2</b> of the IMSIC, bit 2 of <code>hgeip</code> is set, and because <code>hstatus.VGEIN=2</code> it becomes <code>hip.VSEIP</code> directly. If <code>hideleg[10]=1</code>, the guest kernel receives the external interrupt (code 9) without any hypervisor involvement.</figcaption>
+    </figure>
+    <p>The IMSIC of the AIA specification (<a href="platform.html">Chapter 22</a>) can provide <b>guest interrupt files</b> for a hart that has the H extension, exactly GEILEN of them. The interrupt file a guest kernel accesses through <code>vsiselect</code> and <code>vsireg</code> is the guest file selected by <code>hstatus.VGEIN</code>. The guest therefore treats its interrupt file like a real S-level file, and devices write MSIs straight into it. The hypervisor only has to update VGEIN and the IOMMU's MSI translation when it moves a virtual hart to a different physical hart. GEILEN is implementation-defined, at most 63 on RV64 and at most 31 on RV32. Virtual harts beyond that number can be emulated with <code>hvip</code>.</p>
+    <div class="callout tip"><strong>Interrupt priority</strong><p>When several interrupts destined for HS are pending at once, they are handled in the order SEI, SSI, STI, SGEI, VSEI, VSSI, VSTI, LCOFI. VS-level interrupts stay pending in <code>hip</code> even while V=0 (while HS is running), and if they are delegated, they are delivered to the guest once execution returns to it.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>H extension v1.0 adds the virtualization mode bit <b>V</b>, creating five modes: M, HS, U (V=0) and VS, VU (V=1). An ordinary S-mode OS runs unmodified both in HS and as a VS guest.</li>
+      <li>When V=1, S CSR accesses are substituted with <b>VS CSRs</b> (<code>0x2xx</code>). Attempting to use the hypervisor CSRs (<code>0x6xx</code>) or the VS CSRs by name raises a <b>virtual-instruction exception (22)</b>.</li>
+      <li>Memory is translated twice, by <b>VS-stage (vsatp)</b> and <b>G-stage (hgatp)</b>. Sv39x4, Sv48x4, and Sv57x4 widen the address by 2 bits and enlarge only the root table, to 16 KiB. G-stage accesses are checked as U-mode accesses.</li>
+      <li>When every TLB lookup misses, the number of page-table reads is <b>n·m + n + m = (n+1)(m+1) − 1</b>: 15 for Sv39/Sv39x4 and 24 for Sv48/Sv48x4. The TLB and the VMID hide this cost.</li>
+      <li>Guest-page faults (20, 21, 23), virtual-instruction exceptions (22), and VS ecalls (10) cannot be delegated to VS. Traps descend M → HS → VS via <code>medeleg</code> → <code>hedeleg</code>. <code>htval</code> holds GPA ≫ 2.</li>
+      <li>HLV, HLVX, and HSV let the hypervisor access memory through guest addresses, and HFENCE.VVMA and HFENCE.GVMA clean up the translation caches of each stage. A world switch goes in the order vsatp=0 → hgatp → vsatp.</li>
+      <li>When delegated, VS-level interrupts (2, 6, 10) are translated into S-level numbers (1, 5, 9). <code>hvip</code> injection, <code>vstimecmp</code>, and IMSIC guest interrupt files + <code>VGEIN</code> deliver interrupts to guests.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>When a guest kernel with V=1 executes <code>csrr a0, sepc</code>, what does it read?</p><div class="options">
+        <button class="option">HS-mode's <code>sepc</code></button>
+        <button class="option" data-correct><code>vsepc</code></button>
+        <button class="option"><code>mepc</code></button>
+        <button class="option">A virtual-instruction exception occurs</button>
+      </div><div class="quiz-explanation">When V=1, accesses to an S CSR address are redirected to the matching VS CSR. A virtual-instruction exception occurs only when the guest tries to read <code>vsepc</code> directly through its own address (<code>0x241</code>).</div></div>
+      <div class="quiz-question"><p>Which exception, with which code, occurs when the GPA of an address read by the guest kernel is not mapped in G-stage?</p><div class="options">
+        <button class="option">Load page fault, 13</button>
+        <button class="option" data-correct>Load guest-page fault, 21</button>
+        <button class="option">Virtual instruction, 22</button>
+        <button class="option">Load access fault, 5</button>
+      </div><div class="quiz-explanation">A G-stage failure is a guest-page fault: 20 for instruction fetch, 21 for a load, 23 for a store or AMO. A VS-stage failure would cause an ordinary page fault (13).</div></div>
+      <div class="quiz-question"><p>When an Sv39 guest runs on an Sv39x4 G-stage and every TLB lookup misses, at most how many page-table reads happen before the data access?</p><div class="options">
+        <button class="option">6</button>
+        <button class="option">9</button>
+        <button class="option" data-correct>15</button>
+        <button class="option">16</button>
+      </div><div class="quiz-explanation">Each guest level takes 3 G-stage reads + 1 PTE read = 4 reads, so three levels take 12. Adding 3 for the final GPA translation gives 15. Counting the data access as well, there are 16 memory accesses.</div></div>
+      <div class="quiz-question"><p>Why is the Sv39x4 G-stage root page table 16 KiB?</p><div class="options">
+        <button class="option">Because PTEs grow to 32 bytes</button>
+        <button class="option" data-correct>Because the guest physical address is 2 bits wider, making VPN[2] 11 bits</button>
+        <button class="option">Because the VMID is stored in the root table</button>
+        <button class="option">Because guest pages are 16 KiB</button>
+      </div><div class="quiz-explanation">VPN[2] of a 41-bit GPA is 11 bits, so the table has 2048 PTEs × 8 bytes = 16 KiB. Only the root table grows; the other levels and the PTE format are the same as Sv39.</div></div>
+      <div class="quiz-question"><p>Can a guest kernel's <code>ecall</code> (VS-mode, code 10) be delegated to the guest itself through <code>hedeleg</code>?</p><div class="options">
+        <button class="option">Yes. Just set hedeleg[10]</button>
+        <button class="option" data-correct>No. hedeleg[10] is read-only 0, so HS (or M) handles it</button>
+        <button class="option">No. ecall cannot be executed in VS-mode</button>
+        <button class="option">Yes, but mideleg[10] must also be set</button>
+      </div><div class="quiz-explanation">A guest kernel's ecall is usually an SBI call, and the specification expects the HS hypervisor to implement the SBI for its guests. That is why it cannot be delegated to VS.</div></div>
+      <div class="quiz-question"><p>With <code>hideleg[6]=1</code>, what interrupt code is recorded in the <code>vscause</code> of a guest that receives a VS timer interrupt?</p><div class="options">
+        <button class="option">6</button>
+        <button class="option" data-correct>5</button>
+        <button class="option">7</button>
+        <button class="option">12</button>
+      </div><div class="quiz-explanation">VS-level interrupts are translated into S-level numbers when delegated: 10→9, 6→5, 2→1. The guest kernel recognizes it as the usual S timer interrupt (5).</div></div>
+      <div class="quiz-question"><p>What CSR write order does the specification recommend for a world switch?</p><div class="options">
+        <button class="option">new vsatp → new hgatp</button>
+        <button class="option">new hgatp → new vsatp → HFENCE.GVMA</button>
+        <button class="option" data-correct>vsatp ← 0 → new hgatp → new vsatp</button>
+        <button class="option">vsatp and hgatp at once, with a single instruction</button>
+      </div><div class="quiz-explanation">There is no way to change the two CSRs atomically, so VS-stage is turned off first to keep speculative execution from caching one guest's VS translations under another guest's VMID.</div></div>
+      <div class="quiz-question"><p>How does HLVX.WU differ from an ordinary HLV.WU?</p><div class="options">
+        <button class="option">It is a store instruction</button>
+        <button class="option">It goes through only one stage of translation</button>
+        <button class="option" data-correct>It checks execute permission instead of read permission</button>
+        <button class="option">It executes only in M-mode</button>
+      </div><div class="quiz-explanation">HLVX was created to emulate a guest's instruction fetches. It can read instructions even from execute-only pages, but its exceptions are reported as ordinary load exceptions.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume II — “H” Extension for Hypervisor Support, Version 1.0</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Volume II — Control and Status Registers (CSR address listing)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-insns.html" target="_blank" rel="noopener">Volume II — RISC-V Privileged Instruction Set Listings</a> (HLV, HSV, HFENCE encodings)</li>
+      <li><a href="https://docs.riscv.org/reference/aia/v1.0/IMSIC.html" target="_blank" rel="noopener">RISC-V Advanced Interrupt Architecture v1.0 — IMSIC</a> (guest interrupt files)</li>
+      <li>Gerald J. Popek, Robert P. Goldberg, “Formal Requirements for Virtualizable Third Generation Architectures”, <i>Communications of the ACM</i> 17(7), 1974</li>
+      <li>Ravi Bhargava, Benjamin Serebrin, Francesco Spadini, Srilatha Manne, “Accelerating Two-Dimensional Page Walks for Virtualized Systems”, ASPLOS 2008 — analysis of the 24-access nested page walk</li>
+      <li>In this book: <a href="trap.html">Chapter 18 (Traps)</a>, <a href="virtual-memory.html">Chapter 19 (Virtual Memory)</a>, <a href="platform.html">Chapter 22 (SBI and AIA)</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   CSR substitution explorer: shows which CSR a csrr instruction actually reaches,
+   depending on the V bit, hstatus.VTVM, and henvcfg.STCE.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const VIRTUAL_INSTRUCTION_CODE = 22;
+  // S CSRs with a counterpart are redirected to their VS copy. Those without one (senvcfg, scounteren) are used as is.
+  const SUPERVISOR_CSRS = [
+    { name: "sstatus", address: 0x100, virtualName: "vsstatus", virtualAddress: 0x200 },
+    { name: "sie", address: 0x104, virtualName: "vsie", virtualAddress: 0x204 },
+    { name: "stvec", address: 0x105, virtualName: "vstvec", virtualAddress: 0x205 },
+    { name: "scounteren", address: 0x106, virtualName: null, virtualAddress: null },
+    { name: "senvcfg", address: 0x10a, virtualName: null, virtualAddress: null },
+    { name: "sscratch", address: 0x140, virtualName: "vsscratch", virtualAddress: 0x240 },
+    { name: "sepc", address: 0x141, virtualName: "vsepc", virtualAddress: 0x241 },
+    { name: "scause", address: 0x142, virtualName: "vscause", virtualAddress: 0x242 },
+    { name: "stval", address: 0x143, virtualName: "vstval", virtualAddress: 0x243 },
+    { name: "sip", address: 0x144, virtualName: "vsip", virtualAddress: 0x244 },
+    { name: "stimecmp", address: 0x14d, virtualName: "vstimecmp", virtualAddress: 0x24d },
+    { name: "satp", address: 0x180, virtualName: "vsatp", virtualAddress: 0x280 },
+  ];
+  const HYPERVISOR_CSRS = [
+    { name: "hstatus", address: 0x600 },
+    { name: "hedeleg", address: 0x602 },
+    { name: "hideleg", address: 0x603 },
+    { name: "hvip", address: 0x645 },
+    { name: "htval", address: 0x643 },
+    { name: "hgatp", address: 0x680 },
+  ];
+  // Names the user can pick: every S CSR plus a few accessed directly by name
+  const SELECTABLE_NAMES = SUPERVISOR_CSRS.map((csr) => csr.name).concat(["hstatus", "hgatp", "vsstatus", "vsatp"]);
+
+  const formatAddress = (address) => "0x" + address.toString(16).toUpperCase().padStart(3, "0");
+
+  function findAddressOf(name) {
+    const supervisor = SUPERVISOR_CSRS.find((csr) => csr.name === name);
+    if (supervisor) return supervisor.address;
+    const virtual = SUPERVISOR_CSRS.find((csr) => csr.virtualName === name);
+    if (virtual) return virtual.virtualAddress;
+    const hypervisor = HYPERVISOR_CSRS.find((csr) => csr.name === name);
+    return hypervisor ? hypervisor.address : null;
+  }
+
+  /** A direct transcription of the specification's substitution rule. The result holds the actual target or an exception. */
+  function resolveCsrAccess(name, isVirtualized, isVirtualTrapVirtualMemorySet, isTimerCompareEnabled) {
+    const requestedAddress = findAddressOf(name);
+    const supervisor = SUPERVISOR_CSRS.find((csr) => csr.name === name);
+    if (!isVirtualized) {
+      return { targetName: name, targetAddress: requestedAddress, requestedAddress, isException: false,
+        explanation: "In HS-mode with V=0, every CSR is accessed by its own name. In HS-mode even the VS CSRs can be read and written directly through their own addresses. This is how a hypervisor saves and restores guest state during a world switch." };
+    }
+    if (supervisor) {
+      if (!supervisor.virtualName) {
+        return { targetName: name, targetAddress: requestedAddress, requestedAddress, isException: false,
+          explanation: "<code>" + name + "</code> has no VS copy. The same register is used even when V=1, so the hypervisor must save and restore it itself when switching guests." };
+      }
+      if (name === "satp" && isVirtualTrapVirtualMemorySet) {
+        return { targetName: null, targetAddress: null, requestedAddress, isException: true,
+          explanation: "With <code>hstatus.VTVM=1</code>, VS-mode accesses to <code>satp</code> and SFENCE.VMA are handed to the hypervisor as a <b>virtual-instruction exception (22)</b>. This is used when the hypervisor wants to watch the guest switch address spaces, for example with techniques such as shadow page tables." };
+      }
+      if (name === "stimecmp" && !isTimerCompareEnabled) {
+        return { targetName: null, targetAddress: null, requestedAddress, isException: true,
+          explanation: "With <code>henvcfg.STCE=0</code>, accessing <code>stimecmp</code> (really vstimecmp) with V=1 becomes a <b>virtual-instruction exception (22)</b>. It means the hypervisor intends to emulate the guest timer through the SBI." };
+      }
+      return { targetName: supervisor.virtualName, targetAddress: supervisor.virtualAddress, requestedAddress, isException: false,
+        explanation: "Because V=1, the access to address <code>" + formatAddress(supervisor.address) + "</code> is redirected to <b><code>" + supervisor.virtualName + "</code></b> (<code>" + formatAddress(supervisor.virtualAddress) + "</code>). HS's <code>" + name + "</code> sits idle, keeping its value." };
+    }
+    return { targetName: null, targetAddress: null, requestedAddress, isException: true,
+      explanation: "In VS-mode, touching a hypervisor CSR or a VS CSR <b>directly through its own address</b> raises a <b>virtual-instruction exception (22)</b>. Because the access would be allowed in HS (it is HS-qualified), the result is a virtual-instruction exception, not an illegal-instruction exception." };
+  }
+
+  const supervisorBank = document.getElementById("csr-supervisor-bank");
+  const virtualBank = document.getElementById("csr-virtual-bank");
+  const hypervisorBank = document.getElementById("csr-hypervisor-bank");
+  const nameSegmented = document.getElementById("csr-name-segmented");
+  const vtvmCheckbox = document.getElementById("csr-vtvm-checkbox");
+  const stceCheckbox = document.getElementById("csr-stce-checkbox");
+  let selectedName = "sepc";
+  let isVirtualized = false;
+
+  nameSegmented.innerHTML = SELECTABLE_NAMES.map((name) => '<button data-value="' + name + '"' + (name === selectedName ? ' class="on"' : "") + ">" + name + "</button>").join("");
+
+  function cellHtml(name, address, classNames) {
+    return '<div class="cell ' + classNames + '" data-name="' + name + '"><div class="cell-name"><span>' + formatAddress(address) + '</span></div><div class="cell-value">' + name + "</div></div>";
+  }
+
+  function render() {
+    const result = resolveCsrAccess(selectedName, isVirtualized, vtvmCheckbox.checked, stceCheckbox.checked);
+    const classFor = (name) => {
+      const classNames = [];
+      if (name === result.targetName) classNames.push("active");
+      else if (name === selectedName) classNames.push(result.isException ? "is-exception" : "is-ignored");
+      return classNames.join(" ");
+    };
+    supervisorBank.innerHTML = SUPERVISOR_CSRS.map((csr) => cellHtml(csr.name, csr.address, classFor(csr.name))).join("");
+    virtualBank.innerHTML = SUPERVISOR_CSRS.filter((csr) => csr.virtualName).map((csr) => cellHtml(csr.virtualName, csr.virtualAddress, classFor(csr.virtualName))).join("");
+    hypervisorBank.innerHTML = HYPERVISOR_CSRS.map((csr) => cellHtml(csr.name, csr.address, classFor(csr.name))).join("");
+
+    document.getElementById("csr-instruction-text").textContent = "csrr a0, " + selectedName;
+    const targetText = document.getElementById("csr-target-text");
+    if (result.isException) {
+      targetText.textContent = "virtual-instruction exception (" + VIRTUAL_INSTRUCTION_CODE + ")";
+      targetText.classList.add("is-exception");
+    } else {
+      targetText.textContent = result.targetName + " (" + formatAddress(result.targetAddress) + ")";
+      targetText.classList.remove("is-exception");
+    }
+    document.getElementById("csr-readout-requested").textContent = formatAddress(result.requestedAddress);
+    document.getElementById("csr-readout-target").textContent = result.isException ? "—" : result.targetName;
+    document.getElementById("csr-readout-result").textContent = result.isException ? "exception " + VIRTUAL_INSTRUCTION_CODE : "OK";
+    document.getElementById("csr-description").innerHTML = result.explanation;
+  }
+
+  const nameControl = book.segmented(nameSegmented, (value) => { selectedName = value; render(); });
+  book.segmented("csr-mode-segmented", (value) => { isVirtualized = value === "1"; render(); });
+  vtvmCheckbox.addEventListener("change", render);
+  stceCheckbox.addEventListener("change", render);
+  // Clicking a cell also selects that CSR (only if it is a selectable name)
+  [supervisorBank, virtualBank, hypervisorBank].forEach((bank) => {
+    bank.addEventListener("click", (event) => {
+      const cell = event.target.closest(".cell");
+      if (cell && SELECTABLE_NAMES.includes(cell.dataset.name)) nameControl.set(cell.dataset.name);
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Two-dimensional page walk counter: lights up and counts, one cell at a time, the memory accesses
+   of n guest levels × m G-stage levels. Cell (row, column): row = guest level (+ a final data row),
+   column = G-stage level (+ a final "guest PTE read" column).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const GUEST_LEVELS_BY_MODE = { sv39: 3, sv48: 4, sv57: 5 };
+  const HOST_LEVELS_BY_MODE = { bare: 0, sv39x4: 3, sv48x4: 4, sv57x4: 5 };
+  const GUEST_MODE_NAMES = { sv39: "Sv39", sv48: "Sv48", sv57: "Sv57" };
+  const HOST_MODE_NAMES = { bare: "Bare", sv39x4: "Sv39x4", sv48x4: "Sv48x4", sv57x4: "Sv57x4" };
+  const SECONDS_PER_AUTO_STEP = 0.7;
+  const SECONDS_PER_TOKEN_MOVE = 0.32;
+  const NARROW_WIDTH = 520;
+
+  /** Builds the access order. The data access is the single last cell and is not counted as a page-table read. */
+  function buildWalkSteps(guestLevels, hostLevels) {
+    const steps = [];
+    let tableReadCount = 0;
+    for (let row = 0; row <= guestLevels; row += 1) {
+      const isFinalRow = row === guestLevels;
+      const guestLevel = guestLevels - 1 - row;
+      for (let column = 0; column < hostLevels; column += 1) {
+        tableReadCount += 1;
+        steps.push({ row, column, kind: "gstage", number: tableReadCount, guestLevel, hostLevel: hostLevels - 1 - column, isFinalRow });
+      }
+      if (isFinalRow) {
+        steps.push({ row, column: hostLevels, kind: "data", number: tableReadCount, guestLevel, hostLevel: -1, isFinalRow });
+      } else {
+        tableReadCount += 1;
+        steps.push({ row, column: hostLevels, kind: "guestPte", number: tableReadCount, guestLevel, hostLevel: -1, isFinalRow });
+      }
+    }
+    return steps;
+  }
+  const totalTableReads = (guestLevels, hostLevels) => guestLevels * hostLevels + guestLevels + hostLevels;
+
+  function describeStep(step, guestLevels, hostLevels) {
+    const total = totalTableReads(guestLevels, hostLevels);
+    if (step.kind === "data") {
+      return "Finally, the <b>data</b> is accessed through the SPA. This one access comes after <b>" + total + "</b> page-table reads.";
+    }
+    if (step.kind === "guestPte") {
+      let text = "<b>Read #" + step.number + "</b> · ";
+      if (hostLevels === 0) text += "G-stage is Bare, so the GPA is the SPA. Right away, ";
+      else text += "Now that the SPA is known, ";
+      text += "the <b>VS level " + step.guestLevel + " PTE</b> itself is read. ";
+      if (step.guestLevel === 0) text += "It is the leaf PTE: out comes the <b>GPA</b> of the page holding the data.";
+      else text += "The PPN inside it is the <b>GPA</b> of the next table.";
+      return text;
+    }
+    let text = "<b>Read #" + step.number + "</b> · ";
+    if (step.column === 0) {
+      if (step.isFinalRow) {
+        text += "The GPA of the data, given by the leaf, must also be turned into an SPA. Starting again from the hgatp root, ";
+      } else if (step.row === 0) {
+        text += "The starting point of the guest walk, <code>vsatp.PPN×4096 + VPN[" + step.guestLevel + "]×8</code>, is a GPA, so before this PTE can be read, we start at the hgatp root (16 KiB) table: ";
+      } else {
+        text += "The address of the VS level " + step.guestLevel + " PTE, built from the previous PTE's PPN, is also a GPA. Starting again from the hgatp root, ";
+      }
+      text += "the <b>G-stage level " + step.hostLevel + "</b> PTE is read.";
+    } else {
+      text += "Next G-stage step: the <b>level " + step.hostLevel + "</b> PTE is read.";
+      if (step.hostLevel === 0) text += " Now the SPA of this GPA is known.";
+    }
+    return text;
+  }
+
+  const canvas = document.getElementById("nested-walk-canvas");
+  const description = document.getElementById("nested-walk-description");
+  const playButton = document.getElementById("nested-walk-play");
+  let guestMode = "sv39";
+  let hostMode = "sv39x4";
+  let steps = [];
+  let currentStepIndex = -1;
+  let isPlaying = false;
+  let autoStepTimer = 0;
+  let tokenProgress = 1;
+  let pulsePhase = 0;
+  let lastLayout = null;
+
+  function computeLayout(width, height) {
+    const guestLevels = GUEST_LEVELS_BY_MODE[guestMode];
+    const hostLevels = HOST_LEVELS_BY_MODE[hostMode];
+    const isNarrow = width < NARROW_WIDTH;
+    const padding = isNarrow ? 8 : 14;
+    const labelWidth = book.clamp(width * 0.17, 54, 132);
+    const headerHeight = isNarrow ? 26 : 32;
+    const gap = isNarrow ? 4 : 8;
+    const columnCount = hostLevels + 1;
+    const rowCount = guestLevels + 1;
+    const gridLeft = padding + labelWidth;
+    const gridTop = padding + headerHeight;
+    const cellWidth = (width - gridLeft - padding - gap * (columnCount - 1)) / columnCount;
+    const cellHeight = (height - gridTop - padding - gap * (rowCount - 1)) / rowCount;
+    return { guestLevels, hostLevels, isNarrow, padding, labelWidth, headerHeight, gap, columnCount, rowCount, gridLeft, gridTop, cellWidth, cellHeight };
+  }
+
+  function cellCenter(layout, row, column) {
+    return {
+      x: layout.gridLeft + column * (layout.cellWidth + layout.gap) + layout.cellWidth / 2,
+      y: layout.gridTop + row * (layout.cellHeight + layout.gap) + layout.cellHeight / 2,
+    };
+  }
+
+  function draw(context, width, height, colors) {
+    const layout = computeLayout(width, height);
+    lastLayout = layout;
+    const fontSize = layout.isNarrow ? 11 : 13;
+    // Column headers
+    for (let column = 0; column < layout.columnCount; column += 1) {
+      const center = cellCenter(layout, 0, column);
+      let label;
+      if (column < layout.hostLevels) {
+        const hostLevel = layout.hostLevels - 1 - column;
+        label = layout.isNarrow ? "G" + hostLevel : "G-stage L" + hostLevel;
+      } else if (layout.hostLevels === 0) {
+        label = layout.isNarrow ? "Read" : "PTE read (GPA = SPA)";
+      } else {
+        label = layout.isNarrow ? "Read" : "Guest PTE read";
+      }
+      book.drawText(context, label, center.x, layout.padding + layout.headerHeight / 2, { size: fontSize, color: colors.dim, align: "center", bold: true });
+    }
+    // Row headers
+    for (let row = 0; row < layout.rowCount; row += 1) {
+      const center = cellCenter(layout, row, 0);
+      let label;
+      if (row === layout.guestLevels) label = layout.isNarrow ? "Data" : "Data GPA";
+      else {
+        const guestLevel = layout.guestLevels - 1 - row;
+        label = layout.isNarrow ? "VS L" + guestLevel : "VS level " + guestLevel;
+      }
+      book.drawText(context, label, layout.padding, center.y, { size: fontSize, color: colors.text, bold: true });
+    }
+    // Connect the path taken so far with a faint line
+    if (currentStepIndex > 0) {
+      context.save();
+      context.strokeStyle = colors.accent;
+      context.globalAlpha = 0.35;
+      context.lineWidth = 2;
+      context.setLineDash([5, 5]);
+      context.beginPath();
+      for (let index = 0; index <= currentStepIndex; index += 1) {
+        const center = cellCenter(layout, steps[index].row, steps[index].column);
+        if (index === 0) context.moveTo(center.x, center.y);
+        else context.lineTo(center.x, center.y);
+      }
+      context.stroke();
+      context.restore();
+    }
+    // Cells
+    steps.forEach((step, index) => {
+      const center = cellCenter(layout, step.row, step.column);
+      const left = center.x - layout.cellWidth / 2;
+      const top = center.y - layout.cellHeight / 2;
+      const isDone = index <= currentStepIndex;
+      const isCurrent = index === currentStepIndex;
+      let fill = colors.surface;
+      let stroke = colors.border;
+      if (isDone) {
+        if (step.kind === "gstage") { fill = colors.tealSoft; stroke = colors.teal; }
+        else if (step.kind === "guestPte") { fill = colors.violetSoft; stroke = colors.violet; }
+        else { fill = colors.goldSoft; stroke = colors.gold; }
+      }
+      book.roundedRectangle(context, left, top, layout.cellWidth, layout.cellHeight, 8);
+      // The soft colors are translucent and would let the path line show through, so paint an opaque background first.
+      context.fillStyle = colors.elevated;
+      context.fill();
+      context.fillStyle = fill;
+      context.fill();
+      context.lineWidth = isCurrent ? 3 : 1.2;
+      context.strokeStyle = isCurrent ? colors.gold : stroke;
+      if (isCurrent) context.globalAlpha = 0.65 + 0.35 * Math.sin(pulsePhase * 5);
+      context.stroke();
+      context.globalAlpha = 1;
+      const textColor = isDone ? colors.text : colors.faint;
+      const numberText = step.kind === "data" ? "D" : String(step.number);
+      const hasRoomForLabel = layout.cellHeight >= 46 && layout.cellWidth >= 64;
+      const numberSize = Math.round(book.clamp(Math.min(layout.cellWidth, layout.cellHeight) * 0.34, 12, 20));
+      book.drawText(context, numberText, center.x, hasRoomForLabel ? center.y - 7 : center.y, { size: numberSize, bold: true, color: textColor, align: "center", mono: true });
+      if (hasRoomForLabel) {
+        let kindLabel = "G-stage";
+        if (step.kind === "guestPte") kindLabel = "VS PTE";
+        if (step.kind === "data") kindLabel = "Data";
+        book.drawText(context, kindLabel, center.x, center.y + 13, { size: 11, color: isDone ? colors.dim : colors.faint, align: "center" });
+      }
+    });
+    // Moving token: slides from the previous cell to the current one
+    if (currentStepIndex >= 0) {
+      const target = cellCenter(layout, steps[currentStepIndex].row, steps[currentStepIndex].column);
+      let origin = target;
+      if (currentStepIndex > 0) origin = cellCenter(layout, steps[currentStepIndex - 1].row, steps[currentStepIndex - 1].column);
+      const fraction = book.easeInOut(book.clamp(tokenProgress, 0, 1));
+      const tokenX = book.linearInterpolate(origin.x, target.x, fraction);
+      const tokenY = book.linearInterpolate(origin.y, target.y, fraction);
+      context.beginPath();
+      context.arc(tokenX, tokenY + layout.cellHeight * 0.32, layout.isNarrow ? 4 : 6, 0, Math.PI * 2);
+      context.fillStyle = colors.gold;
+      context.fill();
+    }
+  }
+
+  const drawing = book.createCanvas(canvas, draw, { aspectRatio: 0.56, minimumHeight: 330, maximumHeight: 500 });
+
+  function updateReadout() {
+    const guestLevels = GUEST_LEVELS_BY_MODE[guestMode];
+    const hostLevels = HOST_LEVELS_BY_MODE[hostMode];
+    const total = totalTableReads(guestLevels, hostLevels);
+    let done = 0;
+    if (currentStepIndex >= 0) done = steps[currentStepIndex].number;
+    document.getElementById("nested-walk-count").textContent = done + " / " + total;
+    document.getElementById("nested-walk-formula").textContent = guestLevels + "·" + hostLevels + "+" + guestLevels + "+" + hostLevels + " = " + total;
+    document.getElementById("nested-walk-native").textContent = String(guestLevels);
+    document.getElementById("nested-walk-ratio").textContent = (total / guestLevels).toFixed(1) + "×";
+  }
+
+  function reset() {
+    steps = buildWalkSteps(GUEST_LEVELS_BY_MODE[guestMode], HOST_LEVELS_BY_MODE[hostMode]);
+    currentStepIndex = -1;
+    tokenProgress = 1;
+    setPlaying(false);
+    description.innerHTML = GUEST_MODE_NAMES[guestMode] + " guest × " + HOST_MODE_NAMES[hostMode] + " G-stage. Assume every TLB lookup misses. Press <b>Step</b> to make the first memory access.";
+    updateReadout();
+    drawing.redraw();
+  }
+
+  function step() {
+    if (currentStepIndex >= steps.length - 1) { setPlaying(false); return; }
+    currentStepIndex += 1;
+    // If the loop is stopped (e.g. by a reduced-motion setting), place the token at its destination right away
+    tokenProgress = loop.isRunning() ? 0 : 1;
+    const guestLevels = GUEST_LEVELS_BY_MODE[guestMode];
+    const hostLevels = HOST_LEVELS_BY_MODE[hostMode];
+    description.innerHTML = describeStep(steps[currentStepIndex], guestLevels, hostLevels);
+    updateReadout();
+    drawing.redraw();
+    if (currentStepIndex >= steps.length - 1) setPlaying(false);
+  }
+
+  function setPlaying(shouldPlay) {
+    isPlaying = shouldPlay;
+    autoStepTimer = 0;
+    playButton.textContent = isPlaying ? "Pause" : "Play";
+    if (isPlaying && !loop.isRunning()) loop.start();
+  }
+
+  const loop = book.animationLoop(canvas, (deltaSeconds) => {
+    pulsePhase += deltaSeconds;
+    if (tokenProgress < 1) tokenProgress = Math.min(1, tokenProgress + deltaSeconds / SECONDS_PER_TOKEN_MOVE);
+    if (isPlaying) {
+      autoStepTimer += deltaSeconds;
+      if (autoStepTimer >= SECONDS_PER_AUTO_STEP) { autoStepTimer = 0; step(); }
+    }
+    drawing.redraw();
+  });
+
+  document.getElementById("nested-walk-step").addEventListener("click", () => { setPlaying(false); step(); });
+  playButton.addEventListener("click", () => {
+    if (isPlaying) { setPlaying(false); return; }
+    if (currentStepIndex >= steps.length - 1) reset();
+    setPlaying(true);
+  });
+  document.getElementById("nested-walk-reset").addEventListener("click", reset);
+  book.segmented("nested-walk-guest", (value) => { guestMode = value; reset(); });
+  book.segmented("nested-walk-host", (value) => { hostMode = value; reset(); });
+  if (lastLayout === null) drawing.redraw();
+})();
+
+/* ---------------------------------------------------------------------------
+   Trap routing simulator: given an event and the medeleg/hedeleg (or mideleg/hideleg) settings,
+   shows which mode receives the trap and which CSRs are written.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const LANE_CENTER_Y = { M: 43, HS: 115, VS: 187, VU: 259 };
+  const ORIGIN_X = 300;
+  const HANDLER_X = 600;
+  const ROUTE_ANIMATION_MILLISECONDS = 900;
+  const CURVE_PULL = 150;
+  const VIRTUAL_SUPERVISOR_TIMER_INTERRUPT = 6;
+  const SUPERVISOR_TIMER_INTERRUPT = 5;
+  // Read-only zero bits of hedeleg: exceptions that cannot be sent down to VS
+  const HEDELEG_READ_ONLY_ZERO = new Set([9, 10, 11, 16, 20, 21, 22, 23]);
+  // Typical setup: firmware sends guest-related exceptions to HS; the hypervisor sends guest-app calls and page faults to the guest
+  const COMMON_MEDELEG = [0, 3, 8, 10, 12, 13, 15, 20, 21, 22, 23];
+  const COMMON_HEDELEG = [0, 3, 8, 12, 13, 15];
+  const EXAMPLE_GUEST_VIRTUAL_ADDRESS = "0xffffffc000801238";
+  const EXAMPLE_GUEST_PHYSICAL_ADDRESS = 0x80801238;
+  const EXAMPLE_USER_VIRTUAL_ADDRESS = "0x0000000000400010";
+  const CSRR_HGATP_ENCODING = "0x68002573";
+
+  const EVENTS = {
+    "ecall-from-virtual-user": { origin: "VU", isInterrupt: false, code: 8, name: "Environment call from U/VU-mode", trapValue: "0", hasGuestVirtualAddress: false, story: "A guest app made a system call to the guest kernel." },
+    "ecall-from-virtual-supervisor": { origin: "VS", isInterrupt: false, code: 10, name: "Environment call from VS-mode", trapValue: "0", hasGuestVirtualAddress: false, story: "The guest kernel made an SBI call (e.g. to set a timer or print to the console). The hypervisor emulates the SBI for the guest." },
+    "page-fault": { origin: "VU", isInterrupt: false, code: 13, name: "Load page fault", trapValue: EXAMPLE_USER_VIRTUAL_ADDRESS, hasGuestVirtualAddress: true, story: "A guest app read an address the guest kernel has not mapped yet. This is a VS-stage problem, so the guest kernel can fix it." },
+    "guest-page-fault": { origin: "VS", isInterrupt: false, code: 21, name: "Load guest-page fault", trapValue: EXAMPLE_GUEST_VIRTUAL_ADDRESS, hasGuestVirtualAddress: true, guestPhysicalAddress: EXAMPLE_GUEST_PHYSICAL_ADDRESS, story: "The GPA (0x80801238) of the address the guest kernel read is not mapped in G-stage. The hypervisor has not given it real memory yet." },
+    "virtual-instruction": { origin: "VS", isInterrupt: false, code: 22, name: "Virtual instruction", trapValue: CSRR_HGATP_ENCODING + " (instruction bits) or 0", hasGuestVirtualAddress: false, story: "The guest kernel tried to read the hypervisor CSR <code>hgatp</code>. The instruction would be allowed in HS, so this is a virtual-instruction exception." },
+    "illegal-instruction": { origin: "VU", isInterrupt: false, code: 2, name: "Illegal instruction", trapValue: "instruction bits or 0", hasGuestVirtualAddress: false, story: "A guest app executed an undefined instruction." },
+    "guest-timer": { origin: "VS", isInterrupt: true, code: VIRTUAL_SUPERVISOR_TIMER_INTERRUPT, name: "Virtual supervisor timer interrupt", trapValue: "0", hasGuestVirtualAddress: false, story: "vstimecmp expired, or the hypervisor set hvip.VSTIP. Because the mideleg bit for a VS-level interrupt is read-only 1, it always bypasses M." },
+  };
+
+  const medelegBits = new Set(COMMON_MEDELEG);
+  const hedelegBits = new Set(COMMON_HEDELEG);
+  let isGuestTimerDelegated = true;
+
+  /** The specification's delegation rules. Returns the handling mode and the reported cause code. */
+  function routeTrap(event, medeleg, hedeleg, isHidelegSet) {
+    if (event.isInterrupt) {
+      // mideleg[6] is read-only 1 with the H extension → the interrupt comes down at least as far as HS
+      if (isHidelegSet) return { handler: "VS", reportedCode: SUPERVISOR_TIMER_INTERRUPT };
+      return { handler: "HS", reportedCode: event.code };
+    }
+    if (!medeleg.has(event.code)) return { handler: "M", reportedCode: event.code };
+    const isVirtualOrigin = event.origin === "VS" || event.origin === "VU";
+    if (isVirtualOrigin && !HEDELEG_READ_ONLY_ZERO.has(event.code) && hedeleg.has(event.code)) {
+      return { handler: "VS", reportedCode: event.code };
+    }
+    return { handler: "HS", reportedCode: event.code };
+  }
+
+  function causeText(event, reportedCode) {
+    if (event.isInterrupt) return "interrupt " + reportedCode;
+    return String(reportedCode);
+  }
+
+  function listCsrWrites(event, route) {
+    const previousPrivilege = event.origin === "VS" ? "1 (VS)" : "0 (VU)";
+    const gvaBit = event.hasGuestVirtualAddress ? "1" : "0";
+    const cause = "<b>" + causeText(event, route.reportedCode) + "</b>" + (event.isInterrupt ? " (most significant bit = 1)" : " · " + event.name);
+    let secondaryValue = "0";
+    if (event.guestPhysicalAddress) {
+      secondaryValue = "0x" + (event.guestPhysicalAddress >>> 2).toString(16) + " (= GPA ≫ 2) or 0";
+    }
+    let instructionValue = "0";
+    if (event.guestPhysicalAddress) instructionValue = "transformed load instruction or 0";
+    if (route.handler === "M") {
+      return ["<code>mepc</code> ← pc of the trapping instruction", "<code>mcause</code> ← " + cause, "<code>mtval</code> ← " + event.trapValue, "<code>mtval2</code> ← " + secondaryValue, "<code>mtinst</code> ← " + instructionValue,
+        "<code>mstatus.MPV</code> ← 1, <code>MPP</code> ← " + previousPrivilege + ", <code>GVA</code> ← " + gvaBit, "<code>MPIE</code> ← MIE, <code>MIE</code> ← 0", "V ← 0, pc ← <code>mtvec</code>"];
+    }
+    if (route.handler === "HS") {
+      return ["<code>sepc</code> ← pc of the trapping instruction", "<code>scause</code> ← " + cause, "<code>stval</code> ← " + event.trapValue, "<code>htval</code> ← " + secondaryValue, "<code>htinst</code> ← " + instructionValue,
+        "<code>hstatus.SPV</code> ← 1, <code>SPVP</code> ← " + previousPrivilege + ", <code>GVA</code> ← " + gvaBit, "<code>sstatus.SPP</code> ← " + previousPrivilege + ", <code>SPIE</code> ← SIE, <code>SIE</code> ← 0", "V ← 0, pc ← <code>stvec</code>"];
+    }
+    return ["<code>vsepc</code> ← pc of the trapping instruction", "<code>vscause</code> ← " + cause, "<code>vstval</code> ← " + event.trapValue,
+      "<code>vsstatus.SPP</code> ← " + previousPrivilege + ", <code>SPIE</code> ← SIE, <code>SIE</code> ← 0", "V stays 1, pc ← <code>vstvec</code>", "<code>hstatus</code> and HS's <code>sstatus</code> do not change"];
+  }
+
+  const eventSelect = document.getElementById("trap-event-select");
+  const firstCheckbox = document.getElementById("trap-first-checkbox");
+  const secondCheckbox = document.getElementById("trap-second-checkbox");
+  const firstLabel = document.getElementById("trap-first-label");
+  const secondLabel = document.getElementById("trap-second-label");
+  const readOnlyNote = document.getElementById("trap-read-only-note");
+  const routePath = document.getElementById("trap-route-path");
+  const routeDot = document.getElementById("trap-route-dot");
+  const originMarker = document.getElementById("trap-origin-marker");
+  const originLabel = document.getElementById("trap-origin-label");
+  const handlerLabel = document.getElementById("trap-handler-label");
+  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let animationFrameRequest = 0;
+
+  const currentEvent = () => EVENTS[eventSelect.value];
+
+  // When the event changes, set the checkboxes to the delegation bits for that event
+  function syncCheckboxes() {
+    const event = currentEvent();
+    if (event.isInterrupt) {
+      firstLabel.textContent = "mideleg[6] = 1 (read-only 1)";
+      firstCheckbox.checked = true;
+      firstCheckbox.disabled = true;
+      secondLabel.textContent = "hideleg[6]";
+      secondCheckbox.checked = isGuestTimerDelegated;
+      secondCheckbox.disabled = false;
+      readOnlyNote.textContent = "";
+      return;
+    }
+    firstLabel.textContent = "medeleg[" + event.code + "]";
+    firstCheckbox.disabled = false;
+    firstCheckbox.checked = medelegBits.has(event.code);
+    secondLabel.textContent = "hedeleg[" + event.code + "]";
+    if (HEDELEG_READ_ONLY_ZERO.has(event.code)) {
+      secondCheckbox.checked = false;
+      secondCheckbox.disabled = true;
+      readOnlyNote.textContent = "hedeleg[" + event.code + "] is read-only 0 — cannot be delegated to the guest";
+    } else {
+      secondCheckbox.disabled = false;
+      secondCheckbox.checked = hedelegBits.has(event.code);
+      readOnlyNote.textContent = "";
+    }
+  }
+
+  function setLaneClasses(origin, handler) {
+    Object.keys(LANE_CENTER_Y).forEach((lane) => {
+      const classNames = ["trap-lane"];
+      if (lane === "VS" || lane === "VU") classNames.push("is-virtual");
+      if (lane === origin) classNames.push("is-origin");
+      if (lane === handler) classNames.push("is-handler");
+      document.getElementById("trap-lane-" + lane).setAttribute("class", classNames.join(" "));
+    });
+  }
+
+  function placeRoute(origin, handler) {
+    const startY = LANE_CENTER_Y[origin];
+    const endY = LANE_CENTER_Y[handler];
+    routePath.setAttribute("d", "M" + ORIGIN_X + " " + startY + " C " + (ORIGIN_X + CURVE_PULL) + " " + startY + ", " + (HANDLER_X - CURVE_PULL) + " " + endY + ", " + (HANDLER_X - 8) + " " + endY);
+    originMarker.setAttribute("cy", startY);
+    originLabel.setAttribute("y", startY - 15);
+    handlerLabel.setAttribute("y", endY + 5);
+  }
+
+  function moveDot(fraction) {
+    const length = routePath.getTotalLength();
+    const point = routePath.getPointAtLength(length * fraction);
+    routeDot.setAttribute("cx", point.x);
+    routeDot.setAttribute("cy", point.y);
+  }
+
+  /** The body font draws an x between digits like a multiplication sign, so wrap hex numbers outside code in monospace code. */
+  function wrapHexInCode(html) {
+    return html.split(/(<code>.*?<\/code>)/).map((piece) => {
+      if (piece.startsWith("<code>")) return piece;
+      return piece.replace(/\b0x[0-9a-fA-F]+\b/g, (hexText) => "<code>" + hexText + "</code>");
+    }).join("");
+  }
+  function fire() {
+    const event = currentEvent();
+    const route = routeTrap(event, medelegBits, hedelegBits, isGuestTimerDelegated);
+    setLaneClasses(event.origin, route.handler);
+    placeRoute(event.origin, route.handler);
+    originLabel.textContent = event.isInterrupt ? "interrupt" : "exception " + event.code;
+    let causeRegister = "vscause";
+    if (route.handler === "M") causeRegister = "mcause";
+    if (route.handler === "HS") causeRegister = "scause";
+    handlerLabel.textContent = causeRegister + " = " + causeText(event, route.reportedCode);
+
+    if (animationFrameRequest) cancelAnimationFrame(animationFrameRequest);
+    if (prefersReducedMotion) {
+      moveDot(1);
+    } else {
+      const startTime = performance.now();
+      const animate = (time) => {
+        const fraction = Math.min(1, (time - startTime) / ROUTE_ANIMATION_MILLISECONDS);
+        moveDot(window.RiscvBook.easeInOut(fraction));
+        animationFrameRequest = fraction < 1 ? requestAnimationFrame(animate) : 0;
+      };
+      animationFrameRequest = requestAnimationFrame(animate);
+    }
+
+    const handlerNames = { M: "M-mode (firmware)", HS: "HS-mode (hypervisor)", VS: "VS-mode (guest kernel)" };
+    document.getElementById("trap-readout-handler").textContent = route.handler;
+    document.getElementById("trap-readout-virtualization").textContent = route.handler === "VS" ? "1" : "0";
+    document.getElementById("trap-readout-cause").textContent = causeRegister + " = " + causeText(event, route.reportedCode);
+    let why;
+    if (event.isInterrupt) {
+      why = isGuestTimerDelegated ? "Since hideleg[6]=1, it goes to the guest, and code 6 is translated into S timer interrupt <b>5</b>." : "Since hideleg[6]=0, the hypervisor receives it. The code stays 6, the VS timer interrupt.";
+    } else if (route.handler === "M") {
+      why = "medeleg[" + event.code + "]=0, so it was not delegated. The default destination of every trap is M.";
+    } else if (route.handler === "HS") {
+      why = HEDELEG_READ_ONLY_ZERO.has(event.code) ? "medeleg brought it down to HS, but hedeleg[" + event.code + "] is read-only 0, so it stops here." : "medeleg[" + event.code + "]=1 brought it to HS, and since hedeleg[" + event.code + "]=0 it does not go on to the guest.";
+    } else {
+      why = "Both medeleg and hedeleg are set and the trap occurred with V=1, so the guest kernel receives it directly. The hypervisor knows nothing about it.";
+    }
+    const descriptionHtml = "<b>" + handlerNames[route.handler] + "</b> receives it. " + event.story + " " + why +
+      '<ul class="trap-write-list">' + listCsrWrites(event, route).map((line) => "<li>" + line + "</li>").join("") + "</ul>";
+    document.getElementById("trap-description").innerHTML = wrapHexInCode(descriptionHtml);
+  }
+
+  eventSelect.addEventListener("change", () => { syncCheckboxes(); fire(); });
+  firstCheckbox.addEventListener("change", () => {
+    const event = currentEvent();
+    if (event.isInterrupt) return;
+    if (firstCheckbox.checked) medelegBits.add(event.code); else medelegBits.delete(event.code);
+    fire();
+  });
+  secondCheckbox.addEventListener("change", () => {
+    const event = currentEvent();
+    if (event.isInterrupt) isGuestTimerDelegated = secondCheckbox.checked;
+    else if (secondCheckbox.checked) hedelegBits.add(event.code);
+    else hedelegBits.delete(event.code);
+    fire();
+  });
+  document.getElementById("trap-fire-button").addEventListener("click", fire);
+  document.getElementById("trap-default-button").addEventListener("click", () => {
+    medelegBits.clear(); COMMON_MEDELEG.forEach((code) => medelegBits.add(code));
+    hedelegBits.clear(); COMMON_HEDELEG.forEach((code) => hedelegBits.add(code));
+    isGuestTimerDelegated = true;
+    syncCheckboxes();
+    fire();
+  });
+  syncCheckboxes();
+  fire();
+})();
+</script>
+</body>
+</html>

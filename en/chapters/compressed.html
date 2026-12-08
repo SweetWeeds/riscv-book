@@ -1,0 +1,1953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13 C and Zc*: Compressed Instructions · RISC-V Book</title>
+<meta name="description" content="Learn the C extension, which shrinks common RISC-V instructions to 16 bits, and the Zc* extensions (Zca·Zcf·Zcd·Zcb·Zcmp·Zcmt) through the nine formats, registers x8–x15, scaled immediates, and compressor, code-density, and instruction-fetch simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .compressor-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .compressor-presets button { font: inherit; font-family: var(--mono); font-size: 12.5px; padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); cursor: pointer; }
+  .compressor-presets button:hover { border-color: var(--accent); color: var(--accent); }
+  .compressor-output .original-line { font-family: var(--mono); font-size: 14px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .compressor-output .headline { font-size: 17px; font-weight: 700; margin: 8px 0 2px; overflow-wrap: anywhere; }
+  .compressor-output .headline.is-success { color: var(--ok); }
+  .compressor-output .headline.is-failure { color: var(--bad); }
+  .compressor-output .expansion { font-size: 14px; color: var(--text-dim); margin: 4px 0 0; overflow-wrap: anywhere; }
+  .compressor-output .bitfield .field .name { font-size: 11.5px; }
+  .candidate-list { list-style: none; padding: 0 !important; margin: 12px 0 0 !important; font-size: 14.5px; }
+  .candidate-list li { padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; margin: 6px 0; background: var(--bg); line-height: 1.55; }
+  .candidate-list li.is-possible { border-color: var(--ok); background: var(--ok-soft); }
+  .candidate-list li.is-chosen { box-shadow: inset 4px 0 0 var(--ok); }
+  .candidate-list .mark { font-weight: 800; margin-right: 6px; }
+  .candidate-list .is-possible .mark { color: var(--ok); }
+  .candidate-list li:not(.is-possible) .mark { color: var(--bad); }
+  .candidate-list .reasons { display: block; color: var(--text-dim); font-size: 13.5px; }
+  .candidate-list .note { display: block; color: var(--text-faint); font-size: 13px; }
+  .compressor-notes { margin: 10px 0 0; font-size: 14px; color: var(--text-dim); }
+  .density-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .density-listing { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; max-height: 260px; overflow: auto; border-top: 1px solid var(--border); background: var(--canvas-bg); }
+  .density-listing .row { display: grid; grid-template-columns: 56px minmax(170px, 1fr) minmax(190px, 1.3fr); gap: 10px; padding: 3px 14px; white-space: nowrap; min-width: 470px; }
+  .density-listing .row.header { color: var(--text-faint); font-family: var(--font); font-weight: 700; position: sticky; top: 0; background: var(--surface); }
+  .density-listing .address { color: var(--text-faint); }
+  .density-listing .compressed { color: var(--accent-2); font-weight: 700; }
+  .density-listing .kept { color: var(--text-faint); }
+  .density-editor textarea { min-height: 150px; }
+  .format-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-dim); margin-top: 10px; }
+  .format-legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid var(--border); }
+  .format-legend .legend-function::before { background: var(--violet-soft); }
+  .format-legend .legend-register::before { background: var(--teal-soft); }
+  .format-legend .legend-immediate::before { background: var(--accent-2-soft); }
+  .format-legend .legend-opcode::before { background: var(--accent-soft); }
+</style>
+</head>
+<body data-chapter="compressed">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 13</div>
+    <h1>C and Zc*: Compressed Instructions</h1>
+    <p class="lead">Every base RISC-V instruction is 32 bits long. Yet when you look at real programs, more than half of the instructions carry only a few bits of information: <code>addi sp, sp, -16</code>, <code>mv a0, s0</code>, <code>ret</code>. <strong>The C extension gives these instructions short 16-bit names, cutting code size by 25–30%.</strong> The key idea is that it “invents no new instructions”: every 16-bit instruction expands to exactly one existing 32-bit instruction. In this chapter you will compress instructions yourself to see how that promise is realized in the bit layouts, and what the Zc* extensions, which split up and extend C, have added.</p>
+    <ul class="objectives">
+      <li>Explain how hardware determines instruction length when 16-bit and 32-bit instructions are mixed.</li>
+      <li>Distinguish the bit layouts and uses of the nine formats: CR·CI·CSS·CIW·CL·CS·CA·CB·CJ.</li>
+      <li>Understand why 3-bit register fields point to x8–x15 and why immediates are scaled by 4 or 16.</li>
+      <li>Decide whether a given 32-bit instruction can be compressed, and if not, pinpoint which condition fails.</li>
+      <li>Know how Zca·Zcf·Zcd·Zcb·Zcmp·Zcmt relate, and why Zcmp and Zcmt cannot be used together with Zcd.</li>
+      <li>Understand the challenges IALIGN=16 leaves for instruction-fetch hardware (instructions straddling boundaries, page faults).</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html" target="_blank" rel="noopener">"C" Extension v2.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html" target="_blank" rel="noopener">"Zc*" Extension v1.0.0</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why">
+    <h2>Why 16-Bit Instructions?</h2>
+    <p>A fixed 32-bit length keeps the decoder simple (<a href="encoding.html">Chapter 4</a>). The price is <b>code size</b>. <code>ret</code> carries nothing more than “jump to ra,” yet it still occupies a full 32 bits. Larger code means a microcontroller needs more flash memory, and a big server program overflows its instruction cache and slows down. RISC-V solves this with <span class="term">compressed instructions</span><span class="english">(RVC)</span>: for frequently used instructions that carry little information, it defines an additional 16-bit encoding.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 240" role="img" aria-label="Animation of eight instructions shrinking from 32 bytes to 20 bytes">
+        <text x="50" y="22" class="t t-bold">RV32I — all eight instructions are 32 bits</text>
+        <text x="818" y="22" text-anchor="end" class="t-mono">32 bytes</text>
+        <g class="t-faint">
+          <text x="50" y="46" text-anchor="middle" class="t-faint">0</text><text x="146" y="46" text-anchor="middle" class="t-faint">4</text><text x="242" y="46" text-anchor="middle" class="t-faint">8</text><text x="338" y="46" text-anchor="middle" class="t-faint">12</text><text x="434" y="46" text-anchor="middle" class="t-faint">16</text><text x="530" y="46" text-anchor="middle" class="t-faint">20</text><text x="626" y="46" text-anchor="middle" class="t-faint">24</text><text x="722" y="46" text-anchor="middle" class="t-faint">28</text><text x="818" y="46" text-anchor="middle" class="t-faint">32</text>
+        </g>
+        <g stroke="var(--grid)" stroke-width="1">
+          <line x1="50" y1="50" x2="50" y2="196"/><line x1="146" y1="50" x2="146" y2="196"/><line x1="242" y1="50" x2="242" y2="196"/><line x1="338" y1="50" x2="338" y2="196"/><line x1="434" y1="50" x2="434" y2="196"/><line x1="530" y1="50" x2="530" y2="196"/><line x1="626" y1="50" x2="626" y2="196"/><line x1="722" y1="50" x2="722" y2="196"/><line x1="818" y1="50" x2="818" y2="196"/>
+        </g>
+        <!-- Top: original layout -->
+        <g>
+          <rect x="52" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="98" y="73" text-anchor="middle" class="t-mono">addi</text><text x="98" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">sp,sp,-16</text>
+          <rect x="148" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="194" y="73" text-anchor="middle" class="t-mono">sw</text><text x="194" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">ra,12(sp)</text>
+          <rect x="244" y="56" width="92" height="40" rx="6" class="f-accent-soft"/><text x="290" y="73" text-anchor="middle" class="t-mono">lui</text><text x="290" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">t1,0x12345</text>
+          <rect x="340" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="386" y="73" text-anchor="middle" class="t-mono">lw</text><text x="386" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">a1,0(a0)</text>
+          <rect x="436" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="482" y="73" text-anchor="middle" class="t-mono">add</text><text x="482" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">a1,a1,t1</text>
+          <rect x="532" y="56" width="92" height="40" rx="6" class="f-accent-soft"/><text x="578" y="73" text-anchor="middle" class="t-mono">slt</text><text x="578" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">t0,a1,a2</text>
+          <rect x="628" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="674" y="73" text-anchor="middle" class="t-mono">lw</text><text x="674" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">ra,12(sp)</text>
+          <rect x="724" y="56" width="92" height="40" rx="6" class="f-gold-soft"/><text x="770" y="73" text-anchor="middle" class="t-mono">ret</text><text x="770" y="89" text-anchor="middle" class="t-mono" style="font-size:10.5px;fill:var(--text-faint)">(jalr)</text>
+        </g>
+        <!-- Bottom: layout that packs together as it compresses -->
+        <text x="50" y="132" class="t t-bold">RV32IC — common instructions become 16 bits</text>
+        <text x="818" y="132" text-anchor="end" class="t-mono">32 bytes<animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+        <text x="818" y="132" text-anchor="end" class="t-gold" opacity="0">20 bytes (−37.5%)<animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+        <rect x="532" y="150" width="284" height="40" rx="6" class="f-ok-soft" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+        <text x="674" y="175" text-anchor="middle" class="t-ok" opacity="0">12 bytes freed<animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+        <g>
+          <rect x="52" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="98" y="175" text-anchor="middle" class="t-mono">addi<animate attributeName="x" values="98;98;74;74;98" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="148" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="x" values="148;148;100;100;148" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="194" y="175" text-anchor="middle" class="t-mono">sw<animate attributeName="x" values="194;194;122;122;194" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="244" y="150" width="92" height="40" rx="6" class="f-accent-soft"><animate attributeName="x" values="244;244;148;148;244" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="290" y="175" text-anchor="middle" class="t-mono">lui<animate attributeName="x" values="290;290;194;194;290" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="340" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="x" values="340;340;244;244;340" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="386" y="175" text-anchor="middle" class="t-mono">lw<animate attributeName="x" values="386;386;266;266;386" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="436" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="x" values="436;436;292;292;436" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="482" y="175" text-anchor="middle" class="t-mono">add<animate attributeName="x" values="482;482;314;314;482" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="532" y="150" width="92" height="40" rx="6" class="f-accent-soft"><animate attributeName="x" values="532;532;340;340;532" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="578" y="175" text-anchor="middle" class="t-mono">slt<animate attributeName="x" values="578;578;386;386;578" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="628" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="x" values="628;628;436;436;628" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="674" y="175" text-anchor="middle" class="t-mono">lw<animate attributeName="x" values="674;674;458;458;674" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+          <rect x="724" y="150" width="92" height="40" rx="6" class="f-gold-soft"><animate attributeName="x" values="724;724;484;484;724" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/><animate attributeName="width" values="92;92;44;44;92" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></rect>
+          <text x="770" y="175" text-anchor="middle" class="t-mono">ret<animate attributeName="x" values="770;770;506;506;770" keyTimes="0;0.12;0.42;0.86;1" dur="7s" repeatCount="indefinite"/></text>
+        </g>
+        <rect x="50" y="214" width="14" height="14" rx="3" class="f-gold-soft"/><text x="70" y="226" class="t-dim">Compressible to 16 bits (6)</text>
+        <rect x="320" y="214" width="14" height="14" rx="3" class="f-accent-soft"/><text x="340" y="226" class="t-dim">Stay 32 bits (2): large immediate, registers outside x8–x15</text>
+      </svg></div>
+      <figcaption><b>Figure 13-1.</b> The same eight-instruction stream packing together as it is compressed. <code>lui t1, 0x12345</code> stays 32 bits because its immediate is too large, and <code>slt</code> stays 32 bits because it has no 16-bit counterpart. 16-bit and 32-bit instructions mix freely, and a 32-bit instruction may start on a 2-byte boundary (e.g., at address 2 or 6 rather than a multiple of 4).</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Typically, 50%-60% of the RISC-V instructions in a program can be replaced with RVC instructions, resulting in a 25%-30% code-size reduction.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html" target="_blank" rel="noopener">Volume I, "C" Extension for Compressed Instructions</a> — A commentary note in the same chapter cites Waterman's measurements: RVC reduces the number of instruction bits fetched by 25–30% and instruction cache misses by 20–25%, roughly the same effect as doubling the instruction cache size.</p></div>
+
+    <p>Compressed instructions were not a RISC-V invention. But earlier RISC architectures had not reserved opcode space at the outset, so they had to build compressed instructions as a <b>separate ISA</b>. Benefiting from “25 years of hindsight,” RISC-V left room for them from the very beginning.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Approach</th><th>Examples</th><th>Characteristics</th><th>Outcome</th></tr></thead>
+      <tbody>
+        <tr><td><b>16-bit-only mode</b></td><td>ARM Thumb, MIPS16</td><td>Switch modes to run only 16-bit instructions</td><td>Smaller code, but more instructions executed, so slower</td></tr>
+        <tr><td><b>Mixed 16/32-bit (separate ISA)</b></td><td>Thumb-2, microMIPS</td><td>Can be mixed, but encodings differ from the original ISA</td><td>Performance recovered, but compilers, documentation, and implementations diverge each generation</td></tr>
+        <tr><td><b>Extension planned from the start</b></td><td>RISC-V C</td><td>An extension on top of the base ISA, freely intermixed, one 16-bit instruction = one 32-bit instruction</td><td>Minimal changes to tools and hardware</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="length">
+    <h2>Finding the Length in a Mixed Stream: Quadrants and IALIGN</h2>
+    <p>If 16-bit and 32-bit instructions are mixed in any order, how does the hardware know where an instruction ends? The answer is in the <b>lowest two bits</b>. Every 32-bit RISC-V instruction ends with <code>inst[1:0] = 11</code> (which is why all the opcodes in <a href="encoding.html">Chapter 4</a> end in <code>…11</code>). So if the low two bits are <code>00</code>, <code>01</code>, or <code>10</code>, the instruction is 16 bits. RVC calls these three values <span class="term">quadrants</span> 0, 1, and 2, and within each quadrant it subdivides instructions by <code>inst[15:13]</code> (funct3).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 290" role="img" aria-label="Instruction-length decision and the RVC opcode map">
+        <defs>
+          <marker id="quadrant-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        </defs>
+        <text x="16" y="24" class="t t-bold">① Length from the low bits alone</text>
+        <rect x="14" y="50" width="220" height="58" rx="10" class="f-gold-soft"/>
+        <text x="124" y="74" text-anchor="middle" class="t-mono">inst[1:0] ≠ 11</text>
+        <text x="124" y="96" text-anchor="middle" class="t-dim">16-bit (quadrants 0·1·2)</text>
+        <rect x="14" y="126" width="220" height="58" rx="10" class="f-accent-soft"/>
+        <text x="124" y="150" text-anchor="middle" class="t-mono">[1:0] = 11, [4:2] ≠ 111</text>
+        <text x="124" y="172" text-anchor="middle" class="t-dim">32-bit (base ISA)</text>
+        <rect x="14" y="202" width="220" height="58" rx="10" class="f-surface"/>
+        <text x="124" y="226" text-anchor="middle" class="t-mono">inst[4:0] = 11111</text>
+        <text x="124" y="248" text-anchor="middle" class="t-dim">48 bits or more (long instr.)</text>
+        <path d="M236 79 C252 79 252 110 262 110" class="s-accent flow-dash" marker-end="url(#quadrant-arrow)"/>
+        <path d="M236 155 C252 155 252 236 262 236" class="s-accent flow-dash" marker-end="url(#quadrant-arrow)"/>
+        <text x="330" y="24" class="t t-bold">② RVC opcode map (spec Table 4, RV32)</text>
+        <text x="363" y="46" text-anchor="middle" class="t-faint">000</text>
+<text x="429" y="46" text-anchor="middle" class="t-faint">001</text>
+<text x="495" y="46" text-anchor="middle" class="t-faint">010</text>
+<text x="561" y="46" text-anchor="middle" class="t-faint">011</text>
+<text x="627" y="46" text-anchor="middle" class="t-faint">100</text>
+<text x="693" y="46" text-anchor="middle" class="t-faint">101</text>
+<text x="759" y="46" text-anchor="middle" class="t-faint">110</text>
+<text x="825" y="46" text-anchor="middle" class="t-faint">111</text>
+<text x="322" y="46" text-anchor="end" class="t-faint">inst[15:13] →</text>
+<text x="318" y="80" text-anchor="end" class="t-mono t-bold">00</text>
+<text x="318" y="96" text-anchor="end" class="t-faint" style="font-size:11px">Quadrant 0</text>
+<rect x="332" y="58" width="62" height="50" rx="5" class="f-elev"/>
+<text x="363" y="87" text-anchor="middle" class="t-mono" style="font-size:11px">ADDI4SPN</text>
+<rect x="398" y="58" width="62" height="50" rx="5" class="f-surface"/>
+<text x="429" y="87" text-anchor="middle" class="t-mono" style="font-size:11px">FLD</text>
+<rect x="464" y="58" width="62" height="50" rx="5" class="f-elev"/>
+<text x="495" y="87" text-anchor="middle" class="t-mono" style="font-size:11px">LW</text>
+<rect x="530" y="58" width="62" height="50" rx="5" class="f-elev"/>
+<text x="561" y="79" text-anchor="middle" class="t-mono" style="font-size:10.5px">FLW (32)</text>
+<text x="561" y="95" text-anchor="middle" class="t-mono" style="font-size:10.5px">LD (64)</text>
+<rect x="596" y="58" width="62" height="50" rx="5" class="f-warn-soft pulse"/>
+<text x="627" y="79" text-anchor="middle" class="t-mono" style="font-size:10.5px">Reserved</text>
+<text x="627" y="95" text-anchor="middle" class="t-mono" style="font-size:10.5px">→ Zcb</text>
+<rect x="662" y="58" width="62" height="50" rx="5" class="f-surface"/>
+<text x="693" y="87" text-anchor="middle" class="t-mono" style="font-size:11px">FSD</text>
+<rect x="728" y="58" width="62" height="50" rx="5" class="f-elev"/>
+<text x="759" y="87" text-anchor="middle" class="t-mono" style="font-size:11px">SW</text>
+<rect x="794" y="58" width="62" height="50" rx="5" class="f-elev"/>
+<text x="825" y="79" text-anchor="middle" class="t-mono" style="font-size:10.5px">FSW (32)</text>
+<text x="825" y="95" text-anchor="middle" class="t-mono" style="font-size:10.5px">SD (64)</text>
+<text x="318" y="134" text-anchor="end" class="t-mono t-bold">01</text>
+<text x="318" y="150" text-anchor="end" class="t-faint" style="font-size:11px">Quadrant 1</text>
+<rect x="332" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="363" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">ADDI</text>
+<rect x="398" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="429" y="133" text-anchor="middle" class="t-mono" style="font-size:10.5px">JAL (32)</text>
+<text x="429" y="149" text-anchor="middle" class="t-mono" style="font-size:10.5px">ADDIW (64)</text>
+<rect x="464" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="495" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">LI</text>
+<rect x="530" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="561" y="133" text-anchor="middle" class="t-mono" style="font-size:10.5px">LUI ·</text>
+<text x="561" y="149" text-anchor="middle" class="t-mono" style="font-size:10.5px">ADDI16SP</text>
+<rect x="596" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="627" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">MISC-ALU</text>
+<rect x="662" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="693" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">J</text>
+<rect x="728" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="759" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">BEQZ</text>
+<rect x="794" y="112" width="62" height="50" rx="5" class="f-elev"/>
+<text x="825" y="141" text-anchor="middle" class="t-mono" style="font-size:11px">BNEZ</text>
+<text x="318" y="188" text-anchor="end" class="t-mono t-bold">10</text>
+<text x="318" y="204" text-anchor="end" class="t-faint" style="font-size:11px">Quadrant 2</text>
+<rect x="332" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="363" y="195" text-anchor="middle" class="t-mono" style="font-size:11px">SLLI</text>
+<rect x="398" y="166" width="62" height="50" rx="5" class="f-surface"/>
+<text x="429" y="195" text-anchor="middle" class="t-mono" style="font-size:11px">FLDSP</text>
+<rect x="464" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="495" y="195" text-anchor="middle" class="t-mono" style="font-size:11px">LWSP</text>
+<rect x="530" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="561" y="187" text-anchor="middle" class="t-mono" style="font-size:10.5px">FLWSP (32)</text>
+<text x="561" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">LDSP (64)</text>
+<rect x="596" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="627" y="187" text-anchor="middle" class="t-mono" style="font-size:10.5px">JR · MV</text>
+<text x="627" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">JALR · ADD</text>
+<rect x="662" y="166" width="62" height="50" rx="5" class="f-surface"/>
+<text x="693" y="195" text-anchor="middle" class="t-mono" style="font-size:11px">FSDSP</text>
+<rect x="728" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="759" y="195" text-anchor="middle" class="t-mono" style="font-size:11px">SWSP</text>
+<rect x="794" y="166" width="62" height="50" rx="5" class="f-elev"/>
+<text x="825" y="187" text-anchor="middle" class="t-mono" style="font-size:10.5px">FSWSP (32)</text>
+<text x="825" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">SDSP (64)</text>
+<text x="318" y="242" text-anchor="end" class="t-mono t-bold">11</text>
+<rect x="332" y="220" width="524" height="36" rx="5" class="f-accent-soft"/>
+<text x="594" y="243" text-anchor="middle" class="t-accent">Longer than 16 bits — all 32-bit RV32I·RV64I instructions</text>
+<rect x="328" y="56" width="532" height="54" rx="7" fill="none" stroke="var(--accent-2)" stroke-width="3"><animate attributeName="y" values="56;110;164;56" keyTimes="0;0.33;0.66;1" dur="6s" calcMode="discrete" repeatCount="indefinite"/></rect>
+        <text x="594" y="280" text-anchor="middle" class="t-faint">Gray cells: FP loads/stores; orange cell: slot left free in C (now used by Zcb)</text>
+      </svg></div>
+      <figcaption><b>Figure 13-2.</b> Left: the length is determined by just a few low bits. The decoder must know “where the next instruction starts” before seeing the whole instruction, so that it can fetch and align several instructions at once. Right: a map of three quadrants × eight funct3 slots. The gold outline sweeps through the quadrants in turn. In some slots RV32 and RV64 place different instructions (e.g., <code>JAL</code>/<code>ADDIW</code>).</figcaption>
+    </figure>
+
+    <h3>IALIGN = 16: Instructions Start on 2-Byte Boundaries</h3>
+    <p>Without the C extension, instructions sit only on 4-byte boundaries (IALIGN=32). With C, even 32-bit instructions may start on a 2-byte boundary (IALIGN=16). The specification explains that this greatly improves code density, because no 2-byte padding has to be inserted before 32-bit instructions. As a bonus, on a system with C, branch and jump targets only need to be even, so <b>instruction-address-misaligned exceptions</b> can never occur.</p>
+
+    <h3>One Rule: Each 16-Bit Instruction Expands to One 32-Bit Instruction</h3>
+    <p>The most important design constraint of RVC is that “every RVC instruction expands to <b>exactly one</b> 32-bit instruction of the base ISA (or F/D).” As a result, the hardware only needs a small <span class="term">expander</span><span class="english">(decompressor)</span> in front of the decode stage, and the pipeline behind it (<a href="pipeline.html">Chapter 8</a>) need not even know that C exists. The compiler need not know about C either: the assembler and linker do the compressing.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="Flow of a 16-bit instruction passing through the expander into the 32-bit decoder">
+        <defs>
+          <path id="expand-path-compressed" d="M150 125 H315 C338 125 338 58 360 58 H530 C552 58 552 125 575 125 H740"/>
+          <path id="expand-path-full" d="M150 125 H315 C338 125 338 192 360 192 H530 C552 192 552 125 575 125 H740"/>
+        </defs>
+        <use href="#expand-path-compressed" class="s-gold flow-dash"/>
+        <use href="#expand-path-full" class="s-accent flow-dash"/>
+        <rect x="10" y="95" width="140" height="60" rx="10" class="f-elev"/>
+        <text x="80" y="120" text-anchor="middle" class="t t-bold">Fetch</text>
+        <text x="80" y="140" text-anchor="middle" class="t-faint">in 2-byte parcels</text>
+        <rect x="185" y="95" width="130" height="60" rx="10" fill="var(--bg-elev)"/><rect x="185" y="95" width="130" height="60" rx="10" class="f-surface"/>
+        <text x="250" y="120" text-anchor="middle" class="t t-bold">Length check</text>
+        <text x="250" y="140" text-anchor="middle" class="t-mono" style="font-size:12px">inst[1:0]</text>
+        <rect x="360" y="22" width="170" height="72" rx="10" fill="var(--bg-elev)"/><rect x="360" y="22" width="170" height="72" rx="10" class="f-gold-soft"/>
+        <text x="445" y="46" text-anchor="middle" class="t t-bold">Expander (table)</text>
+        <text x="445" y="66" text-anchor="middle" class="t-mono" style="font-size:12px">c.li a0, 1 = 0x4505</text>
+        <text x="445" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">→ 0x00100513</text>
+        <rect x="360" y="166" width="170" height="52" rx="10" fill="var(--bg-elev)"/><rect x="360" y="166" width="170" height="52" rx="10" class="f-accent-soft"/>
+        <text x="445" y="188" text-anchor="middle" class="t t-bold">Pass through</text>
+        <text x="445" y="207" text-anchor="middle" class="t-mono" style="font-size:12px">add = 0x00b50533</text>
+        <rect x="575" y="95" width="130" height="60" rx="10" class="f-elev"/>
+        <text x="640" y="120" text-anchor="middle" class="t t-bold">32-bit decoder</text>
+        <text x="640" y="140" text-anchor="middle" class="t-faint">Unaware of C</text>
+        <rect x="740" y="95" width="110" height="60" rx="10" class="f-accent"/>
+        <text x="795" y="130" text-anchor="middle" class="t-on-accent">Execute</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3.2s" begin="-0.4s" repeatCount="indefinite"><mpath href="#expand-path-compressed"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="3.2s" begin="-2s" repeatCount="indefinite"><mpath href="#expand-path-full"/></animateMotion></circle>
+        <text x="445" y="240" text-anchor="middle" class="t-faint">c.li a0, 1 becomes exactly the same instruction as addi a0, zero, 1</text>
+      </svg></div>
+      <figcaption><b>Figure 13-3.</b> The expander in front of the decoder. Gold dots (16-bit instructions) are turned into 32-bit instructions by the expander, while blue dots (32-bit instructions) pass straight through. The decoder and execution units downstream cannot tell the two cases apart. The only difference is whether the next pc is counted as +2 or +4.</figcaption>
+    </figure>
+
+    <div class="callout warn"><strong>An all-zero 16-bit value is illegal forever</strong><p>The specification permanently reserves <code>0x0000</code> as a “defined illegal instruction.” This way, accidentally jumping into erased memory or a nonexistent region (usually filled with zeros) traps immediately. For the same reason, the all-ones value is also kept as an illegal instruction. Non-standard extensions must not give these values any other meaning.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="formats">
+    <h2>The Nine Compressed Formats</h2>
+    <p>To fit an opcode, registers, and immediates into 16 bits, something has to give. RVC combines three techniques. First, it makes <b>the destination the same as the first source</b> (a two-address form, like <code>add rd, rd, rs2</code>). Second, it shrinks <b>register fields to 3 bits</b>, reaching only the eight most frequently used registers. Third, it makes <b>immediates short</b> and scales them by the data size. Combining these choices yields nine formats.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 844 470" role="img" aria-label="The nine 16-bit RVC instruction formats">
+<rect x="390" y="30" width="136" height="396" rx="6" fill="var(--teal-soft)" opacity="0.55"/>
+<rect x="610" y="30" width="136" height="396" rx="6" fill="var(--teal-soft)" opacity="0.55"/>
+<text x="150" y="22" text-anchor="middle" class="t-faint">15</text>
+<text x="194" y="22" text-anchor="middle" class="t-faint">14</text>
+<text x="238" y="22" text-anchor="middle" class="t-faint">13</text>
+<text x="282" y="22" text-anchor="middle" class="t-faint">12</text>
+<text x="326" y="22" text-anchor="middle" class="t-faint">11</text>
+<text x="370" y="22" text-anchor="middle" class="t-faint">10</text>
+<text x="414" y="22" text-anchor="middle" class="t-faint">9</text>
+<text x="458" y="22" text-anchor="middle" class="t-faint">8</text>
+<text x="502" y="22" text-anchor="middle" class="t-faint">7</text>
+<text x="546" y="22" text-anchor="middle" class="t-faint">6</text>
+<text x="590" y="22" text-anchor="middle" class="t-faint">5</text>
+<text x="634" y="22" text-anchor="middle" class="t-faint">4</text>
+<text x="678" y="22" text-anchor="middle" class="t-faint">3</text>
+<text x="722" y="22" text-anchor="middle" class="t-faint">2</text>
+<text x="766" y="22" text-anchor="middle" class="t-faint">1</text>
+<text x="810" y="22" text-anchor="middle" class="t-faint">0</text>
+<text x="12" y="50" class="t t-bold">CR</text>
+<text x="12" y="65" class="t-faint">Register</text>
+<rect x="129.5" y="34" width="173.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="216.0" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">funct4</text>
+<rect x="305.5" y="34" width="217.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="414.0" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">rd/rs1</text>
+<rect x="525.5" y="34" width="217.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="634.0" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">rs2</text>
+<rect x="745.5" y="34" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="56" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="94" class="t t-bold">CI</text>
+<text x="12" y="109" class="t-faint">Immediate</text>
+<rect x="129.5" y="78" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="78" width="41.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="282.0" y="100" text-anchor="middle" class="t-mono" style="font-size:11px">imm</text>
+<rect x="305.5" y="78" width="217.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="414.0" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">rd/rs1</text>
+<rect x="525.5" y="78" width="217.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="634.0" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="745.5" y="78" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="138" class="t t-bold">CSS</text>
+<text x="12" y="153" class="t-faint">Stack store</text>
+<rect x="129.5" y="122" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="144" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="122" width="261.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="392.0" y="144" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="525.5" y="122" width="217.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="634.0" y="144" text-anchor="middle" class="t-mono" style="font-size:12px">rs2</text>
+<rect x="745.5" y="122" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="144" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="182" class="t t-bold">CIW</text>
+<text x="12" y="197" class="t-faint">Wide imm.</text>
+<rect x="129.5" y="166" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="166" width="349.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="436.0" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="613.5" y="166" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="678.0" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">rd′</text>
+<rect x="745.5" y="166" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="226" class="t t-bold">CL</text>
+<text x="12" y="241" class="t-faint">Load</text>
+<rect x="129.5" y="210" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="210" width="129.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="326.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="393.5" y="210" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="458.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">rs1′</text>
+<rect x="525.5" y="210" width="85.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="568.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="613.5" y="210" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="678.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">rd′</text>
+<rect x="745.5" y="210" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="232" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="270" class="t t-bold">CS</text>
+<text x="12" y="285" class="t-faint">Store</text>
+<rect x="129.5" y="254" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="254" width="129.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="326.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="393.5" y="254" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="458.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">rs1′</text>
+<rect x="525.5" y="254" width="85.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="568.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">imm</text>
+<rect x="613.5" y="254" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="678.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">rs2′</text>
+<rect x="745.5" y="254" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="276" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="314" class="t t-bold">CA</text>
+<text x="12" y="329" class="t-faint">Arithmetic</text>
+<rect x="129.5" y="298" width="261.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="260.0" y="320" text-anchor="middle" class="t-mono" style="font-size:12px">funct6</text>
+<rect x="393.5" y="298" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="458.0" y="320" text-anchor="middle" class="t-mono" style="font-size:12px">rd′/rs1′</text>
+<rect x="525.5" y="298" width="85.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="568.0" y="320" text-anchor="middle" class="t-mono" style="font-size:12px">funct2</text>
+<rect x="613.5" y="298" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="678.0" y="320" text-anchor="middle" class="t-mono" style="font-size:12px">rs2′</text>
+<rect x="745.5" y="298" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="320" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="358" class="t t-bold">CB</text>
+<text x="12" y="373" class="t-faint">Branch/ALU</text>
+<rect x="129.5" y="342" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="364" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="342" width="129.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="326.0" y="364" text-anchor="middle" class="t-mono" style="font-size:12px">offset</text>
+<rect x="393.5" y="342" width="129.0" height="34" rx="5" class="f-teal-soft"/>
+<text x="458.0" y="364" text-anchor="middle" class="t-mono" style="font-size:12px">rd′/rs1′</text>
+<rect x="525.5" y="342" width="217.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="634.0" y="364" text-anchor="middle" class="t-mono" style="font-size:12px">offset</text>
+<rect x="745.5" y="342" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="364" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="12" y="402" class="t t-bold">CJ</text>
+<text x="12" y="417" class="t-faint">Jump</text>
+<rect x="129.5" y="386" width="129.0" height="34" rx="5" class="f-violet-soft"/>
+<text x="194.0" y="408" text-anchor="middle" class="t-mono" style="font-size:12px">funct3</text>
+<rect x="261.5" y="386" width="481.0" height="34" rx="5" class="f-gold-soft"/>
+<text x="502.0" y="408" text-anchor="middle" class="t-mono" style="font-size:12px">jump target</text>
+<rect x="745.5" y="386" width="85.0" height="34" rx="5" class="f-accent-soft"/>
+<text x="788.0" y="408" text-anchor="middle" class="t-mono" style="font-size:12px">op</text>
+<text x="458" y="452" text-anchor="middle" class="t-teal" style="font-size:12px">rs1′ field (9:7)</text>
+<text x="678" y="452" text-anchor="middle" class="t-teal" style="font-size:12px">rd′·rs2′ field (4:2)</text>
+</svg></div>
+      <div class="format-legend"><span class="legend-function">funct (selects instruction)</span><span class="legend-register">Register</span><span class="legend-immediate">Immediate·offset</span><span class="legend-opcode">op = quadrant</span></div>
+      <figcaption><b>Figure 13-4.</b> The nine RVC formats (spec Table 1). The teal bands show that the 3-bit register fields sit in the same position in every format (rs1′ at 9:7, rd′·rs2′ at 4:2), and that the 5-bit rd/rs1 (11:7) and rs2 (6:2) of CR·CI·CSS also line up with each other. In formats with a 5-bit rd/rs1, that field is in the same place as the rd field (11:7) of a 32-bit instruction.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Format</th><th>Meaning</th><th>Registers</th><th>Representative instructions</th></tr></thead>
+      <tbody>
+        <tr><td><b>CR</b></td><td>Register</td><td>5-bit rd/rs1, rs2</td><td><code>c.mv</code> <code>c.add</code> <code>c.jr</code> <code>c.jalr</code> <code>c.ebreak</code></td></tr>
+        <tr><td><b>CI</b></td><td>Immediate</td><td>5-bit rd/rs1</td><td><code>c.li</code> <code>c.lui</code> <code>c.addi</code> <code>c.addi16sp</code> <code>c.slli</code> <code>c.lwsp</code></td></tr>
+        <tr><td><b>CSS</b></td><td>Stack-relative Store</td><td>5-bit rs2</td><td><code>c.swsp</code></td></tr>
+        <tr><td><b>CIW</b></td><td>Wide Immediate</td><td>3-bit rd′</td><td><code>c.addi4spn</code> (8-bit immediate)</td></tr>
+        <tr><td><b>CL</b></td><td>Load</td><td>3-bit rd′, rs1′</td><td><code>c.lw</code> (<code>c.flw</code> <code>c.fld</code> <code>c.ld</code>)</td></tr>
+        <tr><td><b>CS</b></td><td>Store</td><td>3-bit rs1′, rs2′</td><td><code>c.sw</code> (<code>c.fsw</code> <code>c.fsd</code> <code>c.sd</code>)</td></tr>
+        <tr><td><b>CA</b></td><td>Arithmetic</td><td>3-bit rd′/rs1′, rs2′</td><td><code>c.sub</code> <code>c.xor</code> <code>c.or</code> <code>c.and</code></td></tr>
+        <tr><td><b>CB</b></td><td>Branch/Arithmetic</td><td>3-bit rs1′</td><td><code>c.beqz</code> <code>c.bnez</code> <code>c.srli</code> <code>c.srai</code> <code>c.andi</code></td></tr>
+        <tr><td><b>CJ</b></td><td>Jump</td><td>None</td><td><code>c.j</code> <code>c.jal</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Why Do 3-Bit Registers Mean x8–x15?</h3>
+    <p>The register fields of the CIW·CL·CS·CA·CB formats (rd′·rs1′·rs2′, marked with a prime to tell them apart) are 3 bits wide, so they can name only eight registers. The specification chose these eight to be <b>x8–x15</b>, and in turn the calling convention was changed so that the registers the ABI uses most often (s0·s1 and the argument registers a0–a5) land on exactly these numbers (<a href="abi.html">Chapter 7</a>). Because they form a contiguous, naturally aligned group, the decoder only has to prepend <code>01</code> to the 3 bits. The scheme also works unchanged with RV32E/RV64E, which have only 16 registers.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 262" role="img" aria-label="Mapping of 3-bit register numbers to x8 through x15">
+        <defs><marker id="register-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker></defs>
+        <text x="24" y="26" class="t t-bold">3-bit fields rd′ · rs1′ · rs2′</text>
+        <g>
+          <rect x="24" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="69" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">000</text>
+          <rect x="126" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="171" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">001</text>
+          <rect x="228" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="273" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">010</text>
+          <rect x="330" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="375" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">011</text>
+          <rect x="432" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="477" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">100</text>
+          <rect x="534" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="579" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">101</text>
+          <rect x="636" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="681" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">110</text>
+          <rect x="738" y="40" width="90" height="44" rx="8" class="f-elev"/><text x="783" y="68" text-anchor="middle" class="t-mono t-bold" style="font-size:15px">111</text>
+        </g>
+        <g class="s-line">
+          <path d="M69 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M171 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M273 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M375 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M477 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M579 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M681 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+          <path d="M783 86 V150" class="flow-dash" stroke="var(--teal)" marker-end="url(#register-arrow)"/>
+        </g>
+        <text x="190" y="122" class="t-faint">Prepend 01</text>
+        <g>
+          <rect x="24" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="69" y="176" text-anchor="middle" class="t t-bold">x8</text><text x="69" y="194" text-anchor="middle" class="t-dim">s0 / fp</text><text x="69" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01000</text>
+          <rect x="126" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="171" y="176" text-anchor="middle" class="t t-bold">x9</text><text x="171" y="194" text-anchor="middle" class="t-dim">s1</text><text x="171" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01001</text>
+          <rect x="228" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="273" y="176" text-anchor="middle" class="t t-bold">x10</text><text x="273" y="194" text-anchor="middle" class="t-dim">a0</text><text x="273" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01010</text>
+          <rect x="330" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="375" y="176" text-anchor="middle" class="t t-bold">x11</text><text x="375" y="194" text-anchor="middle" class="t-dim">a1</text><text x="375" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01011</text>
+          <rect x="432" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="477" y="176" text-anchor="middle" class="t t-bold">x12</text><text x="477" y="194" text-anchor="middle" class="t-dim">a2</text><text x="477" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01100</text>
+          <rect x="534" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="579" y="176" text-anchor="middle" class="t t-bold">x13</text><text x="579" y="194" text-anchor="middle" class="t-dim">a3</text><text x="579" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01101</text>
+          <rect x="636" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="681" y="176" text-anchor="middle" class="t t-bold">x14</text><text x="681" y="194" text-anchor="middle" class="t-dim">a4</text><text x="681" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01110</text>
+          <rect x="738" y="154" width="90" height="66" rx="8" class="f-teal-soft"/><text x="783" y="176" text-anchor="middle" class="t t-bold">x15</text><text x="783" y="194" text-anchor="middle" class="t-dim">a5</text><text x="783" y="212" text-anchor="middle" class="t-mono" style="font-size:11px">01111</text>
+        </g>
+        <text x="426" y="248" text-anchor="middle" class="t-dim">Compressed FP loads/stores likewise name f8–f15 (fs0 · fs1 · fa0–fa5)</text>
+      </svg></div>
+      <figcaption><b>Figure 13-5.</b> 3-bit register numbers (spec Table 2). The decoder forms the 5-bit number by wiring alone, with no addition. Conversely, operations that use <code>t0</code>–<code>t6</code> or <code>s2</code>–<code>s11</code> cannot be compressed into the CA·CL·CS formats. That is why code gets smaller the more the compiler places hot values in s0·s1·a0–a5.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="instructions">
+    <h2>The C Instructions at a Glance</h2>
+    <p>Here are the RV32C integer instructions together with the 32-bit instructions they expand to. Outside the “conditions,” the 16-bit encoding belongs to another instruction, is reserved, or is a <span class="term">HINT</span><span class="english">(a slot for performance hints that changes no architectural state)</span>.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>C instruction</th><th>Format</th><th>Expanded 32-bit instruction</th><th>Conditions · range</th></tr></thead>
+      <tbody>
+        <tr><td>c.addi4spn</td><td>CIW</td><td><code>addi rd′, sp, nzuimm</code></td><td>4–1020, multiple of 4 (0 is reserved)</td></tr>
+        <tr><td>c.lw</td><td>CL</td><td><code>lw rd′, uimm(rs1′)</code></td><td>0–124, multiple of 4</td></tr>
+        <tr><td>c.sw</td><td>CS</td><td><code>sw rs2′, uimm(rs1′)</code></td><td>0–124, multiple of 4</td></tr>
+        <tr><td>c.nop</td><td>CI</td><td><code>addi x0, x0, 0</code></td><td>HINT if immediate ≠ 0</td></tr>
+        <tr><td>c.addi</td><td>CI</td><td><code>addi rd, rd, nzimm</code></td><td>rd ≠ x0, −32–31, 0 is a HINT</td></tr>
+        <tr><td>c.jal</td><td>CJ</td><td><code>jal ra, offset</code></td><td><b>RV32 only</b>, ±2 KiB</td></tr>
+        <tr><td>c.li</td><td>CI</td><td><code>addi rd, x0, imm</code></td><td>−32–31, HINT if rd = x0</td></tr>
+        <tr><td>c.addi16sp</td><td>CI</td><td><code>addi sp, sp, nzimm</code></td><td>multiple of 16, −512–496, 0 is reserved</td></tr>
+        <tr><td>c.lui</td><td>CI</td><td><code>lui rd, nzimm</code></td><td>rd ≠ x0·x2, nzimm[17:12] is a nonzero 6-bit signed value</td></tr>
+        <tr><td>c.srli · c.srai</td><td>CB</td><td><code>srli/srai rd′, rd′, shamt</code></td><td>shamt ≠ 0 (shamt[5] = 0 on RV32)</td></tr>
+        <tr><td>c.andi</td><td>CB</td><td><code>andi rd′, rd′, imm</code></td><td>−32–31</td></tr>
+        <tr><td>c.sub · c.xor · c.or · c.and</td><td>CA</td><td><code>op rd′, rd′, rs2′</code></td><td>all three registers in x8–x15</td></tr>
+        <tr><td>c.j</td><td>CJ</td><td><code>jal x0, offset</code></td><td>±2 KiB</td></tr>
+        <tr><td>c.beqz · c.bnez</td><td>CB</td><td><code>beq/bne rs1′, x0, offset</code></td><td>±256 B</td></tr>
+        <tr><td>c.slli</td><td>CI</td><td><code>slli rd, rd, shamt</code></td><td>HINT if rd = x0 or shamt = 0</td></tr>
+        <tr><td>c.lwsp</td><td>CI</td><td><code>lw rd, uimm(sp)</code></td><td>rd ≠ x0, 0–252, multiple of 4</td></tr>
+        <tr><td>c.swsp</td><td>CSS</td><td><code>sw rs2, uimm(sp)</code></td><td>0–252, multiple of 4</td></tr>
+        <tr><td>c.jr</td><td>CR</td><td><code>jalr x0, 0(rs1)</code></td><td>rs1 ≠ x0 (<code>ret</code> = <code>c.jr ra</code>)</td></tr>
+        <tr><td>c.jalr</td><td>CR</td><td><code>jalr ra, 0(rs1)</code></td><td>rs1 ≠ x0, link value is pc + 2</td></tr>
+        <tr><td>c.mv</td><td>CR</td><td><code>add rd, x0, rs2</code></td><td>rs2 ≠ x0 (if 0, it is the c.jr slot)</td></tr>
+        <tr><td>c.add</td><td>CR</td><td><code>add rd, rd, rs2</code></td><td>rs2 ≠ x0 (if 0, it is the c.jalr·c.ebreak slot)</td></tr>
+        <tr><td>c.ebreak</td><td>CR</td><td><code>ebreak</code></td><td>rd = rs2 = 0 in the c.add slot</td></tr>
+      </tbody>
+    </table></div>
+    <p>The table lists only the integer instructions. When the F·D extensions are also present, <code>c.flw</code>·<code>c.fsw</code>·<code>c.flwsp</code>·<code>c.fswsp</code> (RV32 only) and <code>c.fld</code>·<code>c.fsd</code>·<code>c.fldsp</code>·<code>c.fsdsp</code> must be provided as well. RV64C uses the same slots for <code>c.ld</code>·<code>c.sd</code>·<code>c.ldsp</code>·<code>c.sdsp</code> (64-bit loads/stores), <code>c.addiw</code> (in RV32's <code>c.jal</code> slot), and <code>c.addw</code>·<code>c.subw</code>. In RV64, with its wide address space, loading and storing 64-bit values matters more, whereas on small RV32 microcontrollers short function calls are more common.</p>
+
+    <h3>Immediates Are Scattered and Scaled</h3>
+    <p>Load and store offsets are unsigned and scaled by the data size (word ×4, doubleword ×8). The low two address bits of an aligned word are always 0 anyway, so there is no need to store them; in exchange, the same 5 bits reach four times as far. As in 32-bit instructions, the immediate bits are scattered; the specification explains that this is done so that “as many bits as possible are in the same position in every instruction.” For immediates that need sign extension, the sign bit is always inst[12].</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 808 330" role="img" aria-label="Gathering the scattered immediate bits of c.lw and scaling by 4">
+<defs><marker id="scale-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+<text x="52" y="22" class="t t-bold">c.lw a0, 36(a1)</text>
+<text x="788" y="22" text-anchor="end" class="t-mono">0x51c8</text>
+<rect x="53.5" y="32" width="135.0" height="18" rx="4" class="f-violet-soft"/>
+<text x="121.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">funct3 = 010</text>
+<rect x="191.5" y="32" width="135.0" height="18" rx="4" class="f-gold-soft"/>
+<text x="259.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">uimm[5:3]</text>
+<rect x="329.5" y="32" width="135.0" height="18" rx="4" class="f-teal-soft"/>
+<text x="397.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">rs1′ = a1</text>
+<rect x="467.5" y="32" width="43.0" height="18" rx="4" class="f-gold-soft"/>
+<text x="489.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">[2]</text>
+<rect x="513.5" y="32" width="43.0" height="18" rx="4" class="f-gold-soft"/>
+<text x="535.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">[6]</text>
+<rect x="559.5" y="32" width="135.0" height="18" rx="4" class="f-teal-soft"/>
+<text x="627.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">rd′ = a0</text>
+<rect x="697.5" y="32" width="89.0" height="18" rx="4" class="f-accent-soft"/>
+<text x="742.0" y="45" text-anchor="middle" class="t-mono" style="font-size:11px">op</text>
+<rect x="54" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="75" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="75" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">15</text>
+<rect x="100" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="121" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="121" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">14</text>
+<rect x="146" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="167" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="167" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">13</text>
+<rect x="192" y="54" width="42" height="38" rx="5" class="f-gold-soft"/>
+<text x="213" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="213" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">12</text>
+<rect x="238" y="54" width="42" height="38" rx="5" class="f-gold-soft"/>
+<text x="259" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="259" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">11</text>
+<rect x="284" y="54" width="42" height="38" rx="5" class="f-gold-soft"/>
+<text x="305" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="305" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">10</text>
+<rect x="330" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="351" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="351" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">9</text>
+<rect x="376" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="397" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="397" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">8</text>
+<rect x="422" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="443" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="443" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">7</text>
+<rect x="468" y="54" width="42" height="38" rx="5" class="f-gold-soft"/>
+<text x="489" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="489" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">6</text>
+<rect x="514" y="54" width="42" height="38" rx="5" class="f-gold-soft"/>
+<text x="535" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="535" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">5</text>
+<rect x="560" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="581" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="581" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">4</text>
+<rect x="606" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="627" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">1</text>
+<text x="627" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">3</text>
+<rect x="652" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="673" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="673" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">2</text>
+<rect x="698" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="719" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="719" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">1</text>
+<rect x="744" y="54" width="42" height="38" rx="5" class="f-elev"/>
+<text x="765" y="79" text-anchor="middle" class="t-mono" style="font-size:16px">0</text>
+<text x="765" y="106" text-anchor="middle" class="t-faint" style="font-size:10px">0</text>
+<rect x="252" y="200" width="46" height="40" rx="6" class="f-gold-soft"/>
+<text x="275" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">0</text>
+<text x="275" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[6]</text>
+<rect x="302" y="200" width="46" height="40" rx="6" class="f-gold-soft"/>
+<text x="325" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">1</text>
+<text x="325" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[5]</text>
+<rect x="352" y="200" width="46" height="40" rx="6" class="f-gold-soft"/>
+<text x="375" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">0</text>
+<text x="375" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[4]</text>
+<rect x="402" y="200" width="46" height="40" rx="6" class="f-gold-soft"/>
+<text x="425" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">0</text>
+<text x="425" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[3]</text>
+<rect x="452" y="200" width="46" height="40" rx="6" class="f-gold-soft"/>
+<text x="475" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">1</text>
+<text x="475" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[2]</text>
+<rect x="502" y="200" width="46" height="40" rx="6" class="f-surface"/>
+<text x="525" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">0</text>
+<text x="525" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[1]</text>
+<rect x="552" y="200" width="46" height="40" rx="6" class="f-surface"/>
+<text x="575" y="227" text-anchor="middle" class="t-mono" style="font-size:17px">0</text>
+<text x="575" y="256" text-anchor="middle" class="t-faint" style="font-size:11px">uimm[0]</text>
+<path d="M213 112 C213 164 325 140 325 196" class="s-gold flow-dash" marker-end="url(#scale-arrow)"/>
+<path d="M259 112 C259 164 375 140 375 196" class="s-gold flow-dash" marker-end="url(#scale-arrow)"/>
+<path d="M305 112 C305 164 425 140 425 196" class="s-gold flow-dash" marker-end="url(#scale-arrow)"/>
+<path d="M489 112 C489 164 475 140 475 196" class="s-gold flow-dash" marker-end="url(#scale-arrow)"/>
+<path d="M535 112 C535 164 275 140 275 196" class="s-gold flow-dash" marker-end="url(#scale-arrow)"/>
+<text x="494" y="188" class="t-dim">always 0 → ×4</text>
+<text x="616" y="226" class="t t-bold">= 0b0100100 = 36</text>
+<text x="250" y="286" class="t-faint">Only 5 bits stored; low two bits are 0 → 0–124 bytes, multiple of 4</text>
+</svg></div>
+      <figcaption><b>Figure 13-6.</b> Decoding <code>c.lw a0, 36(a1)</code> = <code>0x51c8</code>. inst[12:10] becomes uimm[5:3], inst[6] becomes uimm[2], and inst[5] becomes uimm[6]; with two low 0 bits appended, the offset is 36. The gold dashed lines trace where each bit moves.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>Stored bits</th><th>Scale</th><th>Range</th><th>Why this range</th></tr></thead>
+      <tbody>
+        <tr><td><code>c.lw</code> / <code>c.sw</code></td><td>5</td><td>×4</td><td>0–124</td><td>Struct fields, small arrays</td></tr>
+        <tr><td><code>c.lwsp</code> / <code>c.swsp</code></td><td>6</td><td>×4</td><td>0–252</td><td>Save slots within a stack frame</td></tr>
+        <tr><td><code>c.addi16sp</code></td><td>6 (signed)</td><td>×16</td><td>−512–496</td><td>The ABI always keeps sp 16-byte aligned</td></tr>
+        <tr><td><code>c.addi4spn</code></td><td>8</td><td>×4</td><td>4–1020</td><td>Forming addresses of local variables on the stack</td></tr>
+        <tr><td><code>c.beqz</code> / <code>c.bnez</code></td><td>8 (signed)</td><td>×2</td><td>±256 B</td><td>Short loops and conditionals</td></tr>
+        <tr><td><code>c.j</code> / <code>c.jal</code></td><td>11 (signed)</td><td>×2</td><td>±2 KiB</td><td>Within a function, calls to nearby functions</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>Why reserve HINT slots?</strong><p>An encoding with no effect, such as <code>c.addi a0, 0</code>, may simply be executed as a “computation that does nothing,” so simple implementations need not worry about it. The specification gathers such slots for use as performance hints. In fact, the four slots <code>c.add x0, x2</code>–<code>c.add x0, x5</code> are used by Zihintntl's <code>c.ntl.*</code> (a hint that the data accessed will not be reused soon). Of the RV32C HINT space, 78% is for standard use and the rest is for custom use.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="compressor">
+    <h2>Compress It Yourself</h2>
+    <p>Enter one RV32I instruction into the compressor below. It checks every C instruction the input could become, shows the bit layout of the successful encoding, and tells you <b>which condition</b> rules out each failed candidate. This is exactly what an assembler does. The compressor's output has been verified to match the encodings of the LLVM assembler (llvm-mc) bit for bit.</p>
+    <div class="sim" id="compressor-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>RV32I → RVC Compressor</h3></div>
+      <div class="sim-controls" style="border-top:0">
+        <label class="control wide"><span>RV32I instruction (pseudoinstructions allowed; branch/jump offsets as numbers)</span><input type="text" id="compressor-input" value="addi sp, sp, -16" spellcheck="false" autocomplete="off"></label>
+        <div class="control wide"><span>Examples</span><div class="compressor-presets" id="compressor-presets"></div></div>
+      </div>
+      <div class="sim-pad compressor-output" id="compressor-output" style="border-top:1px solid var(--border)"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Original size</span><span class="value" id="compressor-original-size">4 B</span></div>
+        <div class="stat"><span class="key">Compressed</span><span class="value" id="compressor-compressed-size">—</span></div>
+        <div class="stat"><span class="key">Format</span><span class="value" id="compressor-format">—</span></div>
+        <div class="stat"><span class="key">16-bit encoding</span><span class="value" id="compressor-word">—</span></div>
+      </div>
+      <div class="sim-note">Try <code>lw a5, 8(a0)</code> and <code>lw t3, 8(a0)</code>, then <code>lw a5, 128(a0)</code> and <code>lw a5, 128(sp)</code>, one after another. Changing just one register or the base register changes the result. Also notice that <code>mv a0, a1</code> is an <code>addi</code>, yet it becomes <code>c.mv</code> (= <code>add</code>). As long as the result is the same, it may expand to a different 32-bit instruction.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="density">
+    <h2>A Code-Density Experiment</h2>
+    <p>What matters more than individual instructions is how much the whole program shrinks. The experiment below assembles a program with riscv.js and feeds each instruction to the compressor. Branches and jumps are a little tricky: as earlier instructions shrink, the distance to the target also shrinks, so a branch that was initially out of range may become compressible. So, just like a real linker, it repeats <b>layout → recompute distances → compress again</b> until nothing changes (linker relaxation).</p>
+    <div class="sim" id="density-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Watching the Memory Layout Shrink</h3></div>
+      <div class="sim-view"><canvas id="density-canvas" aria-label="Memory map of the original and compressed layouts"></canvas></div>
+      <div class="density-listing" id="density-listing"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Example program</span><div class="segmented" id="density-preset"><button data-value="sum" class="on">Array sum function</button><button data-value="upcase">Uppercase copy</button><button data-value="wide">Registers outside x8–x15</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="density-run">Animate compression</button><button class="button" id="density-reset">Original layout</button></div></div>
+        <label class="control wide density-editor"><span>Source (edit it and press Animate compression again to apply)</span><textarea id="density-source" spellcheck="false"></textarea></label>
+      </div>
+      <div class="step-description" id="density-message">Pick an example or edit the source, then press <b>Animate compression</b>.</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Instructions</span><span class="value" id="density-count">—</span></div>
+        <div class="stat"><span class="key">Compressed</span><span class="value" id="density-compressed-count">—</span></div>
+        <div class="stat"><span class="key">RV32I size</span><span class="value" id="density-original-bytes">—</span></div>
+        <div class="stat"><span class="key">RV32IC size</span><span class="value" id="density-compressed-bytes">—</span></div>
+        <div class="stat"><span class="key">Size reduction</span><span class="value" id="density-saving">—</span></div>
+      </div>
+      <div class="sim-note">“Array sum function” follows the calling convention closely, so almost every instruction shrinks. “Registers outside x8–x15” does similar work but barely shrinks because of its register choices and large immediates. Edit the source of that program, changing <code>t0</code> to <code>a5</code>, and see how many bytes you save.</div>
+    </div>
+    <div class="callout tip"><strong>25–30% on average</strong><p>A 16-bit instruction is half the size, so if 50–60% of instructions are compressed, code shrinks by 25–30%. That is exactly the arithmetic behind the number at the start of the specification. The compression ratio depends heavily on the compiler's register choices, so when C is enabled some compilers' register allocators are given hints to prefer compressible registers (x8–x15) (e.g., LLVM).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="zc-family">
+    <h2>Zc*: Splitting and Extending C</h2>
+    <p>The C extension was defined as a single block, but in practice two needs arose. One was <b>splitting</b>: the compressed floating-point loads and stores only make sense when F or D is present, so they needed a name of their own. The other was <b>extending</b>: the microcontroller industry wanted instructions that would reduce code size even further. The result is the Zc* family of extensions (v1.0.0).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 352" role="img" aria-label="Relationships among the Zc extensions and their encoding conflict">
+        <rect x="10" y="30" width="400" height="200" rx="14" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="6 5"/>
+        <text x="24" y="54" class="t-accent">C extension = Zca (+ Zcf) (+ Zcd)</text>
+        <rect x="24" y="66" width="230" height="150" rx="10" class="f-teal-soft"/>
+        <text x="139" y="98" text-anchor="middle" class="t t-bold" style="font-size:18px">Zca</text>
+        <text x="139" y="126" text-anchor="middle" class="t-dim">All integer compressed instr.</text>
+        <text x="139" y="148" text-anchor="middle" class="t-mono" style="font-size:12px">c.addi · c.lw · c.j …</text>
+        <text x="139" y="176" text-anchor="middle" class="t-faint">C minus the c.f* instr.</text>
+        <rect x="266" y="66" width="132" height="68" rx="10" class="f-violet-soft"/>
+        <text x="332" y="90" text-anchor="middle" class="t t-bold">Zcf</text>
+        <text x="332" y="108" text-anchor="middle" class="t-mono" style="font-size:11px">c.flw · c.fsw</text>
+        <text x="332" y="125" text-anchor="middle" class="t-faint">with RV32 + F</text>
+        <rect x="266" y="146" width="132" height="70" rx="10" class="f-gold-soft"/>
+        <text x="332" y="170" text-anchor="middle" class="t t-bold">Zcd</text>
+        <text x="332" y="188" text-anchor="middle" class="t-mono" style="font-size:11px">c.fld · c.fsd</text>
+        <text x="332" y="205" text-anchor="middle" class="t-faint">with D</text>
+        <rect x="440" y="22" width="410" height="106" rx="12" class="f-ok-soft"/>
+        <text x="645" y="46" text-anchor="middle" class="t t-bold" style="font-size:16px">Zcb — simple additional instructions</text>
+        <text x="645" y="70" text-anchor="middle" class="t-mono" style="font-size:11.5px">c.lbu · c.lhu · c.lh · c.sb · c.sh</text>
+        <text x="645" y="92" text-anchor="middle" class="t-mono" style="font-size:11.5px">c.zext.b · c.sext.b · c.zext.h</text>
+        <text x="645" y="114" text-anchor="middle" class="t-mono" style="font-size:11.5px">c.sext.h · c.zext.w · c.not · c.mul</text>
+        <rect x="440" y="140" width="200" height="90" rx="12" class="f-elev"/>
+        <text x="540" y="164" text-anchor="middle" class="t t-bold" style="font-size:16px">Zcmp</text>
+        <text x="540" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">cm.push · cm.pop</text>
+        <text x="540" y="208" text-anchor="middle" class="t-mono" style="font-size:12px">cm.popret(z) · cm.mv*</text>
+        <rect x="650" y="140" width="200" height="90" rx="12" class="f-elev"/>
+        <text x="750" y="164" text-anchor="middle" class="t t-bold" style="font-size:16px">Zcmt</text>
+        <text x="750" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">cm.jt · cm.jalt</text>
+        <text x="750" y="208" text-anchor="middle" class="t-mono" style="font-size:12px">+ jvt CSR (0x017)</text>
+        <rect x="150" y="268" width="560" height="44" rx="10" class="f-bad-soft"/>
+        <text x="430" y="295" text-anchor="middle" class="t">Same encoding slot: quadrant 2 · funct3 = 101 (c.fsdsp slot)</text>
+        <path d="M332 216 L300 268" class="s-bad s-dashed"/>
+        <path d="M540 230 L520 268" class="s-bad s-dashed"/>
+        <path d="M750 230 L640 268" class="s-bad s-dashed"/>
+        <text x="772" y="295" class="t-bad">✕ Excl.</text>
+        <text x="430" y="338" text-anchor="middle" class="t-dim">Zce (RV32, no F) = Zca + Zcb + Zcmp + Zcmt — a bundle for microcontrollers</text>
+      </svg></div>
+      <figcaption><b>Figure 13-7.</b> How the Zc* extensions relate. The dashed box on the left is the original C extension; on the right are the newly added instructions. Zcmp and Zcmt reuse the <code>c.fsdsp</code> encoding slot of Zcd, so they cannot be used in an implementation that has both C and D (and therefore Zcd).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Extension</th><th>Contents</th><th>Dependencies · caveats</th></tr></thead>
+      <tbody>
+        <tr><td><b>Zca</b></td><td>All instructions in C except floating-point loads/stores</td><td>C always includes Zca</td></tr>
+        <tr><td><b>Zcf</b></td><td><code>c.flw</code> <code>c.flwsp</code> <code>c.fsw</code> <code>c.fswsp</code></td><td>RV32 only, requires Zca·F. Implied by C+F</td></tr>
+        <tr><td><b>Zcd</b></td><td><code>c.fld</code> <code>c.fldsp</code> <code>c.fsd</code> <code>c.fsdsp</code></td><td>Requires Zca·D. Implied by C+D</td></tr>
+        <tr><td><b>Zcb</b></td><td>16-bit versions of byte/halfword loads/stores, extension/inversion, and multiply</td><td>Requires Zca. No encoding conflicts</td></tr>
+        <tr><td><b>Zcmp</b></td><td>push/pop for function prologues/epilogues, register-pair moves</td><td>Requires Zca. <b>Incompatible with Zcd</b>; does not fit application-processor profiles</td></tr>
+        <tr><td><b>Zcmt</b></td><td>Jumps through a table (table jump)</td><td>Requires Zca·Zicsr. <b>Incompatible with Zcd</b>; does not fit RVA profiles</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“This extension reuses some encodings from c.fsdsp. Therefore it is incompatible with Zcd, which is included when C and D extensions are both present.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html" target="_blank" rel="noopener">Volume I, "Zc*" Extension for Code Size Reduction</a> — The identical sentence appears in both the Zcmp and Zcmt sections. Indeed, if you enable Zcmp and Zcd together in the LLVM assembler, it refuses with an “incompatible” error.</p></div>
+
+    <h3>Zcb: What Base C Left Out</h3>
+    <p>Base C compressed only word-sized loads and stores, a gap for embedded code that handles lots of strings and byte arrays. Zcb uses the empty slot in quadrant 0 (funct3 = 100) and spare space in the CA format to add the following instructions. All of them are 16-bit versions of existing 32-bit instructions.</p>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Zcb instruction</th><th>Equivalent 32-bit instruction</th><th>Conditions</th><th>Also requires</th></tr></thead>
+      <tbody>
+        <tr><td>c.lbu</td><td><code>lbu rd′, uimm(rs1′)</code></td><td>uimm 0–3</td><td>—</td></tr>
+        <tr><td>c.lhu · c.lh</td><td><code>lhu/lh rd′, uimm(rs1′)</code></td><td>uimm 0 or 2</td><td>—</td></tr>
+        <tr><td>c.sb</td><td><code>sb rs2′, uimm(rs1′)</code></td><td>uimm 0–3</td><td>—</td></tr>
+        <tr><td>c.sh</td><td><code>sh rs2′, uimm(rs1′)</code></td><td>uimm 0 or 2</td><td>—</td></tr>
+        <tr><td>c.zext.b</td><td><code>andi rd′, rd′, 0xff</code></td><td>rd = rs1</td><td>—</td></tr>
+        <tr><td>c.sext.b · c.zext.h · c.sext.h</td><td><code>sext.b</code> · <code>zext.h</code> · <code>sext.h</code></td><td>rd = rs1</td><td>Zbb (<a href="bit-manipulation.html">Chapter 14</a>)</td></tr>
+        <tr><td>c.zext.w</td><td><code>add.uw rd′, rd′, zero</code></td><td>RV64 only</td><td>Zba</td></tr>
+        <tr><td>c.not</td><td><code>xori rd′, rd′, -1</code></td><td>rd = rs1</td><td>—</td></tr>
+        <tr><td>c.mul</td><td><code>mul rd′, rd′, rs2′</code></td><td>CA format</td><td>M or Zmmul (<a href="multiply.html">Chapter 9</a>)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Zcmp: Prologue and Epilogue in One Instruction</h3>
+    <p>The code at the start and end of a function that saves ra and the s registers to the stack and restores them accounts for a large share of static code size. When base C was designed, load-multiple/store-multiple was deliberately left out: with virtual memory it needs a mechanism to restart a partially executed instruction, and there is no corresponding 32-bit instruction. Instead, a software technique that calls shared save/restore routines (GCC's <code>-msave-restore</code>) was recommended. Zcmp brings that job back as hardware instructions for embedded use.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 318" role="img" aria-label="How Zcmp shrinks prologues and epilogues, and the stack after cm.push">
+        <text x="20" y="26" class="t t-bold">Prologue + epilogue size (spec's picojpeg example)</text>
+        <text x="20" y="62" class="t-dim">Plain RV32IC code (13 c.swsp, 13 c.lwsp …)</text>
+        <rect x="20" y="70" width="360" height="30" rx="6" class="f-accent-soft"/>
+        <text x="370" y="91" text-anchor="end" class="t-mono t-bold">60 B</text>
+        <text x="20" y="136" class="t-dim">-msave-restore (calls shared routines)</text>
+        <rect x="20" y="144" width="84" height="30" rx="6" class="f-violet-soft"/>
+        <text x="114" y="165" class="t-mono t-bold">14 B</text>
+        <text x="20" y="210" class="t-dim">Zcmp: cm.push + cm.popretz</text>
+        <rect x="20" y="218" width="24" height="30" rx="6" class="f-gold"/>
+        <text x="54" y="239" class="t-mono t-bold">4 B</text>
+        <text x="20" y="282" class="t-mono" style="font-size:11px">cm.push {ra, s0-s11}, -96 = 0xb8fa</text><text x="20" y="300" class="t-mono" style="font-size:11px">cm.popretz {ra, s0-s11}, 96 = 0xbcfa</text>
+        <text x="470" y="26" class="t t-bold">Right after cm.push {ra, s0-s2}, -64 (RV32)</text>
+        <g>
+          <rect x="600" y="44" width="170" height="22" class="f-gold-soft"/><text x="685" y="60" text-anchor="middle" class="t-mono">s2</text><text x="590" y="60" text-anchor="end" class="t-faint">−4</text>
+          <rect x="600" y="66" width="170" height="22" class="f-gold-soft"/><text x="685" y="82" text-anchor="middle" class="t-mono">s1</text><text x="590" y="82" text-anchor="end" class="t-faint">−8</text>
+          <rect x="600" y="88" width="170" height="22" class="f-gold-soft"/><text x="685" y="104" text-anchor="middle" class="t-mono">s0</text><text x="590" y="104" text-anchor="end" class="t-faint">−12</text>
+          <rect x="600" y="110" width="170" height="22" class="f-gold-soft"/><text x="685" y="126" text-anchor="middle" class="t-mono">ra</text><text x="590" y="126" text-anchor="end" class="t-faint">−16</text>
+          <rect x="600" y="132" width="170" height="110" class="f-surface"/>
+          <text x="685" y="180" text-anchor="middle" class="t-dim">Extra space 48 B</text>
+          <text x="685" y="200" text-anchor="middle" class="t-faint">spimm = 3 → 3 × 16</text>
+          <text x="590" y="246" text-anchor="end" class="t-faint">−64</text>
+        </g>
+        <path d="M776 44 H812" class="s-line"/><text x="816" y="48" class="t-dim">old sp</text>
+        <path d="M776 242 H812" class="s-accent"/><text x="816" y="246" class="t-accent" style="font-size:11px">new sp</text>
+        <text x="470" y="290" class="t-mono" style="font-size:11px">0xb87e · rlist = 7, spimm = 3</text>
+      </svg></div>
+      <figcaption><b>Figure 13-8.</b> Left: the prologue and epilogue of the function the specification uses as an example (<code>processMarkers</code> from EMBench picojpeg) shrink from 60 bytes to 14 bytes with shared-routine calls, and to 4 bytes with push/pop. Right: <code>cm.push</code> stores the listed registers in order starting just below the old sp (s2 at −4, ra at −16), then lowers sp by the register area (16 B) plus spimm×16.</figcaption>
+    </figure>
+    <p><code>cm.popret</code> restores and then also performs the <code>ret</code>, and <code>cm.popretz</code> additionally sets a0 to 0 before returning, all in one instruction. There are 12 register lists: {ra}, {ra, s0}, … {ra, s0-s9}, {ra, s0-s11}; {ra, s0-s10} was dropped to save encoding space. <code>cm.mvsa01</code> (a0·a1 → two s registers) and <code>cm.mva01s</code> (two s registers → a0·a1) turn the common two-line sequence that moves arguments into saved registers into a single instruction. Because these instructions perform multiple memory accesses, a trap partway through causes them to be re-executed from the beginning. The memory that sp points to must therefore be idempotent, that is, safe to write more than once.</p>
+
+    <h3>Zcmt: Compressing Function Addresses into a Table</h3>
+    <p>Calling a distant function takes 8 bytes of <code>auipc + jalr</code>. If the same function is called from many places, you can write its address once in a table and make each call say only “entry N of the table.” It is a kind of dictionary compression. Zcmt's <code>cm.jt index</code> (index 0–31, no link) and <code>cm.jalt index</code> (index 32–255, ra ← pc + 2) do exactly that, and the table's location is given by the new CSR <code>jvt</code> (address <code>0x017</code>, readable and writable in user mode).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 280" role="img" aria-label="cm.jalt reading a function address from the jvt table and jumping to it">
+        <defs><path id="table-jump-path" d="M180 70 C214 70 222 96 238 112 L262 125 C304 125 318 156 360 156 L550 156 C590 156 604 135 640 135"/></defs>
+        <use href="#table-jump-path" class="s-gold flow-dash"/>
+        <rect x="10" y="40" width="170" height="60" rx="10" class="f-gold-soft"/>
+        <text x="95" y="65" text-anchor="middle" class="t-mono t-bold">cm.jalt 40</text>
+        <text x="95" y="87" text-anchor="middle" class="t-mono" style="font-size:12px">0xa0a2 · 16-bit</text>
+        <rect x="10" y="160" width="170" height="70" rx="10" class="f-violet-soft"/>
+        <text x="95" y="184" text-anchor="middle" class="t t-bold">jvt CSR <tspan class="t-mono">0x017</tspan></text>
+        <text x="95" y="204" text-anchor="middle" class="t-mono" style="font-size:11px">BASE[XLEN-1:6] | MODE</text>
+        <text x="95" y="221" text-anchor="middle" class="t-faint">64-byte aligned · MODE 0</text>
+        <path d="M180 195 C230 195 250 160 262 150" class="s-line"/>
+        <circle cx="270" cy="128" r="22" class="f-elev"/>
+        <text x="270" y="134" text-anchor="middle" class="t t-bold" style="font-size:18px">+</text>
+        <text x="270" y="96" text-anchor="middle" class="t-faint">40 × 4</text>
+        <text x="455" y="18" text-anchor="middle" class="t-dim">Jump table (instruction memory, 256 entries × XLEN bits)</text>
+        <g>
+          <rect x="360" y="30" width="190" height="28" class="f-elev"/><text x="372" y="49" class="t-mono t-faint">[0]</text><text x="540" y="49" text-anchor="end" class="t-mono" style="font-size:12px">0x0000_1200</text>
+          <rect x="360" y="58" width="190" height="28" class="f-elev"/><text x="372" y="77" class="t-mono t-faint">[1]</text><text x="540" y="77" text-anchor="end" class="t-mono" style="font-size:12px">0x0000_1580</text>
+          <rect x="360" y="86" width="190" height="28" class="f-elev"/><text x="455" y="105" text-anchor="middle" class="t-faint">…</text>
+          <rect x="360" y="114" width="190" height="28" class="f-elev"/><text x="372" y="133" class="t-mono t-faint">[39]</text><text x="540" y="133" text-anchor="end" class="t-mono" style="font-size:12px">0x0000_2f10</text>
+          <rect x="360" y="142" width="190" height="28" class="f-gold-soft blink-highlight"/><text x="372" y="161" class="t-mono t-bold">[40]</text><text x="540" y="161" text-anchor="end" class="t-mono t-bold" style="font-size:12px">0x0000_3a80</text>
+          <rect x="360" y="170" width="190" height="28" class="f-elev"/><text x="372" y="189" class="t-mono t-faint">[41]</text><text x="540" y="189" text-anchor="end" class="t-mono" style="font-size:12px">0x0000_4004</text>
+          <rect x="360" y="198" width="190" height="28" class="f-elev"/><text x="455" y="217" text-anchor="middle" class="t-faint">…</text>
+          <rect x="360" y="226" width="190" height="28" class="f-elev"/><text x="372" y="245" class="t-mono t-faint">[255]</text><text x="540" y="245" text-anchor="end" class="t-mono" style="font-size:12px">0x0000_8a3c</text>
+        </g>
+        <rect x="640" y="100" width="210" height="72" rx="10" class="f-accent-soft"/>
+        <text x="745" y="128" text-anchor="middle" class="t t-bold">Function entry <tspan class="t-mono">0x3a80</tspan></text>
+        <text x="745" y="152" text-anchor="middle" class="t-mono" style="font-size:12px">ra ← pc + 2</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2.8s" begin="-0.6s" repeatCount="indefinite"><mpath href="#table-jump-path"/></animateMotion></circle>
+        <text x="745" y="214" text-anchor="middle" class="t-faint">cm.jt: index 0–31 (no link)</text>
+        <text x="745" y="234" text-anchor="middle" class="t-faint">cm.jalt: index 32–255</text>
+      </svg></div>
+      <figcaption><b>Figure 13-9.</b> How <code>cm.jalt 40</code> works. On RV32 it reads the table entry at jvt.base + index × 4 (× 8 on RV64) and jumps to that address (with bit 0 cleared). Reading a table entry is treated as an extension of instruction fetch, so it requires execute permission, and after modifying the table a <code>fence.i</code> is needed before the fetch side sees the change. The address values in the table are illustrative.</figcaption>
+    </figure>
+    <div class="callout history"><strong>When is the misa.C bit set?</strong><p>The C bit of misa (<a href="privilege.html">Chapter 17</a>) means “the entire C extension.” It is therefore set when Zca is present without F, when Zca, Zcf, and F are present on RV32, or when Zca, Zcd, and D are present. Note that an implementation using Zcmp or Zcmt cannot have Zcd, so if it has D it cannot set the C bit.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="fetch">
+    <h2>An Implementation Challenge: Instructions That Straddle Boundaries</h2>
+    <p>IALIGN=16 is good for code density, but it leaves a challenge for instruction-fetch hardware. A fetch unit usually reads an aligned chunk at a time, such as 4, 8, or 16 bytes (a fetch block or cache line). If a 32-bit instruction starts on a 2-byte boundary, <b>its first half may be in this block and its second half in the next</b>. So cores that support C include an <span class="term">alignment buffer</span><span class="english">(instruction queue)</span> that holds the leftover half until it can be joined with the next block.</p>
+    <div class="sim" id="fetch-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Fetch Blocks and the Alignment Buffer</h3></div>
+      <div class="sim-view"><canvas id="fetch-canvas" aria-label="Instruction memory, fetch blocks, and the alignment buffer"></canvas></div>
+      <div class="step-description" id="fetch-message">Press <b>Fetch once</b> to start reading from the block at address 0.</div>
+      <div class="sim-controls">
+        <div class="control"><span>Instruction layout</span><div class="segmented" id="fetch-preset"><button data-value="mixed" class="on">Mixed example</button><button data-value="density">Previous experiment</button><button data-value="full">32-bit only</button></div></div>
+        <div class="control"><span>Fetch block size</span><div class="segmented" id="fetch-width"><button data-value="4" class="on">4 B</button><button data-value="8">8 B</button><button data-value="16">16 B</button></div></div>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="fetch-step">Fetch once</button><button class="button" id="fetch-play">Auto play</button><button class="button" id="fetch-reset">Restart</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Fetches</span><span class="value" id="fetch-count">0</span></div>
+        <div class="stat"><span class="key">Decoded instructions</span><span class="value" id="fetch-decoded">0</span></div>
+        <div class="stat"><span class="key">Instructions straddling blocks</span><span class="value" id="fetch-straddling">0</span></div>
+        <div class="stat"><span class="key">Total bytes</span><span class="value" id="fetch-bytes">0</span></div>
+      </div>
+      <div class="sim-note">With a 4 B fetch block, count how many instructions in “Mixed example” are drawn with a red dashed outline (straddling a boundary), then see what changes at 8 B and 16 B. Larger blocks make straddling rarer, but never eliminate it. Choose “32-bit only” and 4-byte alignment is preserved, so nothing straddles.</div>
+    </div>
+
+    <h3>Straddling a Page Boundary: Half an Instruction, a Page Fault</h3>
+    <p>A harder case is when a 32-bit instruction straddles a <b>virtual-memory page boundary</b>. If the first page is in memory but the next is not yet, fetching the second half of the instruction causes a page fault. For this case the privileged specification says that mepc (or sepc) holds <b>the starting address of the instruction</b>, while mtval, in implementations that write nonzero values to it, holds <b>the address of the portion that faulted</b>. The operating system fills in the page that mtval points to, then returns to mepc and re-executes the whole instruction from the beginning (<a href="trap.html">Chapter 18</a>, <a href="virtual-memory.html">Chapter 19</a>).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 262" role="img" aria-label="A 32-bit instruction straddling a page boundary, and the resulting page fault">
+        <rect x="70" y="56" width="360" height="62" class="f-ok-soft"/>
+        <rect x="430" y="56" width="360" height="62" class="f-bad-soft"/>
+        <text x="250" y="44" text-anchor="middle" class="t-ok">Page A — present in memory</text>
+        <text x="610" y="44" text-anchor="middle" class="t-bad">Page B — not present yet</text>
+        <g>
+          <rect x="72" y="66" width="56" height="42" rx="6" class="f-elev"/><text x="100" y="92" text-anchor="middle" class="t-mono" style="font-size:12px">c.addi</text>
+          <rect x="132" y="66" width="116" height="42" rx="6" class="f-accent-soft"/><text x="190" y="92" text-anchor="middle" class="t-mono" style="font-size:12px">lw (32)</text>
+          <rect x="252" y="66" width="56" height="42" rx="6" class="f-elev"/><text x="280" y="92" text-anchor="middle" class="t-mono" style="font-size:12px">c.mv</text>
+          <rect x="312" y="66" width="56" height="42" rx="6" class="f-elev"/><text x="340" y="92" text-anchor="middle" class="t-mono" style="font-size:12px">c.add</text>
+          <rect x="372" y="66" width="116" height="42" rx="6" class="f-gold-soft pulse"/><text x="430" y="92" text-anchor="middle" class="t-mono t-bold" style="font-size:12px">jal (32)</text>
+          <rect x="492" y="66" width="116" height="42" rx="6" class="f-elev" opacity="0.5"/><text x="550" y="92" text-anchor="middle" class="t-faint">…</text>
+          <rect x="612" y="66" width="56" height="42" rx="6" class="f-elev" opacity="0.5"/>
+          <rect x="672" y="66" width="116" height="42" rx="6" class="f-elev" opacity="0.5"/>
+        </g>
+        <line x1="430" y1="30" x2="430" y2="62" stroke="var(--text)" stroke-width="2" stroke-dasharray="6 4"/><line x1="430" y1="112" x2="430" y2="150" stroke="var(--text)" stroke-width="2" stroke-dasharray="6 4"/>
+        <text x="430" y="166" text-anchor="middle" class="t-mono" style="font-size:12px">0x1000 (page boundary)</text>
+        <text x="372" y="134" text-anchor="middle" class="t-mono" style="font-size:11px">0x0ffe</text>
+        <path d="M372 186 H428" class="s-ok" stroke-width="3"/>
+        <text x="364" y="191" text-anchor="end" class="t-ok" style="font-size:12.5px">① First half fetched OK</text>
+        <path d="M432 186 H488" class="s-bad" stroke-width="3"/>
+        <text x="372" y="226" class="t-bad" style="font-size:12.5px">② Second half → page fault</text>
+        <rect x="560" y="186" width="290" height="62" rx="10" class="f-elev"/>
+        <text x="705" y="211" text-anchor="middle" class="t-mono">mepc = 0x0ffe (instr. start)</text>
+        <text x="705" y="234" text-anchor="middle" class="t-mono">mtval = 0x1000 (faulting part)</text>
+      </svg></div>
+      <figcaption><b>Figure 13-10.</b> A 32-bit <code>jal</code> starting at <code>0x0ffe</code> straddles pages A and B. Fetching the first half succeeds, but the second half faults. The trap handler learns from mtval which page to fill in, and uses mepc to re-execute the instruction from its start. On a system without C (IALIGN=32), a 4-byte-aligned instruction can never straddle a 4 KiB page boundary.</figcaption>
+    </figure>
+
+    <div class="callout deep"><strong>Costs and benefits in high-performance cores</strong><p>A superscalar core that decodes several instructions per cycle must first find where each instruction starts. With RVC the length is known from just the low two bits of each 2-byte parcel, so this is not as hard as on x86, but the boundary-finding logic and the alignment buffer are a real added cost. Because of this cost, there was debate in parts of the application-processor community about whether C should be mandatory. On the other hand, saving 25–30% of fetch bandwidth and instruction-cache capacity benefits high-performance cores just as much. The current RVA profiles (<a href="profiles.html">Chapter 23</a>) include C.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>The C extension adds 16-bit encodings for frequently used instructions, typically cutting code size by <b>25–30%</b>. Instruction-cache efficiency and fetch bandwidth improve along with it.</li>
+      <li>If <code>inst[1:0] ≠ 11</code>, the instruction is 16 bits. The three values are quadrants 0, 1, and 2, and each quadrant is further divided by funct3. With C, IALIGN becomes 16, so 32-bit instructions may also start on 2-byte boundaries.</li>
+      <li>Every RVC instruction expands to <b>one 32-bit instruction</b> of the base ISA (or F/D). Hardware needs only an expander in front of the decoder, and the compiler need not change at all.</li>
+      <li>The nine formats (CR·CI·CSS·CIW·CL·CS·CA·CB·CJ) result from combining a two-address form, 3-bit registers (x8–x15), and short, scaled immediates.</li>
+      <li>Zca, Zcf, and Zcd are names for pieces of C; Zcb adds simple 16-bit instructions, Zcmp adds push/pop, and Zcmt adds table jumps and the <code>jvt</code> CSR (<code>0x017</code>). Zcmp and Zcmt reuse the <code>c.fsdsp</code> slot and so cannot be used together with Zcd.</li>
+      <li>Because of 2-byte alignment, a 32-bit instruction can straddle a fetch-block or page boundary. The alignment buffer stitches the halves together, and on a page fault mepc points to the start of the instruction while mtval points to the faulting part.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>The low two bits of a 16-bit parcel read from memory are <code>10</code>. What is this instruction?</p><div class="options">
+        <button class="option">The first half of a 32-bit instruction</button>
+        <button class="option" data-correct>A 16-bit compressed instruction in quadrant 2</button>
+        <button class="option">A 48-bit instruction</button>
+        <button class="option">An illegal instruction</button>
+      </div><div class="quiz-explanation">A 32-bit instruction always has <code>11</code> in its low two bits. <code>00</code>·<code>01</code>·<code>10</code> are RVC quadrants 0·1·2, respectively.</div></div>
+      <div class="quiz-question"><p>The rd′ field of a CL-format <code>c.lw</code> is <code>010</code>. What is the actual destination register?</p><div class="options">
+        <button class="option">x2 (sp)</button>
+        <button class="option" data-correct>x10 (a0)</button>
+        <button class="option">x18 (s2)</button>
+        <button class="option">x26 (s10)</button>
+      </div><div class="quiz-explanation">3-bit register fields name x8–x15. Prepending <code>01</code> gives <code>01010</code> = x10 = a0.</div></div>
+      <div class="quiz-question"><p>Which of the following instructions <b>cannot be compressed</b>?</p><div class="options">
+        <button class="option"><code>lw a5, 124(a0)</code></button>
+        <button class="option"><code>sw ra, 252(sp)</code></button>
+        <button class="option" data-correct><code>lw a5, 128(a0)</code></button>
+        <button class="option"><code>addi sp, sp, -496</code></button>
+      </div><div class="quiz-explanation">The <code>c.lw</code> offset is 5 bits × 4 = 0–124, and 128 is out of range. The others compress to <code>c.lw</code>, <code>c.swsp</code> (0–252), and <code>c.addi16sp</code> (−512–496, multiple of 16), respectively.</div></div>
+      <div class="quiz-question"><p>Which of the following is <b>not</b> a benefit of the constraint that “every RVC instruction expands to one 32-bit instruction”?</p><div class="options">
+        <button class="option">Hardware only has to expand instructions in front of the decoder, which makes verification easy</button>
+        <button class="option">The assembler and linker can compress code even if the compiler knows nothing about C</button>
+        <button class="option" data-correct>Several 32-bit instructions can be merged into one 16-bit instruction for greater savings</button>
+        <button class="option">Existing microarchitectures need almost no changes</button>
+      </div><div class="quiz-explanation">The specification judged that the simplicity of a 1:1 mapping far outweighs the gains of a denser encoding that merges several instructions into one. That is also why load/store-multiple was left out of base C.</div></div>
+      <div class="quiz-question"><p>In RV64C, what occupies the encoding slot of RV32C's <code>c.jal</code>?</p><div class="options">
+        <button class="option">c.ld</button>
+        <button class="option" data-correct>c.addiw</button>
+        <button class="option">c.jalr</button>
+        <button class="option">Reserved</button>
+      </div><div class="quiz-explanation">funct3 = 001 in quadrant 1 is <code>c.jal</code> on RV32 and <code>c.addiw</code> on RV64. Short calls are more common in small RV32 programs, while RV64 frequently needs a 32-bit add followed by sign extension.</div></div>
+      <div class="quiz-question"><p>Why can't Zcmp be added to an RV64GC processor (which has both C and D)?</p><div class="options">
+        <button class="option">Because Zcmp is RV32-only</button>
+        <button class="option">Because Zcmp requires the F extension</button>
+        <button class="option" data-correct>Because Zcmp reuses Zcd's c.fsdsp encoding slot</button>
+        <button class="option">Because push/pop are privileged instructions</button>
+      </div><div class="quiz-explanation">C+D implies Zcd, and Zcmp (and Zcmt) reuse Zcd's <code>c.fsdsp</code> slot, so the two cannot coexist.</div></div>
+      <div class="quiz-question"><p>What happens when the 16-bit value <code>0x0000</code> is executed?</p><div class="options">
+        <button class="option">It is treated as c.nop</button>
+        <button class="option">It is treated as c.addi4spn a0, sp, 0</button>
+        <button class="option" data-correct>An illegal-instruction exception is raised (permanently reserved)</button>
+        <button class="option">It is implementation-defined</button>
+      </div><div class="quiz-explanation">The all-zero 16-bit instruction is permanently defined as illegal, to catch accidental jumps into zero-filled memory. For reference, <code>c.nop</code> is <code>0x0001</code>.</div></div>
+      <div class="quiz-question"><p>A page fault occurred while fetching the second half (<code>0x3000</code>) of a 32-bit instruction that starts at <code>0x2ffe</code>. What are mepc and mtval?</p><div class="options">
+        <button class="option"><code>mepc = 0x3000, mtval = 0x2ffe</code></button>
+        <button class="option" data-correct><code>mepc = 0x2ffe, mtval = 0x3000</code></button>
+        <button class="option"><code>mepc = 0x3000, mtval = 0x3000</code></button>
+        <button class="option">An instruction-address-misaligned exception is raised instead</button>
+      </div><div class="quiz-explanation">mepc points to the start of the instruction to be re-executed, and mtval (in implementations that write nonzero values) points to the address of the portion that caused the fault. On a system with C, instruction-address-misaligned exceptions cannot occur.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — "C" Extension for Compressed Instructions, Version 2.0</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html" target="_blank" rel="noopener">Volume I — "Zc*" Extension for Code Size Reduction, Version 1.0.0</a> (Zca·Zcf·Zcd·Zcb·Zcmp·Zcmt, jvt CSR)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I — RV32I Base Integer Instruction Set</a> (IALIGN and instruction-address-misaligned exceptions)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II — Machine-Level ISA</a> (which part of a variable-length instruction mtval points to)</li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture”, PhD dissertation, UC Berkeley (2016) — RVC design and code-size measurements</li>
+      <li>David Patterson, Andrew Waterman, <i>The RISC-V Reader: An Open Architecture Atlas</i> (2017) — RV32C chapter</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   The three Chapter 13 simulators: compressor, code-density experiment, fetch blocks and alignment buffer.
+   All three use the same compression logic, so it lives once inside the outer IIFE.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+
+  /* COMPRESSOR-CORE-START */
+  // Core compressor logic. Shared by two simulators on this page (compressor and code density),
+  // and node tests cut out just this region to compare against llvm-mc output.
+  function createCompressor(Riscv) {
+    const ZERO_REGISTER = 0;
+    const RETURN_ADDRESS_REGISTER = 1;
+    const STACK_POINTER_REGISTER = 2;
+    // Range that the 3-bit register fields (rd′·rs1′·rs2′) can name: x8–x15
+    const POPULAR_REGISTER_FIRST = 8;
+    const POPULAR_REGISTER_LAST = 15;
+    const QUADRANT_ZERO = 0b00;
+    const QUADRANT_ONE = 0b01;
+    const QUADRANT_TWO = 0b10;
+
+    const isPopularRegister = (number) => number >= POPULAR_REGISTER_FIRST && number <= POPULAR_REGISTER_LAST;
+    const isSignedFit = (value, bitWidth) => value >= -(2 ** (bitWidth - 1)) && value <= 2 ** (bitWidth - 1) - 1;
+    const bitsOf = (value, high, low) => Math.floor(value / 2 ** low) & (2 ** (high - low + 1) - 1);
+    const registerName = (number) => Riscv.ABI_NAMES[number];
+    const primeCode = (number) => number - POPULAR_REGISTER_FIRST;
+
+    /*
+     * Build a 16-bit word from a list of fields.
+     * Field: { label, high, low, value, kind } — kind is the diagram color (opcode/function/register/immediate)
+     */
+    function buildWord(fields) {
+      let word = 0;
+      fields.forEach((field) => {
+        const width = field.high - field.low + 1;
+        word |= (field.value & ((1 << width) - 1)) << field.low;
+      });
+      return word & 0xffff;
+    }
+    const opField = (quadrant) => ({ label: "op", high: 1, low: 0, value: quadrant, kind: "opcode" });
+    const funct3Field = (value) => ({ label: "funct3", high: 15, low: 13, value, kind: "function" });
+    const immediateField = (label, high, low, value) => ({ label, high, low, value, kind: "immediate" });
+    const registerField = (label, high, low, value) => ({ label, high, low, value, kind: "register" });
+    const functionField = (label, high, low, value) => ({ label, high, low, value, kind: "function" });
+
+    /* ---------------------------------------------- Per-format encoders (immediate bit layouts exactly as in the spec figures) */
+    const ENCODERS = {
+      "c.addi4spn": (operands) => ["CIW", [funct3Field(0b000),
+        immediateField("nzuimm[5:4|9:6|2|3]", 12, 5, (bitsOf(operands.immediate, 5, 4) << 6) | (bitsOf(operands.immediate, 9, 6) << 2) | (bitsOf(operands.immediate, 2, 2) << 1) | bitsOf(operands.immediate, 3, 3)),
+        registerField("rd′", 4, 2, primeCode(operands.rd)), opField(QUADRANT_ZERO)]],
+      "c.lw": (operands) => ["CL", [funct3Field(0b010),
+        immediateField("uimm[5:3]", 12, 10, bitsOf(operands.immediate, 5, 3)), registerField("rs1′", 9, 7, primeCode(operands.rs1)),
+        immediateField("uimm[2|6]", 6, 5, (bitsOf(operands.immediate, 2, 2) << 1) | bitsOf(operands.immediate, 6, 6)),
+        registerField("rd′", 4, 2, primeCode(operands.rd)), opField(QUADRANT_ZERO)]],
+      "c.sw": (operands) => ["CS", [funct3Field(0b110),
+        immediateField("uimm[5:3]", 12, 10, bitsOf(operands.immediate, 5, 3)), registerField("rs1′", 9, 7, primeCode(operands.rs1)),
+        immediateField("uimm[2|6]", 6, 5, (bitsOf(operands.immediate, 2, 2) << 1) | bitsOf(operands.immediate, 6, 6)),
+        registerField("rs2′", 4, 2, primeCode(operands.rs2)), opField(QUADRANT_ZERO)]],
+      "c.nop": () => ["CI", [funct3Field(0b000), immediateField("imm[5]", 12, 12, 0), registerField("rd=x0", 11, 7, 0), immediateField("imm[4:0]", 6, 2, 0), opField(QUADRANT_ONE)]],
+      "c.addi": (operands) => ["CI", [funct3Field(0b000), immediateField("imm[5]", 12, 12, bitsOf(operands.immediate, 5, 5)),
+        registerField("rd/rs1", 11, 7, operands.rd), immediateField("imm[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.jal": (operands) => ["CJ", [funct3Field(0b001), immediateField("imm[11|4|9:8|10|6|7|3:1|5]", 12, 2, jumpTargetBits(operands.immediate)), opField(QUADRANT_ONE)]],
+      "c.li": (operands) => ["CI", [funct3Field(0b010), immediateField("imm[5]", 12, 12, bitsOf(operands.immediate, 5, 5)),
+        registerField("rd", 11, 7, operands.rd), immediateField("imm[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.addi16sp": (operands) => ["CI", [funct3Field(0b011), immediateField("nzimm[9]", 12, 12, bitsOf(operands.immediate, 9, 9)),
+        registerField("rd=x2", 11, 7, STACK_POINTER_REGISTER),
+        immediateField("nzimm[4|6|8:7|5]", 6, 2, (bitsOf(operands.immediate, 4, 4) << 4) | (bitsOf(operands.immediate, 6, 6) << 3) | (bitsOf(operands.immediate, 8, 7) << 1) | bitsOf(operands.immediate, 5, 5)),
+        opField(QUADRANT_ONE)]],
+      "c.lui": (operands) => ["CI", [funct3Field(0b011), immediateField("nzimm[17]", 12, 12, bitsOf(operands.immediate, 5, 5)),
+        registerField("rd", 11, 7, operands.rd), immediateField("nzimm[16:12]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.srli": (operands) => ["CB", [funct3Field(0b100), immediateField("shamt[5]", 12, 12, 0), functionField("00", 11, 10, 0b00),
+        registerField("rd′/rs1′", 9, 7, primeCode(operands.rd)), immediateField("shamt[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.srai": (operands) => ["CB", [funct3Field(0b100), immediateField("shamt[5]", 12, 12, 0), functionField("01", 11, 10, 0b01),
+        registerField("rd′/rs1′", 9, 7, primeCode(operands.rd)), immediateField("shamt[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.andi": (operands) => ["CB", [funct3Field(0b100), immediateField("imm[5]", 12, 12, bitsOf(operands.immediate, 5, 5)), functionField("10", 11, 10, 0b10),
+        registerField("rd′/rs1′", 9, 7, primeCode(operands.rd)), immediateField("imm[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_ONE)]],
+      "c.sub": (operands) => arithmeticFields(operands, 0b00),
+      "c.xor": (operands) => arithmeticFields(operands, 0b01),
+      "c.or": (operands) => arithmeticFields(operands, 0b10),
+      "c.and": (operands) => arithmeticFields(operands, 0b11),
+      "c.j": (operands) => ["CJ", [funct3Field(0b101), immediateField("imm[11|4|9:8|10|6|7|3:1|5]", 12, 2, jumpTargetBits(operands.immediate)), opField(QUADRANT_ONE)]],
+      "c.beqz": (operands) => branchFields(operands, 0b110),
+      "c.bnez": (operands) => branchFields(operands, 0b111),
+      "c.slli": (operands) => ["CI", [funct3Field(0b000), immediateField("shamt[5]", 12, 12, 0),
+        registerField("rd/rs1", 11, 7, operands.rd), immediateField("shamt[4:0]", 6, 2, bitsOf(operands.immediate, 4, 0)), opField(QUADRANT_TWO)]],
+      "c.lwsp": (operands) => ["CI", [funct3Field(0b010), immediateField("uimm[5]", 12, 12, bitsOf(operands.immediate, 5, 5)),
+        registerField("rd", 11, 7, operands.rd), immediateField("uimm[4:2|7:6]", 6, 2, (bitsOf(operands.immediate, 4, 2) << 2) | bitsOf(operands.immediate, 7, 6)), opField(QUADRANT_TWO)]],
+      "c.jr": (operands) => crFields(0b1000, operands.rs1, ZERO_REGISTER, "rs1", "rs2=0"),
+      "c.mv": (operands) => crFields(0b1000, operands.rd, operands.rs2, "rd", "rs2"),
+      "c.ebreak": () => crFields(0b1001, ZERO_REGISTER, ZERO_REGISTER, "0", "0"),
+      "c.jalr": (operands) => crFields(0b1001, operands.rs1, ZERO_REGISTER, "rs1", "rs2=0"),
+      "c.add": (operands) => crFields(0b1001, operands.rd, operands.rs2, "rd/rs1", "rs2"),
+      "c.swsp": (operands) => ["CSS", [funct3Field(0b110),
+        immediateField("uimm[5:2|7:6]", 12, 7, (bitsOf(operands.immediate, 5, 2) << 2) | bitsOf(operands.immediate, 7, 6)),
+        registerField("rs2", 6, 2, operands.rs2), opField(QUADRANT_TWO)]],
+    };
+    // 11-bit jump offset layout in the CJ format: inst[12:2] = offset[11|4|9:8|10|6|7|3:1|5]
+    function jumpTargetBits(offset) {
+      return (bitsOf(offset, 11, 11) << 10) | (bitsOf(offset, 4, 4) << 9) | (bitsOf(offset, 9, 8) << 7) | (bitsOf(offset, 10, 10) << 6) |
+        (bitsOf(offset, 6, 6) << 5) | (bitsOf(offset, 7, 7) << 4) | (bitsOf(offset, 3, 1) << 1) | bitsOf(offset, 5, 5);
+    }
+    function arithmeticFields(operands, functionCode) {
+      return ["CA", [functionField("funct6", 15, 10, 0b100011), registerField("rd′/rs1′", 9, 7, primeCode(operands.rd)),
+        functionField("funct2", 6, 5, functionCode), registerField("rs2′", 4, 2, primeCode(operands.rs2)), opField(QUADRANT_ONE)]];
+    }
+    // CB branches: inst[12|11:10] = offset[8|4:3], inst[6:2] = offset[7:6|2:1|5]
+    function branchFields(operands, functionCode) {
+      const offset = operands.immediate;
+      return ["CB", [funct3Field(functionCode), immediateField("off[8|4:3]", 12, 10, (bitsOf(offset, 8, 8) << 2) | bitsOf(offset, 4, 3)),
+        registerField("rs1′", 9, 7, primeCode(operands.rs1)),
+        immediateField("off[7:6|2:1|5]", 6, 2, (bitsOf(offset, 7, 6) << 3) | (bitsOf(offset, 2, 1) << 1) | bitsOf(offset, 5, 5)), opField(QUADRANT_ONE)]];
+    }
+    function crFields(functionCode, firstRegister, secondRegister, firstLabel, secondLabel) {
+      return ["CR", [functionField("funct4", 15, 12, functionCode), registerField(firstLabel, 11, 7, firstRegister),
+        registerField(secondLabel, 6, 2, secondRegister), opField(QUADRANT_TWO)]];
+    }
+
+    /* ---------------------------------------------- Condition-checking helper: collects a reason sentence for each failure */
+    function checker() {
+      const reasons = [];
+      return {
+        require(isSatisfied, reason) { if (!isSatisfied) reasons.push(reason); },
+        reasons,
+      };
+    }
+    const popularText = (label, number) => label + " = " + registerName(number) + " (x" + number + ") is outside x8–x15 (s0·s1·a0–a5)";
+
+    /*
+     * Check every possible compression candidate for one 32-bit instruction (decoded result).
+     * Returns: { candidates: [{ name, assembly, isPossible, reasons, note }], chosen, notes }
+     * chosen is the first successful candidate that a real assembler would pick (null if none).
+     */
+    function analyze(decoded) {
+      const { name, rd, rs1, rs2 } = decoded;
+      const immediate = decoded.immediate;
+      const candidates = [];
+      const notes = [];
+      const add = (candidateName, operands, assembly, check, note) => {
+        candidates.push({ name: candidateName, operands, assembly, isPossible: check.reasons.length === 0, reasons: check.reasons, note: note || "" });
+      };
+      switch (name) {
+        case "addi": {
+          let check = checker();
+          check.require(rd === 0 && rs1 === 0 && immediate === 0, "applies only when rd and rs1 are both x0 and the immediate is 0 (nop)");
+          add("c.nop", {}, "c.nop", check);
+          check = checker();
+          check.require(rs1 === ZERO_REGISTER, "rs1 must be x0 (li form)");
+          check.require(rd !== ZERO_REGISTER, "rd = x0 is HINT space");
+          check.require(isSignedFit(immediate, 6), "immediate " + immediate + " is outside the 6-bit signed range [−32, 31]");
+          add("c.li", { rd, immediate }, "c.li " + registerName(rd) + ", " + immediate, check);
+          check = checker();
+          check.require(rd === rs1, "rd and rs1 must be the same (two-address form)");
+          check.require(rd !== ZERO_REGISTER, "rd = x0 is c.nop space");
+          check.require(immediate !== 0, "an immediate of 0 is HINT space (must be nonzero)");
+          check.require(isSignedFit(immediate, 6), "immediate " + immediate + " is outside the 6-bit signed range [−32, 31]");
+          add("c.addi", { rd, immediate }, "c.addi " + registerName(rd) + ", " + immediate, check);
+          check = checker();
+          check.require(rd === STACK_POINTER_REGISTER && rs1 === STACK_POINTER_REGISTER, "rd and rs1 must both be sp");
+          check.require(immediate !== 0 && immediate % 16 === 0, "the immediate must be a nonzero multiple of 16");
+          check.require(immediate >= -512 && immediate <= 496, "the immediate is outside [−512, 496]");
+          add("c.addi16sp", { immediate }, "c.addi16sp sp, " + immediate, check);
+          check = checker();
+          check.require(rs1 === STACK_POINTER_REGISTER, "rs1 must be sp");
+          check.require(isPopularRegister(rd), popularText("rd", rd));
+          check.require(immediate > 0 && immediate % 4 === 0 && immediate <= 1020, "the immediate must be a multiple of 4 in 4–1020");
+          add("c.addi4spn", { rd, immediate }, "c.addi4spn " + registerName(rd) + ", sp, " + immediate, check);
+          check = checker();
+          check.require(immediate === 0, "the immediate must be 0 (mv form)");
+          check.require(rd !== ZERO_REGISTER && rs1 !== ZERO_REGISTER, "neither rd nor rs1 may be x0");
+          add("c.mv", { rd, rs2: rs1 }, "c.mv " + registerName(rd) + ", " + registerName(rs1), check, "expands to add rd, x0, rs2, but the result is the same");
+          break;
+        }
+        case "lui": {
+          const check = checker();
+          const isSmallPositive = immediate >= 1 && immediate <= 31;
+          const isSmallNegative = immediate >= 0xfffe0 && immediate <= 0xfffff;
+          check.require(rd !== ZERO_REGISTER && rd !== STACK_POINTER_REGISTER, "rd must not be x0 or sp (x2) (HINT and c.addi16sp slots, respectively)");
+          check.require(isSmallPositive || isSmallNegative, "upper immediate 0x" + immediate.toString(16) + " is not a nonzero 6-bit signed value (1–31 or 0xfffe0–0xfffff)");
+          add("c.lui", { rd, immediate: immediate & 0x3f, upperImmediate: immediate }, "c.lui " + registerName(rd) + ", 0x" + immediate.toString(16), check);
+          break;
+        }
+        case "add": {
+          let check = checker();
+          const isFirstSame = rd === rs1;
+          const isSecondSame = rd === rs2;
+          const otherRegister = isFirstSame ? rs2 : rs1;
+          check.require(isFirstSame || isSecondSame, "rd must equal one of the two sources (two-address form)");
+          check.require(rd !== ZERO_REGISTER, "rd = x0 is HINT space");
+          check.require(otherRegister !== ZERO_REGISTER, "adding x0 is the c.jalr/c.ebreak slot (use c.mv instead)");
+          add("c.add", { rd, rs2: otherRegister }, "c.add " + registerName(rd) + ", " + registerName(otherRegister), check, isSecondSame && !isFirstSame ? "addition is commutative, so the two sources are swapped" : "");
+          check = checker();
+          const hasZeroSource = rs1 === ZERO_REGISTER || rs2 === ZERO_REGISTER;
+          const copiedRegister = rs1 === ZERO_REGISTER ? rs2 : rs1;
+          check.require(hasZeroSource, "one of the sources must be x0 (copy form)");
+          check.require(rd !== ZERO_REGISTER && copiedRegister !== ZERO_REGISTER, "neither rd nor the copied register may be x0");
+          add("c.mv", { rd, rs2: copiedRegister }, "c.mv " + registerName(rd) + ", " + registerName(copiedRegister), check);
+          break;
+        }
+        case "sub": case "xor": case "or": case "and": {
+          const check = checker();
+          const isCommutative = name !== "sub";
+          const isFirstSame = rd === rs1;
+          const isSecondSame = isCommutative && rd === rs2;
+          const otherRegister = isFirstSame ? rs2 : rs1;
+          check.require(isFirstSame || isSecondSame, isCommutative ? "rd must equal one of the two sources" : "rd and rs1 must be the same (subtraction cannot swap operands)");
+          check.require(isPopularRegister(rd), popularText("rd", rd));
+          check.require(isPopularRegister(otherRegister), popularText("rs2", otherRegister));
+          add("c." + name, { rd, rs2: otherRegister }, "c." + name + " " + registerName(rd) + ", " + registerName(otherRegister), check);
+          break;
+        }
+        case "andi": {
+          const check = checker();
+          check.require(rd === rs1, "rd and rs1 must be the same");
+          check.require(isPopularRegister(rd), popularText("rd", rd));
+          check.require(isSignedFit(immediate, 6), "immediate " + immediate + " is outside [−32, 31]");
+          add("c.andi", { rd, immediate }, "c.andi " + registerName(rd) + ", " + immediate, check);
+          if (immediate === 0xff) notes.push("With Zcb, this can also be compressed to c.zext.b " + registerName(rd) + " (rd = rs1 ∈ x8–x15).");
+          break;
+        }
+        case "slli": {
+          const check = checker();
+          check.require(rd === rs1, "rd and rs1 must be the same");
+          check.require(rd !== ZERO_REGISTER, "rd = x0 is HINT space");
+          check.require(immediate !== 0, "a shift amount of 0 is HINT space");
+          add("c.slli", { rd, immediate }, "c.slli " + registerName(rd) + ", " + immediate, check);
+          break;
+        }
+        case "srli": case "srai": {
+          const check = checker();
+          check.require(rd === rs1, "rd and rs1 must be the same");
+          check.require(isPopularRegister(rd), popularText("rd", rd));
+          check.require(immediate !== 0, "a shift amount of 0 is HINT space");
+          add("c." + name, { rd, immediate }, "c." + name + " " + registerName(rd) + ", " + immediate, check);
+          break;
+        }
+        case "lw": {
+          let check = checker();
+          check.require(rs1 === STACK_POINTER_REGISTER, "the base register must be sp");
+          check.require(rd !== ZERO_REGISTER, "rd = x0 is reserved");
+          check.require(immediate >= 0 && immediate <= 252 && immediate % 4 === 0, "offset " + immediate + " is not a multiple of 4 in 0–252");
+          add("c.lwsp", { rd, immediate }, "c.lwsp " + registerName(rd) + ", " + immediate + "(sp)", check);
+          check = checker();
+          check.require(isPopularRegister(rd), popularText("rd", rd));
+          check.require(isPopularRegister(rs1), popularText("rs1", rs1));
+          check.require(immediate >= 0 && immediate <= 124 && immediate % 4 === 0, "offset " + immediate + " is not a multiple of 4 in 0–124");
+          add("c.lw", { rd, rs1, immediate }, "c.lw " + registerName(rd) + ", " + immediate + "(" + registerName(rs1) + ")", check);
+          break;
+        }
+        case "sw": {
+          let check = checker();
+          check.require(rs1 === STACK_POINTER_REGISTER, "the base register must be sp");
+          check.require(immediate >= 0 && immediate <= 252 && immediate % 4 === 0, "offset " + immediate + " is not a multiple of 4 in 0–252");
+          add("c.swsp", { rs2, immediate }, "c.swsp " + registerName(rs2) + ", " + immediate + "(sp)", check);
+          check = checker();
+          check.require(isPopularRegister(rs2), popularText("rs2", rs2));
+          check.require(isPopularRegister(rs1), popularText("rs1", rs1));
+          check.require(immediate >= 0 && immediate <= 124 && immediate % 4 === 0, "offset " + immediate + " is not a multiple of 4 in 0–124");
+          add("c.sw", { rs1, rs2, immediate }, "c.sw " + registerName(rs2) + ", " + immediate + "(" + registerName(rs1) + ")", check);
+          break;
+        }
+        case "jal": {
+          const isInRange = immediate >= -2048 && immediate <= 2046;
+          let check = checker();
+          check.require(rd === ZERO_REGISTER, "rd must be x0 (j form)");
+          check.require(isInRange, "offset " + immediate + " is outside ±2 KiB ([−2048, 2046])");
+          add("c.j", { immediate }, "c.j " + immediate, check);
+          check = checker();
+          check.require(rd === RETURN_ADDRESS_REGISTER, "rd must be ra (call form)");
+          check.require(isInRange, "offset " + immediate + " is outside ±2 KiB ([−2048, 2046])");
+          add("c.jal", { immediate }, "c.jal " + immediate, check, "RV32 only (on RV64 the same slot is c.addiw)");
+          break;
+        }
+        case "jalr": {
+          let check = checker();
+          check.require(rd === ZERO_REGISTER, "rd must be x0 (jr/ret form)");
+          check.require(immediate === 0, "the offset must be 0");
+          check.require(rs1 !== ZERO_REGISTER, "rs1 = x0 is reserved");
+          add("c.jr", { rs1 }, "c.jr " + registerName(rs1), check);
+          check = checker();
+          check.require(rd === RETURN_ADDRESS_REGISTER, "rd must be ra");
+          check.require(immediate === 0, "the offset must be 0");
+          check.require(rs1 !== ZERO_REGISTER, "the rs1 = x0 slot is c.ebreak");
+          add("c.jalr", { rs1 }, "c.jalr " + registerName(rs1), check);
+          break;
+        }
+        case "beq": case "bne": {
+          const check = checker();
+          const comparedRegister = rs2 === ZERO_REGISTER ? rs1 : rs2;
+          check.require(rs1 === ZERO_REGISTER || rs2 === ZERO_REGISTER, "one of the two sources must be x0 (compare with zero)");
+          check.require(isPopularRegister(comparedRegister), popularText("compared register", comparedRegister));
+          check.require(immediate >= -256 && immediate <= 254, "offset " + immediate + " is outside ±256 B ([−256, 254])");
+          const candidateName = name === "beq" ? "c.beqz" : "c.bnez";
+          add(candidateName, { rs1: comparedRegister, immediate }, candidateName + " " + registerName(comparedRegister) + ", " + immediate, check);
+          break;
+        }
+        case "ebreak": add("c.ebreak", {}, "c.ebreak", checker()); break;
+        case "lbu": case "lhu": case "lh": case "sb": case "sh":
+          notes.push("Base C has no 16-bit form of " + name + ". The Zcb extension adds c." + name + " (registers x8–x15, very small offsets).");
+          break;
+        case "xori":
+          if (immediate === -1) notes.push("Not in base C, but Zcb's c.not replaces xori rd′, rd′, −1.");
+          break;
+        default: break;
+      }
+      if (candidates.length === 0 && notes.length === 0) {
+        notes.push(name + " has no corresponding C instruction. Compressed instructions were created only for frequently used instructions.");
+      }
+      const chosen = candidates.find((candidate) => candidate.isPossible) || null;
+      if (chosen) {
+        const [format, fields] = ENCODERS[chosen.name](chosen.operands);
+        chosen.format = format;
+        chosen.fields = fields;
+        chosen.word = buildWord(fields);
+      }
+      return { candidates, chosen, notes };
+    }
+
+    return { analyze, buildWord, isPopularRegister, ENCODERS };
+  }
+  /* COMPRESSOR-CORE-END */
+
+  const compressor = createCompressor(Riscv);
+  // The fetch simulator picks up the code-density experiment's result (the list of instruction sizes)
+  const sharedState = { compressedSizes: null, listeners: [] };
+  const HALF_WORD_BYTES = 2;
+  const WORD_BYTES = 4;
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function hex16(value) {
+    return "0x" + (value & 0xffff).toString(16).padStart(4, "0");
+  }
+
+  /** Assembly text of the 32-bit instruction a compression candidate actually expands to */
+  function expandedAssembly(candidate) {
+    const operands = candidate.operands;
+    const name = (number) => Riscv.ABI_NAMES[number];
+    switch (candidate.name) {
+      case "c.addi4spn": return "addi " + name(operands.rd) + ", sp, " + operands.immediate;
+      case "c.lw": return "lw " + name(operands.rd) + ", " + operands.immediate + "(" + name(operands.rs1) + ")";
+      case "c.sw": return "sw " + name(operands.rs2) + ", " + operands.immediate + "(" + name(operands.rs1) + ")";
+      case "c.nop": return "addi zero, zero, 0";
+      case "c.addi": return "addi " + name(operands.rd) + ", " + name(operands.rd) + ", " + operands.immediate;
+      case "c.jal": return "jal ra, " + operands.immediate;
+      case "c.li": return "addi " + name(operands.rd) + ", zero, " + operands.immediate;
+      case "c.addi16sp": return "addi sp, sp, " + operands.immediate;
+      case "c.lui": return "lui " + name(operands.rd) + ", " + operands.upperImmediate;
+      case "c.srli": case "c.srai": case "c.slli": case "c.andi":
+        return candidate.name.slice(2) + " " + name(operands.rd) + ", " + name(operands.rd) + ", " + operands.immediate;
+      case "c.sub": case "c.xor": case "c.or": case "c.and": case "c.add":
+        return candidate.name.slice(2) + " " + name(operands.rd) + ", " + name(operands.rd) + ", " + name(operands.rs2);
+      case "c.j": return "jal zero, " + operands.immediate;
+      case "c.beqz": return "beq " + name(operands.rs1) + ", zero, " + operands.immediate;
+      case "c.bnez": return "bne " + name(operands.rs1) + ", zero, " + operands.immediate;
+      case "c.lwsp": return "lw " + name(operands.rd) + ", " + operands.immediate + "(sp)";
+      case "c.swsp": return "sw " + name(operands.rs2) + ", " + operands.immediate + "(sp)";
+      case "c.jr": return "jalr zero, 0(" + name(operands.rs1) + ")";
+      case "c.jalr": return "jalr ra, 0(" + name(operands.rs1) + ")";
+      case "c.mv": return "add " + name(operands.rd) + ", zero, " + name(operands.rs2);
+      case "c.ebreak": return "ebreak";
+      default: return "";
+    }
+  }
+
+  /* =========================================================================
+     ① Compressor
+     ========================================================================= */
+  (function () {
+    const PRESETS = ["li a0, 1", "addi a0, a0, 40", "addi sp, sp, -64", "addi a2, sp, 24", "lw a5, 8(a0)", "lw t3, 8(a0)", "lw a5, 128(a0)", "lw a5, 128(sp)", "sw ra, 12(sp)", "add a0, a0, a1", "sub a0, a0, t0", "mv a0, a1", "beqz a0, 200", "beqz a0, 300", "ret", "lui a0, 0x12345", "slli t0, t0, 3", "lbu a0, 1(a1)"];
+    const input = document.getElementById("compressor-input");
+    const output = document.getElementById("compressor-output");
+    const presetContainer = document.getElementById("compressor-presets");
+    const readoutCompressedSize = document.getElementById("compressor-compressed-size");
+    const readoutFormat = document.getElementById("compressor-format");
+    const readoutWord = document.getElementById("compressor-word");
+
+    PRESETS.forEach((preset) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = preset;
+      button.addEventListener("click", () => { input.value = preset; update(); });
+      presetContainer.appendChild(button);
+    });
+
+    function bitfieldHtml(fields) {
+      return '<div class="bitfield">' + fields.map((field) => {
+        const width = field.high - field.low + 1;
+        const range = field.high === field.low ? "<span>" + field.high + "</span>" : "<span>" + field.high + "</span><span>" + field.low + "</span>";
+        const bitsText = book.toBinary(field.value & ((1 << width) - 1), width);
+        return '<div class="field ' + field.kind + '" style="flex-grow:' + width + '" title="' + escapeHtml(field.label) + '"><div class="range">' + range + '</div><div class="name">' + escapeHtml(field.label) + '</div><div class="value">' + bitsText + "</div></div>";
+      }).join("") + "</div>";
+    }
+
+    function update() {
+      const source = input.value.trim();
+      readoutCompressedSize.textContent = "—";
+      readoutFormat.textContent = "—";
+      readoutWord.textContent = "—";
+      if (!source) { output.innerHTML = '<p class="original-line">Enter an instruction.</p>'; return; }
+      const program = Riscv.assemble(source);
+      if (program.errors.length || program.words.length === 0) {
+        const message = program.errors.length ? program.errors[0].message : "No instruction";
+        output.innerHTML = '<p class="headline is-failure">Cannot assemble</p><p class="original-line">' + escapeHtml(message) + "</p>";
+        return;
+      }
+      const firstWord = program.words[0];
+      const decoded = Riscv.decode(firstWord.word);
+      const analysis = compressor.analyze(decoded);
+      let html = '<div class="original-line">32-bit: <b>' + escapeHtml(firstWord.text) + "</b> = <code>" + book.toHex(firstWord.word) + "</code></div>";
+      if (program.words.length > 1) html += '<div class="original-line">(The pseudoinstruction expands to ' + program.words.length + " instructions; only the first is checked)</div>";
+      if (analysis.chosen) {
+        const chosen = analysis.chosen;
+        const expansion = expandedAssembly(chosen);
+        const expandedProgram = Riscv.assemble(expansion);
+        const expandedWord = expandedProgram.words.length ? book.toHex(expandedProgram.words[0].word) : "";
+        html += '<p class="headline is-success">✔ <code>' + escapeHtml(chosen.assembly) + "</code> → <code>" + hex16(chosen.word) + "</code></p>";
+        html += bitfieldHtml(chosen.fields);
+        html += '<p class="expansion">Expander output: <code>' + escapeHtml(expansion) + "</code> = <code>" + expandedWord + "</code>" + (expandedWord !== book.toHex(firstWord.word) ? " — encoded differently from the original, but with the same result" : " — identical to the original instruction") + "</p>";
+        readoutCompressedSize.textContent = "2 B";
+        readoutFormat.textContent = chosen.format;
+        readoutWord.textContent = hex16(chosen.word);
+      } else {
+        html += '<p class="headline is-failure">✘ Cannot be shortened to 16 bits — stays 32 bits</p>';
+        readoutCompressedSize.textContent = "4 B";
+      }
+      if (analysis.candidates.length) {
+        html += '<ul class="candidate-list">' + analysis.candidates.map((candidate) => {
+          const classNames = [candidate.isPossible ? "is-possible" : "", candidate === analysis.chosen ? "is-chosen" : ""].join(" ").trim();
+          const mark = candidate.isPossible ? "✔" : "✘";
+          const status = candidate === analysis.chosen ? " <span class=\"pill ok\">chosen</span>" : (candidate.isPossible ? " <span class=\"pill\">possible</span>" : "");
+          const reasons = candidate.reasons.length ? '<span class="reasons">' + candidate.reasons.map(escapeHtml).join(" · ") + "</span>" : "";
+          const note = candidate.note ? '<span class="note">' + escapeHtml(candidate.note) + "</span>" : "";
+          return '<li class="' + classNames + '"><span class="mark">' + mark + "</span><code>" + escapeHtml(candidate.name) + "</code>" + status + reasons + note + "</li>";
+        }).join("") + "</ul>";
+      }
+      if (analysis.notes.length) html += '<p class="compressor-notes">' + analysis.notes.map(escapeHtml).join("<br>") + "</p>";
+      output.innerHTML = html;
+    }
+    input.addEventListener("input", update);
+    update();
+  })();
+
+  /* =========================================================================
+     ② Code-density experiment
+     ========================================================================= */
+  (function () {
+    const PROGRAMS = {
+      sum: [
+        "# int sum(int *array, int count) — a function that follows the calling convention",
+        "sum:",
+        "    addi sp, sp, -16",
+        "    sw   ra, 12(sp)",
+        "    sw   s0, 8(sp)",
+        "    sw   s1, 4(sp)",
+        "    mv   s0, a0          # array address",
+        "    mv   s1, a1          # remaining count",
+        "    li   a0, 0           # sum",
+        "loop:",
+        "    beqz s1, done",
+        "    lw   a5, 0(s0)",
+        "    add  a0, a0, a5",
+        "    addi s0, s0, 4",
+        "    addi s1, s1, -1",
+        "    j    loop",
+        "done:",
+        "    lw   ra, 12(sp)",
+        "    lw   s0, 8(sp)",
+        "    lw   s1, 4(sp)",
+        "    addi sp, sp, 16",
+        "    ret",
+      ].join("\n"),
+      upcase: [
+        "# a0 = destination, a1 = source: copy, converting lowercase to uppercase",
+        "upcase:",
+        "    li   t1, 'a'",
+        "    li   t2, 'z'",
+        "next:",
+        "    lbu  t0, 0(a1)",
+        "    beqz t0, finish",
+        "    blt  t0, t1, store",
+        "    bgt  t0, t2, store",
+        "    addi t0, t0, -32",
+        "store:",
+        "    sb   t0, 0(a0)",
+        "    addi a0, a0, 1",
+        "    addi a1, a1, 1",
+        "    j    next",
+        "finish:",
+        "    sb   zero, 0(a0)",
+        "    ret",
+      ].join("\n"),
+      wide: [
+        "# code using large immediates and registers outside x8–x15",
+        "kernel:",
+        "    lui  t3, 0x12345",
+        "    addi t3, t3, 0x678",
+        "    li   t4, 100",
+        "    slli t5, t4, 3",
+        "    add  t6, t3, t5",
+        "    sub  s2, t6, t4",
+        "    xor  s3, s2, t3",
+        "    sw   s3, 200(s4)",
+        "    lw   s5, 256(sp)",
+        "    andi s2, s2, 255",
+        "    bne  s2, zero, kernel",
+        "    ret",
+      ].join("\n"),
+    };
+    const MAXIMUM_RELAXATION_PASSES = 12;
+    const ANIMATION_SECONDS = 1.8;
+    const sourceArea = document.getElementById("density-source");
+    const message = document.getElementById("density-message");
+    const listing = document.getElementById("density-listing");
+    const canvas = document.getElementById("density-canvas");
+    let result = null;
+    let animationProgress = 0;
+    let isAnimating = false;
+
+    /*
+     * Same approach as linker relaxation: start with every instruction at 32 bits, recompute branch distances in the new layout,
+     * and repeat until no compression decision changes. Code only shrinks, so distances only shrink, which guarantees termination.
+     */
+    function compressProgram(program) {
+      const items = program.words.map((entry) => {
+        const decoded = Riscv.decode(entry.word);
+        const isPcRelative = decoded.format === "B" || decoded.name === "jal";
+        return { entry, decoded, isPcRelative, targetAddress: isPcRelative ? entry.address + decoded.immediate : null, size: WORD_BYTES, newAddress: entry.address, analysis: null };
+      });
+      let passCount = 0;
+      for (let pass = 0; pass < MAXIMUM_RELAXATION_PASSES; pass += 1) {
+        passCount = pass + 1;
+        const newAddressOf = new Map();
+        let address = 0;
+        items.forEach((item) => { newAddressOf.set(item.entry.address, address); item.newAddress = address; address += item.size; });
+        newAddressOf.set(program.textEnd, address);
+        let hasChanged = false;
+        items.forEach((item) => {
+          const decodedForLayout = Object.assign({}, item.decoded);
+          if (item.isPcRelative) {
+            const hasNewTarget = newAddressOf.has(item.targetAddress);
+            decodedForLayout.immediate = hasNewTarget ? newAddressOf.get(item.targetAddress) - item.newAddress : item.decoded.immediate;
+          }
+          item.analysis = compressor.analyze(decodedForLayout);
+          const nextSize = item.analysis.chosen ? HALF_WORD_BYTES : WORD_BYTES;
+          if (nextSize !== item.size) { item.size = nextSize; hasChanged = true; }
+        });
+        if (!hasChanged) break;
+      }
+      let address = 0;
+      items.forEach((item) => { item.newAddress = address; address += item.size; });
+      return { items, originalBytes: items.length * WORD_BYTES, compressedBytes: address, passCount };
+    }
+
+    function shortReason(item) {
+      const analysis = item.analysis;
+      if (analysis.candidates.length === 0) return analysis.notes.length && analysis.notes[0].includes("Zcb") ? "not in base C (available in Zcb)" : "no corresponding C instruction";
+      // c.nop fails for almost every addi, so pick the near-miss among the other candidates
+      const failures = analysis.candidates.filter((candidate) => candidate.reasons.length && candidate.name !== "c.nop");
+      if (failures.length === 0) return "";
+      const closest = failures.reduce((best, candidate) => (candidate.reasons.length < best.reasons.length ? candidate : best));
+      return closest.name + ": " + closest.reasons[0];
+    }
+
+    function renderListing() {
+      if (!result) { listing.innerHTML = ""; return; }
+      listing.innerHTML = '<div class="row header"><span>Addr.</span><span>Original 32-bit instruction</span><span>Compression result</span></div>' + result.items.map((item) => {
+        const chosen = item.analysis.chosen;
+        const resultText = chosen ? '<span class="compressed">' + escapeHtml(chosen.assembly) + "</span>" : '<span class="kept">kept 32-bit — ' + escapeHtml(shortReason(item)) + "</span>";
+        return '<div class="row"><span class="address">' + item.newAddress.toString(16).padStart(4, "0") + "</span><span>" + escapeHtml(item.entry.text) + "</span>" + resultText + "</div>";
+      }).join("");
+    }
+
+    function renderReadouts() {
+      const setText = (id, text) => { document.getElementById(id).textContent = text; };
+      if (!result) {
+        ["density-count", "density-compressed-count", "density-original-bytes", "density-compressed-bytes", "density-saving"].forEach((id) => setText(id, "—"));
+        return;
+      }
+      const compressedCount = result.items.filter((item) => item.analysis.chosen).length;
+      const percentCompressed = Math.round((compressedCount / Math.max(1, result.items.length)) * 100);
+      const saving = (1 - result.compressedBytes / Math.max(1, result.originalBytes)) * 100;
+      setText("density-count", String(result.items.length));
+      setText("density-compressed-count", compressedCount + " (" + percentCompressed + "%)");
+      setText("density-original-bytes", result.originalBytes + " B");
+      setText("density-compressed-bytes", result.compressedBytes + " B");
+      setText("density-saving", saving.toFixed(1) + "%");
+    }
+
+    function assembleAndCompress() {
+      const program = Riscv.assemble(sourceArea.value);
+      if (program.errors.length) {
+        result = null;
+        message.innerHTML = "⚠️ " + program.errors.length + " error(s) — " + escapeHtml("line " + program.errors[0].line + ": " + program.errors[0].message);
+        renderListing();
+        renderReadouts();
+        drawing.redraw();
+        return false;
+      }
+      if (program.words.length === 0) { result = null; message.textContent = "No instructions."; renderListing(); renderReadouts(); drawing.redraw(); return false; }
+      result = compressProgram(program);
+      sharedState.compressedSizes = result.items.map((item) => item.size);
+      sharedState.listeners.forEach((listener) => listener());
+      renderListing();
+      renderReadouts();
+      message.innerHTML = result.items.filter((item) => item.analysis.chosen).length + " of " + result.items.length + " instructions became 16 bits: <b>" + result.originalBytes + " B → " + result.compressedBytes + " B</b>. The result settled after " + result.passCount + " pass(es) of layout and distance recalculation.";
+      return true;
+    }
+
+    function drawSpan(context, startByte, sizeInBytes, layout, style) {
+      // An instruction that runs past the end of a row is drawn in two pieces (memory is one continuous address space)
+      let remainingStart = startByte;
+      const endByte = startByte + sizeInBytes;
+      let isFirstPiece = true;
+      while (remainingStart < endByte - 0.001) {
+        const rowIndex = Math.floor(remainingStart / layout.bytesPerRow + 0.0001);
+        const rowEnd = (rowIndex + 1) * layout.bytesPerRow;
+        const pieceEnd = Math.min(endByte, rowEnd);
+        const x = layout.left + (remainingStart - rowIndex * layout.bytesPerRow) * layout.byteWidth;
+        const y = layout.top + rowIndex * layout.rowHeight;
+        const width = (pieceEnd - remainingStart) * layout.byteWidth;
+        book.roundedRectangle(context, x + 1, y + 2, Math.max(1, width - 2), layout.rowHeight - 4, 4);
+        context.fillStyle = style.fill;
+        context.fill();
+        context.strokeStyle = style.stroke;
+        context.lineWidth = 1.2;
+        context.stroke();
+        if (isFirstPiece && style.label && width > 30) {
+          book.drawText(context, style.label, x + width / 2, y + layout.rowHeight / 2, { size: 11, mono: true, color: style.textColor, align: "center" });
+        }
+        isFirstPiece = false;
+        remainingStart = pieceEnd;
+      }
+    }
+
+    function draw(context, width, height, colors) {
+      if (!result) {
+        book.drawText(context, "No assembled program", width / 2, height / 2, { size: 14, color: colors.dim, align: "center" });
+        return;
+      }
+      const progress = book.easeInOut(book.clamp(animationProgress, 0, 1));
+      const margin = 12;
+      const labelWidth = 70;
+      // Top: two overall-size bars
+      const barMaximum = width - margin * 2 - labelWidth - 64;
+      const compressedNow = book.linearInterpolate(result.originalBytes, result.compressedBytes, progress);
+      const bars = [
+        { label: "RV32I", bytes: result.originalBytes, color: colors.accent, soft: colors.accentSoft },
+        { label: "RV32IC", bytes: compressedNow, color: colors.gold, soft: colors.goldSoft },
+      ];
+      bars.forEach((bar, index) => {
+        const y = margin + index * 26;
+        book.drawText(context, bar.label, margin, y + 9, { size: 12, bold: true, color: colors.text });
+        const barWidth = Math.max(2, (bar.bytes / result.originalBytes) * barMaximum);
+        book.roundedRectangle(context, margin + labelWidth, y, barWidth, 18, 4);
+        context.fillStyle = bar.soft;
+        context.fill();
+        context.strokeStyle = bar.color;
+        context.lineWidth = 1.2;
+        context.stroke();
+        book.drawText(context, Math.round(bar.bytes) + " B", margin + labelWidth + barWidth + 6, y + 9, { size: 12, mono: true, color: colors.text });
+      });
+      // Bottom: memory map (one row = bytesPerRow bytes)
+      const bytesPerRow = 16;
+      const rowCount = Math.max(1, Math.ceil(result.originalBytes / bytesPerRow));
+      const top = margin + 64;
+      const left = 50;
+      const layout = {
+        bytesPerRow,
+        top,
+        left,
+        byteWidth: (width - left - margin) / bytesPerRow,
+        rowHeight: book.clamp((height - top - margin) / rowCount, 12, 44),
+      };
+      book.drawText(context, "Memory map (row = " + bytesPerRow + " B, cell = 4 B)", left, top - 12, { size: 11.5, color: colors.dim });
+      for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+        const y = top + rowIndex * layout.rowHeight;
+        book.drawText(context, "0x" + (rowIndex * bytesPerRow).toString(16).padStart(2, "0"), margin, y + layout.rowHeight / 2, { size: 10.5, mono: true, color: colors.faint });
+        for (let word = 0; word < bytesPerRow / WORD_BYTES; word += 1) {
+          const cellStart = rowIndex * bytesPerRow + word * WORD_BYTES;
+          if (cellStart >= result.originalBytes) break;
+          context.strokeStyle = colors.border;
+          context.lineWidth = 1;
+          context.strokeRect(left + word * WORD_BYTES * layout.byteWidth + 0.5, y + 0.5, WORD_BYTES * layout.byteWidth - 1, layout.rowHeight - 1);
+        }
+      }
+      // The tail portion that becomes free
+      if (progress > 0.05) {
+        context.save();
+        context.globalAlpha = progress;
+        drawSpan(context, compressedNow, result.originalBytes - compressedNow, layout, { fill: colors.okSoft, stroke: colors.ok, label: "", textColor: colors.ok });
+        context.restore();
+      }
+      result.items.forEach((item) => {
+        const isCompressed = Boolean(item.analysis.chosen);
+        const start = book.linearInterpolate(item.entry.address, item.newAddress, progress);
+        const size = book.linearInterpolate(WORD_BYTES, item.size, progress);
+        const mnemonic = item.entry.text.split(" ")[0];
+        drawSpan(context, start, size, layout, {
+          fill: isCompressed ? colors.goldSoft : colors.accentSoft,
+          stroke: isCompressed ? colors.gold : colors.accent,
+          label: mnemonic,
+          textColor: colors.text,
+        });
+      });
+    }
+
+    const drawing = book.createCanvas(canvas, draw, { aspectRatio: 0.4, minimumHeight: 280, maximumHeight: 360 });
+    // Advance progress and redraw only while visible on screen
+    book.animationLoop(canvas, (deltaSeconds) => {
+      if (!isAnimating) return;
+      animationProgress = Math.min(1, animationProgress + deltaSeconds / ANIMATION_SECONDS);
+      if (animationProgress >= 1) isAnimating = false;
+      drawing.redraw();
+    });
+
+    function startAnimation() {
+      if (!assembleAndCompress()) return;
+      animationProgress = 0;
+      isAnimating = true;
+      drawing.redraw();
+    }
+    document.getElementById("density-run").addEventListener("click", startAnimation);
+    document.getElementById("density-reset").addEventListener("click", () => {
+      isAnimating = false;
+      animationProgress = 0;
+      assembleAndCompress();
+      drawing.redraw();
+    });
+    book.segmented("density-preset", (value) => {
+      sourceArea.value = PROGRAMS[value];
+      startAnimation();
+    });
+  })();
+
+  /* =========================================================================
+     ③ Fetch blocks and alignment buffer
+     ========================================================================= */
+  (function () {
+    const MIXED_SIZES = [2, 4, 2, 2, 4, 4, 2, 4, 2, 2, 4, 2, 4, 4, 2, 2];
+    const FULL_SIZES = [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
+    const MAXIMUM_BYTES = 64;
+    const BYTES_PER_ROW = 16;
+    const AUTO_STEP_SECONDS = 0.9;
+    const HIGHLIGHT_SPEED = 10;
+    const canvas = document.getElementById("fetch-canvas");
+    const message = document.getElementById("fetch-message");
+    const playButton = document.getElementById("fetch-play");
+    let presetName = "mixed";
+    let fetchWidth = 4;
+    let instructions = [];
+    let fetchedEnd = 0;
+    let fetchCount = 0;
+    let nextInstructionIndex = 0;
+    let decodedAt = [];
+    let highlightStart = 0;
+    let isPlaying = false;
+    let secondsSinceStep = 0;
+
+    function sizesForPreset() {
+      if (presetName === "full") return FULL_SIZES;
+      if (presetName === "density" && sharedState.compressedSizes) return sharedState.compressedSizes;
+      return MIXED_SIZES;
+    }
+    function isStraddling(instruction) {
+      return Math.floor(instruction.address / fetchWidth) !== Math.floor((instruction.address + instruction.size - 1) / fetchWidth);
+    }
+    function buildLayout() {
+      instructions = [];
+      let address = 0;
+      for (const size of sizesForPreset()) {
+        if (address + size > MAXIMUM_BYTES) break;
+        instructions.push({ index: instructions.length + 1, address, size });
+        address += size;
+      }
+    }
+    function totalBytes() {
+      return instructions.reduce((sum, instruction) => sum + instruction.size, 0);
+    }
+    function reset() {
+      buildLayout();
+      fetchedEnd = 0;
+      fetchCount = 0;
+      nextInstructionIndex = 0;
+      decodedAt = [];
+      highlightStart = 0;
+      stopPlaying();
+      message.innerHTML = "Press <b>Fetch once</b> to start reading from the block at address 0. Fetch blocks are aligned to " + fetchWidth + " B.";
+      render();
+    }
+    function isFinished() {
+      return nextInstructionIndex >= instructions.length;
+    }
+    function step() {
+      if (isFinished()) { stopPlaying(); return; }
+      const blockStart = fetchedEnd;
+      fetchedEnd += fetchWidth;
+      fetchCount += 1;
+      const decodedNow = [];
+      while (nextInstructionIndex < instructions.length) {
+        const instruction = instructions[nextInstructionIndex];
+        if (instruction.address + instruction.size > fetchedEnd) break;
+        decodedNow.push(instruction);
+        decodedAt[nextInstructionIndex] = fetchCount;
+        nextInstructionIndex += 1;
+      }
+      let text = "Fetch " + fetchCount + ": <code>" + book.toHex(blockStart, 16) + "–" + book.toHex(fetchedEnd - 1, 16) + "</code>. ";
+      if (decodedNow.length) {
+        text += "Decoded: " + decodedNow.map((instruction) => "#" + instruction.index + " (" + instruction.size * 8 + "-bit" + (isStraddling(instruction) ? ", joined with previous block" : "") + ")").join(", ") + ". ";
+      } else {
+        text += "No complete instruction. ";
+      }
+      if (!isFinished()) {
+        const waiting = instructions[nextInstructionIndex];
+        if (waiting.address < fetchedEnd) text += "The first half of #" + waiting.index + " waits in the alignment buffer for the next block.";
+      } else {
+        text += "All instructions decoded.";
+      }
+      message.innerHTML = text;
+      // If the new block is on a different row, jump straight there so the outline doesn't slide across the row end
+      const targetStart = fetchedEnd - fetchWidth;
+      if (Math.floor(highlightStart / BYTES_PER_ROW) !== Math.floor(targetStart / BYTES_PER_ROW)) highlightStart = targetStart;
+      render();
+      if (isFinished()) stopPlaying();
+    }
+    function stopPlaying() {
+      isPlaying = false;
+      playButton.textContent = "Auto play";
+    }
+
+    function render() {
+      document.getElementById("fetch-count").textContent = String(fetchCount);
+      document.getElementById("fetch-decoded").textContent = nextInstructionIndex + " / " + instructions.length;
+      document.getElementById("fetch-straddling").textContent = String(instructions.filter(isStraddling).length);
+      document.getElementById("fetch-bytes").textContent = totalBytes() + " B";
+      drawing.redraw();
+    }
+
+    function draw(context, width, height, colors) {
+      const margin = 12;
+      const left = 52;
+      const top = 30;
+      const rowCount = Math.max(1, Math.ceil(totalBytes() / BYTES_PER_ROW));
+      const byteWidth = (width - left - margin) / BYTES_PER_ROW;
+      const rowHeight = book.clamp((height - top - 96) / rowCount, 22, 44);
+      const positionOf = (byteAddress) => {
+        const rowIndex = Math.floor(byteAddress / BYTES_PER_ROW);
+        return { x: left + (byteAddress - rowIndex * BYTES_PER_ROW) * byteWidth, y: top + rowIndex * rowHeight, rowIndex };
+      };
+      book.drawText(context, "Instruction memory (row = 16 B, gold = " + fetchWidth + " B fetch blocks)", left, 14, { size: 11.5, color: colors.dim });
+      // Region already fetched
+      for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+        const rowStart = rowIndex * BYTES_PER_ROW;
+        const fetchedInRow = book.clamp(fetchedEnd - rowStart, 0, BYTES_PER_ROW);
+        const y = top + rowIndex * rowHeight;
+        book.drawText(context, "0x" + rowStart.toString(16).padStart(2, "0"), margin, y + rowHeight / 2, { size: 10.5, mono: true, color: colors.faint });
+        if (fetchedInRow > 0) {
+          context.fillStyle = colors.surface;
+          context.fillRect(left, y, fetchedInRow * byteWidth, rowHeight);
+        }
+      }
+      // Instruction pieces
+      instructions.forEach((instruction, position) => {
+        const isDecoded = position < nextInstructionIndex;
+        const isPartlyFetched = !isDecoded && instruction.address < fetchedEnd;
+        const isCompressed = instruction.size === HALF_WORD_BYTES;
+        let start = instruction.address;
+        const end = instruction.address + instruction.size;
+        let isFirstPiece = true;
+        while (start < end) {
+          const point = positionOf(start);
+          const rowEnd = (point.rowIndex + 1) * BYTES_PER_ROW;
+          const pieceEnd = Math.min(end, rowEnd);
+          const pieceWidth = (pieceEnd - start) * byteWidth;
+          book.roundedRectangle(context, point.x + 1.5, point.y + 3, pieceWidth - 3, rowHeight - 6, 4);
+          let fill = colors.elevated;
+          if (isDecoded) fill = isCompressed ? colors.tealSoft : colors.accentSoft;
+          if (isPartlyFetched) fill = colors.warnSoft;
+          context.fillStyle = fill;
+          context.fill();
+          context.strokeStyle = isCompressed ? colors.teal : colors.accent;
+          context.lineWidth = 1.3;
+          context.setLineDash([]);
+          if (isStraddling(instruction)) {
+            context.strokeStyle = colors.bad;
+            context.lineWidth = 2;
+            context.setLineDash([4, 3]);
+          }
+          context.stroke();
+          context.setLineDash([]);
+          if (isFirstPiece) {
+            const label = "#" + instruction.index;
+            book.drawText(context, label, point.x + pieceWidth / 2, point.y + rowHeight / 2, { size: 11, mono: true, bold: true, color: isDecoded || isPartlyFetched ? colors.text : colors.faint, align: "center" });
+          }
+          isFirstPiece = false;
+          start = pieceEnd;
+        }
+      });
+      // Fetch-block boundaries
+      context.strokeStyle = colors.gold;
+      context.lineWidth = 2;
+      for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+        const y = top + rowIndex * rowHeight;
+        for (let byteOffset = 0; byteOffset <= BYTES_PER_ROW; byteOffset += fetchWidth) {
+          const x = left + byteOffset * byteWidth;
+          context.beginPath();
+          context.moveTo(x, y + 1);
+          context.lineTo(x, y + rowHeight - 1);
+          context.stroke();
+        }
+      }
+      // Block just fetched (outline that follows smoothly)
+      if (fetchCount > 0) {
+        const point = positionOf(Math.min(highlightStart, Math.max(0, rowCount * BYTES_PER_ROW - fetchWidth)));
+        context.strokeStyle = colors.gold;
+        context.lineWidth = 3;
+        book.roundedRectangle(context, point.x - 1, point.y - 1, fetchWidth * byteWidth + 2, rowHeight + 2, 5);
+        context.stroke();
+      }
+      // Alignment buffer
+      const bufferTop = top + rowCount * rowHeight + 18;
+      book.drawText(context, "Buffer", margin, bufferTop + 16, { size: 12, bold: true, color: colors.text });
+      const bufferLeft = margin + 70;
+      book.roundedRectangle(context, bufferLeft, bufferTop, Math.min(width - bufferLeft - margin, 8 * 26 + 12), 32, 6);
+      context.strokeStyle = colors.border;
+      context.lineWidth = 1;
+      context.stroke();
+      const waitingInstruction = isFinished() ? null : instructions[nextInstructionIndex];
+      if (waitingInstruction && waitingInstruction.address < fetchedEnd) {
+        const parcelCount = (fetchedEnd - waitingInstruction.address) / HALF_WORD_BYTES;
+        for (let parcel = 0; parcel < parcelCount; parcel += 1) {
+          book.roundedRectangle(context, bufferLeft + 6 + parcel * 26, bufferTop + 5, 22, 22, 4);
+          context.fillStyle = colors.warnSoft;
+          context.fill();
+          context.strokeStyle = colors.warn;
+          context.stroke();
+        }
+        book.drawText(context, "#" + waitingInstruction.index + " first half waiting", bufferLeft + 12 + parcelCount * 26, bufferTop + 16, { size: 12, color: colors.warn });
+      } else {
+        book.drawText(context, "Empty", bufferLeft + 10, bufferTop + 16, { size: 12, color: colors.faint });
+      }
+      // Legend
+      const legendY = bufferTop + 52;
+      const legend = [
+        { text: "16-bit", fill: colors.tealSoft, stroke: colors.teal },
+        { text: "32-bit", fill: colors.accentSoft, stroke: colors.accent },
+        { text: "Straddles boundary", fill: colors.elevated, stroke: colors.bad },
+      ];
+      let legendX = margin;
+      legend.forEach((entry) => {
+        context.fillStyle = entry.fill;
+        context.fillRect(legendX, legendY - 6, 12, 12);
+        context.strokeStyle = entry.stroke;
+        context.lineWidth = 1.5;
+        context.strokeRect(legendX, legendY - 6, 12, 12);
+        book.drawText(context, entry.text, legendX + 17, legendY, { size: 11.5, color: colors.dim });
+        legendX += 30 + entry.text.length * 11;
+      });
+    }
+
+    const drawing = book.createCanvas(canvas, draw, { aspectRatio: 0.36, minimumHeight: 260, maximumHeight: 320 });
+    book.animationLoop(canvas, (deltaSeconds) => {
+      const targetStart = Math.max(0, fetchedEnd - fetchWidth);
+      if (Math.abs(highlightStart - targetStart) > 0.01) {
+        highlightStart += (targetStart - highlightStart) * Math.min(1, deltaSeconds * HIGHLIGHT_SPEED);
+        drawing.redraw();
+      }
+      if (!isPlaying) return;
+      secondsSinceStep += deltaSeconds;
+      if (secondsSinceStep >= AUTO_STEP_SECONDS) {
+        secondsSinceStep = 0;
+        step();
+      }
+    });
+
+    document.getElementById("fetch-step").addEventListener("click", () => { stopPlaying(); step(); });
+    document.getElementById("fetch-reset").addEventListener("click", reset);
+    playButton.addEventListener("click", () => {
+      if (isPlaying) { stopPlaying(); return; }
+      if (isFinished()) reset();
+      isPlaying = true;
+      secondsSinceStep = AUTO_STEP_SECONDS;
+      playButton.textContent = "Stop";
+    });
+    book.segmented("fetch-width", (value) => { fetchWidth = Number(value); reset(); });
+    book.segmented("fetch-preset", (value) => { presetName = value; reset(); });
+    // When the code-density result changes, re-layout only if that result is being viewed
+    sharedState.listeners.push(() => { if (presetName === "density") reset(); });
+  })();
+})();
+</script>
+</body>
+</html>

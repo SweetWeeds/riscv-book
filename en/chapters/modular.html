@@ -1,0 +1,1582 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 A Modular ISA: Base and Extensions · RISC-V Book</title>
+<meta name="description" content="RISC-V stacks chosen standard extensions on top of a small base ISA. This chapter decodes, with figures and simulators, the grammar of ISA strings such as RV64GC, the naming rules for Z, S, and X extensions, the dependencies between extensions, instruction-length encoding, and the major opcode map.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<style>
+  /* ISA string tool */
+  .isa-input-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .isa-input-row input[type="text"] { flex: 1 1 260px; min-width: 0; font-family: var(--mono); font-size: 16px; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px; }
+  .isa-input-row input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .chip-group { margin-top: 14px; }
+  .chip-group > span { display: block; font-size: 12.5px; font-weight: 700; color: var(--text-faint); margin-bottom: 6px; letter-spacing: 0.04em; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font: inherit; font-family: var(--mono); font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); cursor: pointer; }
+  .chip:hover { border-color: var(--accent); }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .chip.implied { border-style: dashed; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .isa-output { display: grid; gap: 10px; margin-top: 16px; }
+  .isa-output .line { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--canvas-bg); min-width: 0; }
+  .isa-output .line .key { display: block; font-size: 12px; font-weight: 700; color: var(--text-faint); }
+  .isa-output .line .value { font-family: var(--mono); font-size: 14.5px; overflow-wrap: anywhere; color: var(--text); }
+  .message-list { list-style: none; padding: 0 !important; margin: 10px 0 0 !important; font-size: 14.5px; }
+  .message-list li { padding: 6px 10px; border-radius: 8px; margin: 4px 0; }
+  .message-list li.error { background: var(--bad-soft); color: var(--bad); }
+  .message-list li.warning { background: var(--warn-soft); color: var(--warn); }
+  .message-list li.good { background: var(--ok-soft); color: var(--ok); }
+  .message-list li.info { background: var(--surface); color: var(--text-dim); }
+  .profile-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-top: 12px; }
+  .profile-card { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13.5px; min-width: 0; }
+  .profile-card b { font-family: var(--mono); display: block; }
+  .profile-card.is-compatible { background: var(--ok-soft); border-color: var(--ok); }
+  .profile-card.is-incompatible { background: var(--surface); }
+  .profile-card .missing { color: var(--text-dim); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  /* Instruction-length decoder */
+  .parcel-bits .bit { width: 30px; }
+  .bit-index-row { display: flex; flex-wrap: wrap; gap: 3px; justify-content: center; font-family: var(--mono); font-size: 10.5px; color: var(--text-faint); }
+  .bit-index-row span { width: 30px; text-align: center; }
+  .bit-index-row span.gap, .parcel-bits .bit.gap { margin-left: 8px; }
+  .parcel-strip { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin-top: 16px; }
+  .parcel { min-width: 58px; padding: 6px 8px; border-radius: 8px; text-align: center; font-family: var(--mono); font-size: 12.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-dim); }
+  .parcel.first { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .parcel.rest { background: var(--accent-2-soft); border-color: var(--accent-2); color: var(--text); }
+  .parcel.unknown { border-style: dashed; }
+  /* Major opcode map */
+  .map-scroll { overflow-x: auto; }
+  .opcode-map { display: grid; grid-template-columns: 64px repeat(8, minmax(74px, 1fr)); gap: 4px; min-width: 690px; font-size: 12.5px; }
+  .opcode-map .axis { display: flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 11.5px; color: var(--text-faint); text-align: center; line-height: 1.3; }
+  .opcode-cell { font: inherit; font-family: var(--mono); font-size: 12px; font-weight: 700; min-height: 48px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; padding: 4px; line-height: 1.25; }
+  .opcode-cell small { display: block; font-weight: 400; font-size: 10.5px; color: var(--text-faint); }
+  .opcode-cell.kind-base { background: var(--accent-soft); border-color: var(--accent); }
+  .opcode-cell.kind-extension { background: var(--teal-soft); border-color: var(--teal); }
+  .opcode-cell.kind-custom { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  .opcode-cell.kind-reserved { background: var(--surface); color: var(--text-faint); border-style: dashed; }
+  .opcode-cell.kind-long { background: var(--violet-soft); border-color: var(--violet); color: var(--violet); border-style: dashed; }
+  .opcode-cell.selected { outline: 3px solid var(--accent-2); outline-offset: 1px; }
+  .opcode-detail { padding: 14px 18px; border-top: 1px solid var(--border); font-size: 15px; min-height: 120px; }
+  .opcode-detail h4 { margin: 0 0 4px; font-size: 17px; font-family: var(--mono); }
+  .opcode-detail p { margin: 6px 0; color: var(--text-dim); }
+  .map-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+</style>
+</head>
+<body data-chapter="modular">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 02</div>
+    <h1>A Modular ISA: Base and Extensions</h1>
+    <p class="lead">RISC-V chip datasheets carry cryptic names such as <code>RV32IMAC</code>, <code>RV64GC</code>, and <code>rv64imafdcv_zba_zbb_zicond</code>. These are not secret codes; each is simply <strong>a list of “which blocks were stacked”</strong>. RISC-V is a modular ISA: on top of a small, mandatory <b>base ISA</b>, you stack only the <b>extensions</b> you need. In this chapter we decode the naming rules, then look at how extensions depend on one another and how the instruction encoding space is divided up.</p>
+    <ul class="objectives">
+      <li>Know how the four base ISAs (RV32I, RV64I, RV32E, RV64E) differ, and where RV128I currently stands.</li>
+      <li>Know the single-letter extensions such as M, A, F, D, Q, C, B, V, and H, and what G means.</li>
+      <li>Apply the naming rules (category letter, ordering, underscores) for multi-letter extensions beginning with Z, S, and X.</li>
+      <li>Read version notation such as <code>rv64i2p1</code> and the canonical order, and build such strings yourself.</li>
+      <li>Explain extension dependencies such as D→F→Zicsr and conflicts such as Zcmp↔Zcd.</li>
+      <li>Understand how the low-order bits of an instruction determine its length, along with the major opcode map and the custom-0–3 spaces.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html" target="_blank" rel="noopener">Unpriv · ISA Extension Naming Conventions</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Unpriv · Introduction</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Unpriv · RV32E/RV64E</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Unpriv · RV32/64G Listings</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-modular">
+    <h2>An ISA You Build Like LEGO</h2>
+    <p>Established ISAs such as x86 and Arm have <b>accreted</b> instructions with every generation. Each new chip must support all the old instructions, and the ISA has grown into one giant monolith. RISC-V took the opposite approach. It defines a <span class="term">base integer ISA</span><span class="english">(RV32I, RV64I, …)</span> that is just sufficient to run compilers and operating systems, and splits everything else off into <span class="term">extensions</span><span class="english">(M, A, F, D, …)</span>. Implementers pick and stack only the blocks they need.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 380" role="img" aria-label="Animation of extension blocks dropping one by one onto a base ISA">
+        <text x="410" y="28" text-anchor="middle" class="t t-bold">Stack only the blocks you need</text>
+        <text x="410" y="52" text-anchor="middle" class="t-mono" style="font-size:15px">rv64imafdcbv_zicond_zfa_xvendor</text>
+        <!-- Second tier: extensions that drop in later -->
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.42; 0.5; 1"/>
+          <rect x="40" y="170" width="170" height="52" rx="6" class="f-violet-soft"/>
+          <rect x="62" y="162" width="26" height="9" rx="3" class="f-violet-soft"/><rect x="162" y="162" width="26" height="9" rx="3" class="f-violet-soft"/>
+          <text x="125" y="202" text-anchor="middle" class="t t-bold">V · Vector</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.5; 0.58; 1"/>
+          <rect x="220" y="170" width="110" height="52" rx="6" class="f-teal-soft"/>
+          <rect x="242" y="162" width="26" height="9" rx="3" class="f-teal-soft"/><rect x="282" y="162" width="26" height="9" rx="3" class="f-teal-soft"/>
+          <text x="275" y="202" text-anchor="middle" class="t t-bold">B · Bit</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.58; 0.66; 1"/>
+          <rect x="340" y="170" width="150" height="52" rx="6" class="f-ok-soft"/>
+          <rect x="362" y="162" width="26" height="9" rx="3" class="f-ok-soft"/><rect x="442" y="162" width="26" height="9" rx="3" class="f-ok-soft"/>
+          <text x="415" y="202" text-anchor="middle" class="t t-bold">Zicond</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.66; 0.74; 1"/>
+          <rect x="500" y="170" width="110" height="52" rx="6" class="f-ok-soft"/>
+          <rect x="522" y="162" width="26" height="9" rx="3" class="f-ok-soft"/><rect x="562" y="162" width="26" height="9" rx="3" class="f-ok-soft"/>
+          <text x="555" y="202" text-anchor="middle" class="t t-bold">Zfa</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.74; 0.82; 1"/>
+          <rect x="620" y="170" width="160" height="52" rx="6" class="f-gold-soft" stroke-dasharray="6 4"/>
+          <rect x="642" y="162" width="26" height="9" rx="3" class="f-gold-soft"/><rect x="732" y="162" width="26" height="9" rx="3" class="f-gold-soft"/>
+          <text x="700" y="202" text-anchor="middle" class="t t-bold">X… vendor-only</text>
+        </g>
+        <!-- First tier: general-purpose extensions -->
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.02; 0.1; 1"/>
+          <rect x="40" y="230" width="140" height="52" rx="6" class="f-accent-soft"/>
+          <rect x="60" y="222" width="26" height="9" rx="3" class="f-accent-soft"/><rect x="134" y="222" width="26" height="9" rx="3" class="f-accent-soft"/>
+          <text x="110" y="262" text-anchor="middle" class="t t-bold">M · Multiply</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.1; 0.18; 1"/>
+          <rect x="190" y="230" width="140" height="52" rx="6" class="f-accent-soft"/>
+          <rect x="210" y="222" width="26" height="9" rx="3" class="f-accent-soft"/><rect x="284" y="222" width="26" height="9" rx="3" class="f-accent-soft"/>
+          <text x="260" y="262" text-anchor="middle" class="t t-bold">A · Atomic</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.18; 0.26; 1"/>
+          <rect x="340" y="230" width="140" height="52" rx="6" class="f-accent-soft"/>
+          <rect x="360" y="222" width="26" height="9" rx="3" class="f-accent-soft"/><rect x="434" y="222" width="26" height="9" rx="3" class="f-accent-soft"/>
+          <text x="410" y="262" text-anchor="middle" class="t t-bold">F · Single FP</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.26; 0.34; 1"/>
+          <rect x="490" y="230" width="140" height="52" rx="6" class="f-accent-soft"/>
+          <rect x="510" y="222" width="26" height="9" rx="3" class="f-accent-soft"/><rect x="584" y="222" width="26" height="9" rx="3" class="f-accent-soft"/>
+          <text x="560" y="262" text-anchor="middle" class="t t-bold">D · Double FP</text>
+        </g>
+        <g>
+          <animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0,-260; 0,-260; 0,0; 0,0" keyTimes="0; 0.34; 0.42; 1"/>
+          <rect x="640" y="230" width="140" height="52" rx="6" class="f-accent-soft"/>
+          <rect x="660" y="222" width="26" height="9" rx="3" class="f-accent-soft"/><rect x="734" y="222" width="26" height="9" rx="3" class="f-accent-soft"/>
+          <text x="710" y="262" text-anchor="middle" class="t t-bold">C · Compressed</text>
+        </g>
+        <!-- Base -->
+        <rect x="40" y="290" width="740" height="56" rx="8" class="f-accent"/>
+        <g class="f-accent"><rect x="70" y="282" width="30" height="10" rx="3"/><rect x="220" y="282" width="30" height="10" rx="3"/><rect x="370" y="282" width="30" height="10" rx="3"/><rect x="520" y="282" width="30" height="10" rx="3"/><rect x="670" y="282" width="30" height="10" rx="3"/></g>
+        <text x="410" y="316" text-anchor="middle" class="t-on-accent" style="font-size:16px">RV64I base integer ISA (exactly one)</text>
+        <text x="410" y="335" text-anchor="middle" class="t-on-accent" style="font-size:12px;font-weight:400">integer ops · load/store · branch · jump · ecall/ebreak · fence</text>
+        <text x="410" y="370" text-anchor="middle" class="t-faint">Blocks stack from the bottom up; higher tiers are more domain-specific extensions</text>
+      </svg></div>
+      <figcaption><b>Figure 2-1.</b> A modular ISA. Exactly one base must sit at the bottom; every block above it is optional. On the same RV64I base, a microcontroller might stack only M and C, while a server chip stacks dozens of extensions. Concatenating the block names in a fixed order gives the <b>ISA string</b> shown at the top.</figcaption>
+    </figure>
+
+    <p>The introduction to the spec explains this approach by contrast with other ISAs. Other architectures treat the ISA as a single monolith that grows with every version, but RISC-V <b>keeps the base and each standard extension unchanged over time</b> and layers new instructions on as further optional extensions. As a result, a base ISA on its own remains usable as a standalone ISA indefinitely.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“RISC-V will endeavor to keep the base and each standard extension constant over time, and instead layer new instructions as further optional extensions. For example, the base integer ISAs will continue as fully supported standalone ISAs, regardless of any subsequent extensions.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I, Introduction — RISC-V ISA Overview</a></p></div>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>Accretive ISA (x86, etc.)</th><th>Modular ISA (RISC-V)</th></tr></thead>
+      <tbody>
+        <tr><td><b>New features</b></td><td>Added in the next generation of the ISA</td><td>Added as a newly named optional extension</td></tr>
+        <tr><td><b>Small chips</b></td><td>Must implement old instructions they never use</td><td>Base + only the extensions needed</td></tr>
+        <tr><td><b>How software finds out</b></td><td>Feature bits such as CPUID</td><td>ISA string, profiles, <code>misa</code> CSR, device tree</td></tr>
+        <tr><td><b>Drawback</b></td><td>The ISA keeps bloating</td><td>Too many combinations → bundled into profiles in <a href="profiles.html">Chapter 23</a></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="base-isa">
+    <h2>The Four Base ISAs</h2>
+    <p>Base ISAs are distinguished by the <b>width (XLEN)</b> and <b>number</b> of integer registers. The current spec has four. The two main branches are RV32I, 32 bits wide, and RV64I, 64 bits wide; each has a variant, RV32E and RV64E, that cuts the register count from 32 to 16. The spec treats these four as <b>distinct, separate ISAs</b>. RV32I is not a subset of RV64I: the very same <code>add</code> encoding performs a 32-bit addition in RV32I and a 64-bit addition in RV64I.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="Comparison of register count and width across five base ISAs">
+        <g id="base-rv32i" transform="translate(15,20)">
+          <rect width="150" height="290" rx="12" class="f-accent-soft"/>
+          <text x="75" y="28" text-anchor="middle" class="t t-bold">RV32I</text>
+          <text x="75" y="48" text-anchor="middle" class="t-dim">XLEN 32 · x0–x31</text>
+          <g transform="translate(50,62)" class="f-accent">
+            <rect y="0" width="50" height="3"/><rect y="4" width="50" height="3"/><rect y="8" width="50" height="3"/><rect y="12" width="50" height="3"/><rect y="16" width="50" height="3"/><rect y="20" width="50" height="3"/><rect y="24" width="50" height="3"/><rect y="28" width="50" height="3"/>
+            <rect y="32" width="50" height="3"/><rect y="36" width="50" height="3"/><rect y="40" width="50" height="3"/><rect y="44" width="50" height="3"/><rect y="48" width="50" height="3"/><rect y="52" width="50" height="3"/><rect y="56" width="50" height="3"/><rect y="60" width="50" height="3"/>
+            <rect y="64" width="50" height="3"/><rect y="68" width="50" height="3"/><rect y="72" width="50" height="3"/><rect y="76" width="50" height="3"/><rect y="80" width="50" height="3"/><rect y="84" width="50" height="3"/><rect y="88" width="50" height="3"/><rect y="92" width="50" height="3"/>
+            <rect y="96" width="50" height="3"/><rect y="100" width="50" height="3"/><rect y="104" width="50" height="3"/><rect y="108" width="50" height="3"/><rect y="112" width="50" height="3"/><rect y="116" width="50" height="3"/><rect y="120" width="50" height="3"/><rect y="124" width="50" height="3"/>
+          </g>
+          <text x="75" y="220" text-anchor="middle" class="t-ok">v2.1 · ratified</text>
+          <text x="75" y="244" text-anchor="middle" class="t-faint">From microcontrollers</text>
+          <text x="75" y="262" text-anchor="middle" class="t-faint">to 32-bit applications</text>
+        </g>
+        <g transform="translate(175,20)">
+          <rect width="150" height="290" rx="12" class="f-accent-soft"/>
+          <text x="75" y="28" text-anchor="middle" class="t t-bold">RV64I</text>
+          <text x="75" y="48" text-anchor="middle" class="t-dim">XLEN 64 · x0–x31</text>
+          <g transform="translate(25,62)" class="f-accent">
+            <rect y="0" width="100" height="3"/><rect y="4" width="100" height="3"/><rect y="8" width="100" height="3"/><rect y="12" width="100" height="3"/><rect y="16" width="100" height="3"/><rect y="20" width="100" height="3"/><rect y="24" width="100" height="3"/><rect y="28" width="100" height="3"/>
+            <rect y="32" width="100" height="3"/><rect y="36" width="100" height="3"/><rect y="40" width="100" height="3"/><rect y="44" width="100" height="3"/><rect y="48" width="100" height="3"/><rect y="52" width="100" height="3"/><rect y="56" width="100" height="3"/><rect y="60" width="100" height="3"/>
+            <rect y="64" width="100" height="3"/><rect y="68" width="100" height="3"/><rect y="72" width="100" height="3"/><rect y="76" width="100" height="3"/><rect y="80" width="100" height="3"/><rect y="84" width="100" height="3"/><rect y="88" width="100" height="3"/><rect y="92" width="100" height="3"/>
+            <rect y="96" width="100" height="3"/><rect y="100" width="100" height="3"/><rect y="104" width="100" height="3"/><rect y="108" width="100" height="3"/><rect y="112" width="100" height="3"/><rect y="116" width="100" height="3"/><rect y="120" width="100" height="3"/><rect y="124" width="100" height="3"/>
+          </g>
+          <text x="75" y="220" text-anchor="middle" class="t-ok">v2.1 · ratified</text>
+          <text x="75" y="244" text-anchor="middle" class="t-faint">Linux app processors,</text>
+          <text x="75" y="262" text-anchor="middle" class="t-faint">the server default</text>
+        </g>
+        <g transform="translate(335,20)">
+          <rect width="150" height="290" rx="12" class="f-teal-soft"/>
+          <text x="75" y="28" text-anchor="middle" class="t t-bold">RV32E</text>
+          <text x="75" y="48" text-anchor="middle" class="t-dim">XLEN 32 · x0–x15</text>
+          <g transform="translate(50,62)" class="f-accent">
+            <rect y="0" width="50" height="3"/><rect y="4" width="50" height="3"/><rect y="8" width="50" height="3"/><rect y="12" width="50" height="3"/><rect y="16" width="50" height="3"/><rect y="20" width="50" height="3"/><rect y="24" width="50" height="3"/><rect y="28" width="50" height="3"/>
+            <rect y="32" width="50" height="3"/><rect y="36" width="50" height="3"/><rect y="40" width="50" height="3"/><rect y="44" width="50" height="3"/><rect y="48" width="50" height="3"/><rect y="52" width="50" height="3"/><rect y="56" width="50" height="3"/><rect y="60" width="50" height="3"/>
+          </g>
+          <rect x="50" y="128" width="50" height="62" rx="3" fill="none" stroke="var(--text-faint)" stroke-dasharray="4 3"/>
+          <text x="75" y="163" text-anchor="middle" class="t-faint">no x16–x31</text>
+          <text x="75" y="220" text-anchor="middle" class="t-ok">v2.0 · ratified</text>
+          <text x="75" y="244" text-anchor="middle" class="t-faint">~25% less core area</text>
+          <text x="75" y="262" text-anchor="middle" class="t-faint">tiny embedded</text>
+        </g>
+        <g transform="translate(495,20)">
+          <rect width="150" height="290" rx="12" class="f-teal-soft"/>
+          <text x="75" y="28" text-anchor="middle" class="t t-bold">RV64E</text>
+          <text x="75" y="48" text-anchor="middle" class="t-dim">XLEN 64 · x0–x15</text>
+          <g transform="translate(25,62)" class="f-accent">
+            <rect y="0" width="100" height="3"/><rect y="4" width="100" height="3"/><rect y="8" width="100" height="3"/><rect y="12" width="100" height="3"/><rect y="16" width="100" height="3"/><rect y="20" width="100" height="3"/><rect y="24" width="100" height="3"/><rect y="28" width="100" height="3"/>
+            <rect y="32" width="100" height="3"/><rect y="36" width="100" height="3"/><rect y="40" width="100" height="3"/><rect y="44" width="100" height="3"/><rect y="48" width="100" height="3"/><rect y="52" width="100" height="3"/><rect y="56" width="100" height="3"/><rect y="60" width="100" height="3"/>
+          </g>
+          <rect x="25" y="128" width="100" height="62" rx="3" fill="none" stroke="var(--text-faint)" stroke-dasharray="4 3"/>
+          <text x="75" y="163" text-anchor="middle" class="t-faint">no x16–x31</text>
+          <text x="75" y="220" text-anchor="middle" class="t-ok">v2.0 · ratified</text>
+          <text x="75" y="244" text-anchor="middle" class="t-faint">64-bit MCU in big SoC</text>
+          <text x="75" y="262" text-anchor="middle" class="t-faint">less context state</text>
+        </g>
+        <g transform="translate(655,20)">
+          <rect width="150" height="290" rx="12" fill="none" stroke="var(--text-faint)" stroke-width="1.5" stroke-dasharray="7 5"/>
+          <text x="75" y="28" text-anchor="middle" class="t-dim t-bold">RV128I</text>
+          <text x="75" y="48" text-anchor="middle" class="t-faint">XLEN 128</text>
+          <text x="75" y="110" text-anchor="middle" class="t-faint">Not defined in the</text>
+          <text x="75" y="128" text-anchor="middle" class="t-faint">current manual</text>
+          <text x="75" y="220" text-anchor="middle" class="t-warn">Draft sketch removed</text>
+          <text x="75" y="244" text-anchor="middle" class="t-faint">“A new base within the</text>
+          <text x="75" y="262" text-anchor="middle" class="t-faint">same framework” (Intro)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 2-2.</b> The base ISA family. Each bar is one integer register, and the bar length is XLEN. The E variants drop x16–x31. The spec notes that in a small RV32I core, the upper 16 registers account for about a quarter of the core area excluding memories. The RV128I sketch was removed in a recent revision when unratified material was cleaned out.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Base</th><th>XLEN</th><th>Integer registers</th><th>Address space</th><th>Current version · status</th></tr></thead>
+      <tbody>
+        <tr><td><code>RV32I</code></td><td>32</td><td>32 (x0–x31)</td><td>2<sup>32</sup> bytes</td><td>2.1 · Ratified</td></tr>
+        <tr><td><code>RV64I</code></td><td>64</td><td>32 (x0–x31)</td><td>2<sup>64</sup> bytes</td><td>2.1 · Ratified</td></tr>
+        <tr><td><code>RV32E</code></td><td>32</td><td>16 (x0–x15)</td><td>2<sup>32</sup> bytes</td><td>2.0 · Ratified</td></tr>
+        <tr><td><code>RV64E</code></td><td>64</td><td>16 (x0–x15)</td><td>2<sup>64</sup> bytes</td><td>2.0 · Ratified</td></tr>
+        <tr><td><code>RV128I</code></td><td>128</td><td>—</td><td>—</td><td>Not in the current manual (Draft 1.7 through the 2019 edition)</td></tr>
+      </tbody>
+    </table></div>
+    <p>The E variants only cut the register count to 16; their encoding is the same as I. Every encoding that would name x16–x31 is left <b>reserved</b>. An earlier draft released these encodings for custom use, but the ratified 2.0 reserves them more conservatively so they can later go either to custom space or to new standard encodings. The spec also states that “unless otherwise stated, standard extensions compatible with RV32I and RV64I are also compatible with RV32E and RV64E.” The exception is the H extension, which requires an I base with 32 registers. We look at the register model in detail in <a href="registers.html">Chapter 3</a>, and at what changes when widening to 64 bits in <a href="rv64.html">Chapter 6</a>.</p>
+    <div class="callout history"><strong>Whatever happened to RV128I?</strong><p>Up through the 2019 edition of the manual, RV128I, intended for a 128-bit address space, was included as “Draft 1.7,” and <code>misa.MXL=3</code> meant XLEN 128. A recent revision cleaned out unratified material and removed the RV128I sketch, and in the current privileged spec <code>MXL=3</code> is Reserved. The introduction still says only that “if a 128-bit flat address space ever becomes necessary, it can be accommodated as a new RV128I base within the existing RISC-V framework.”</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="standard-extensions">
+    <h2>Single-Letter Standard Extensions and G</h2>
+    <p>The most fundamental standard extensions are named with <b>a single letter of the alphabet</b>: M for integer multiply and divide, A for atomic memory operations, F for single-precision floating point, D for double precision, and so on. Table 1 of the spec lists these letters and, at the same time, fixes the <b>canonical order</b> in which they must appear in an ISA string. Top to bottom in the table is front to back in the string.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Order</th><th>Name</th><th>Contents</th><th>Implies</th><th>Current version</th><th>In this book</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><code>I</code> / <code>E</code></td><td>Base integer (32 / 16 registers)</td><td></td><td>2.1 / 2.0</td><td><a href="rv32i.html">Chapter 5</a></td></tr>
+        <tr><td>2</td><td><code>M</code></td><td>Integer multiply and divide</td><td>Zmmul</td><td>2.0</td><td><a href="multiply.html">Chapter 9</a></td></tr>
+        <tr><td>3</td><td><code>A</code></td><td>Atomic operations (= Zaamo + Zalrsc)</td><td></td><td>2.1</td><td><a href="atomic.html">Chapter 10</a></td></tr>
+        <tr><td>4</td><td><code>F</code></td><td>Single-precision floating point</td><td>Zicsr</td><td>2.2</td><td><a href="floating-point.html">Chapter 12</a></td></tr>
+        <tr><td>5</td><td><code>D</code></td><td>Double-precision floating point</td><td>F</td><td>2.2</td><td><a href="floating-point.html">Chapter 12</a></td></tr>
+        <tr><td>6</td><td><code>G</code></td><td>General-purpose bundle = IMAFD + Zicsr + Zifencei</td><td>IMAFDZicsr_Zifencei</td><td>—</td><td>This chapter</td></tr>
+        <tr><td>7</td><td><code>Q</code></td><td>Quad-precision floating point</td><td>D</td><td>2.2</td><td><a href="floating-point.html">Chapter 12</a></td></tr>
+        <tr><td>8</td><td><code>C</code></td><td>16-bit compressed instructions</td><td></td><td>2.0</td><td><a href="compressed.html">Chapter 13</a></td></tr>
+        <tr><td>9</td><td><code>B</code></td><td>Bit manipulation (= Zba + Zbb + Zbs)</td><td></td><td>1.0</td><td><a href="bit-manipulation.html">Chapter 14</a></td></tr>
+        <tr><td>10</td><td><code>P</code></td><td>Packed-SIMD</td><td></td><td>Not ratified</td><td>—</td></tr>
+        <tr><td>11</td><td><code>V</code></td><td>Vector</td><td>D</td><td>1.0</td><td><a href="vector.html">Chapter 15</a></td></tr>
+        <tr><td>12</td><td><code>H</code></td><td>Hypervisor</td><td></td><td>1.0 (privileged spec)</td><td><a href="hypervisor.html">Chapter 21</a></td></tr>
+      </tbody>
+    </table></div>
+    <p>So <code>RV32IMACV</code> is a valid name but <code>RV32IMAVC</code> is not (an example the spec itself gives). The <b>G</b> in the table is not an extension but a shorthand. To denote a “standard general-purpose ISA,” the spec defines <code>G</code> = <code>IMAFDZicsr_Zifencei</code>. Thus <code>RV64GC</code>, which Linux distributions commonly target, expands to <code>RV64IMAFDC_Zicsr_Zifencei</code>.</p>
+    <div class="callout tip"><strong>Case does not matter</strong><p>The spec states that “ISA naming strings are case insensitive.” Documents mostly use upper case, as in <code>RV64GC</code>, while toolchain options mostly use lower case, as in <code>rv64gc</code>. The simulators in this book also normalize to lower case.</p></div>
+    <div class="callout deep"><strong>Why are Zicsr and Zifencei spelled out in G?</strong><p>In early manuals, the CSR instructions and <code>FENCE.I</code> were part of the base I. The 2019 revision moved both out of the base into their own extensions, <code>Zicsr</code> and <code>Zifencei</code>, and bumped the base version to 2.1. <code>FENCE.I</code> had proved awkward for large implementations whose instruction and data caches are not coherent with each other, and it had also been dropped from the Linux user ABI. The two names were written explicitly into the definition of G so that G keeps its original meaning.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="multi-letter">
+    <h2>Z, S, X: Naming Multi-Letter Extensions</h2>
+    <p>The alphabet has only 26 letters, and there are dozens of small extensions. So the spec defines three prefixes for <b>multi-letter names</b>.</p>
+    <ul>
+      <li><b>Z</b> + name — a standard <b>unprivileged</b> extension. Examples: <code>Zicsr</code>, <code>Zba</code>, <code>Zfh</code>, <code>Zvbb</code>.</li>
+      <li><b>S</b> + name — a standard <b>privileged</b> extension. Supervisor-level virtual memory uses <code>Sv</code> (e.g. <code>Svnapot</code>), other supervisor-level extensions use <code>Ss</code> (e.g. <code>Sstc</code>), hypervisor-level ones use <code>Sh</code>, and machine-level ones use <code>Sm</code> (e.g. <code>Smepmp</code>).</li>
+      <li><b>X</b> + name — a <b>non-standard</b> extension, defined by a company or research group on its own. Example: <code>Xhwacha</code>, which the spec cites.</li>
+    </ul>
+    <p>Z names carry one more hidden rule: <b>the letter right after the Z gives the category, i.e. the most closely related single-letter extension</b>. The f in <code>Zfa</code> means it relates to F (floating point), and the i in <code>Zicsr</code> means it relates to the base I. The spec fixes the order of category letters as <code>IMAFDQLCBKJTPVH</code>. When listing several Z extensions, order them <b>first by category, then alphabetically within a category</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 330" role="img" aria-label="Table of category letters for Z extensions">
+        <text x="20" y="26" class="t t-bold">Z + <tspan class="t-gold">category letter</tspan> + rest of name</text>
+        <text x="800" y="26" text-anchor="end" class="t-faint">Category order: I M A F D Q L C B K J T P V H</text>
+        <g transform="translate(20,46)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">I</text>
+          <text x="46" y="18" class="t-mono">Zicsr · Zifencei · Zicntr · Zicond · Zimop</text>
+        </g>
+        <g transform="translate(20,80)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">M</text>
+          <text x="46" y="18" class="t-mono">Zmmul</text>
+        </g>
+        <g transform="translate(20,114)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">A</text>
+          <text x="46" y="18" class="t-mono">Zaamo · Zalrsc · Zacas · Zabha · Zawrs</text>
+        </g>
+        <g transform="translate(20,148)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">F</text>
+          <text x="46" y="18" class="t-mono">Zfh · Zfhmin · Zfa · Zfinx · Zfbfmin</text>
+        </g>
+        <g transform="translate(20,182)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">D</text>
+          <text x="46" y="18" class="t-mono">Zdinx</text>
+        </g>
+        <g transform="translate(20,216)">
+          <rect width="34" height="26" rx="6" class="f-surface"/><text x="17" y="18" text-anchor="middle" class="t-dim">Q</text>
+          <rect x="40" width="34" height="26" rx="6" class="f-surface"/><text x="57" y="18" text-anchor="middle" class="t-dim">L</text>
+          <text x="86" y="18" class="t-faint">(no Z extensions yet)</text>
+        </g>
+        <g transform="translate(20,250)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">C</text>
+          <text x="46" y="18" class="t-mono">Zca · Zcb · Zcd · Zcf · Zcmp · Zcmt · Zcmop</text>
+        </g>
+        <g transform="translate(430,46)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">B</text>
+          <text x="46" y="18" class="t-mono">Zba · Zbb · Zbs · Zbc · Zbkb · Zbkc · Zbkx</text>
+        </g>
+        <g transform="translate(430,80)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">K</text>
+          <text x="46" y="18" class="t-mono">Zk · Zkn · Zks · Zkr · Zkt (scalar crypto)</text>
+        </g>
+        <g transform="translate(430,114)">
+          <rect width="34" height="26" rx="6" class="f-surface"/><text x="17" y="18" text-anchor="middle" class="t-dim">J</text>
+          <text x="46" y="18" class="t-faint">(no Z extensions yet)</text>
+        </g>
+        <g transform="translate(430,148)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">T</text>
+          <text x="46" y="18" class="t-mono">Ztso</text>
+        </g>
+        <g transform="translate(430,182)">
+          <rect width="34" height="26" rx="6" class="f-surface"/><text x="17" y="18" text-anchor="middle" class="t-dim">P</text>
+          <text x="46" y="18" class="t-faint">(Packed-SIMD, not ratified)</text>
+        </g>
+        <g transform="translate(430,216)">
+          <rect width="34" height="26" rx="6" class="f-accent-soft"/><text x="17" y="18" text-anchor="middle" class="t-accent">V</text>
+          <text x="46" y="18" class="t-mono">Zve32x · Zve64d · Zvl128b · Zvbb · Zvkt</text>
+        </g>
+        <g transform="translate(430,250)">
+          <rect width="34" height="26" rx="6" class="f-surface"/><text x="17" y="18" text-anchor="middle" class="t-dim">H</text>
+          <text x="46" y="18" class="t-faint">(hypervisor category)</text>
+        </g>
+        <text x="410" y="312" text-anchor="middle" class="t-dim">e.g. Zicsr_Zifencei_Ztso: two in category I (alphabetical), then category T</text>
+      </svg></div>
+      <figcaption><b>Figure 2-3.</b> The second letter of a Z extension is its category letter. The category order <code>IMAFDQLCBKJTPVH</code> is the single-letter extension order with E and G removed and with L, K, J, and T, which are absent from today’s single-letter table, slotted in. The spec calls this a rule that is followed “conventionally.”</figcaption>
+    </figure>
+
+    <p>Multi-letter names also have formatting constraints. A name <b>must end in a letter</b>, and if its last letter is p, the letter before it cannot be a digit. That is because digits, or “digits + p,” at the end of a name are read as a version number (next section). Digits in the middle of a name, as in <code>Zvl128b</code>, are therefore fine. The spec notes that <code>sv32</code>, <code>sv39</code>, and <code>sv48</code> are exceptions that were defined before this rule existed.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Prefix</th><th>Meaning</th><th>Position in string</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td><code>Z</code></td><td>Standard unprivileged extension</td><td>After single letters; by category, then alphabetical</td><td><code>Zicond</code>, <code>Zba</code>, <code>Zvbb</code></td></tr>
+        <tr><td><code>Ss</code> · <code>Sv</code></td><td>Standard supervisor-level extension</td><td>After Z; alphabetical</td><td><code>Sstc</code>, <code>Svinval</code>, <code>Svnapot</code></td></tr>
+        <tr><td><code>Sh</code></td><td>Standard hypervisor-level extension</td><td>After supervisor-level; alphabetical</td><td>(only the few not visible from the supervisor side)</td></tr>
+        <tr><td><code>Sm</code></td><td>Standard machine-level extension</td><td>After less-privileged extensions; alphabetical</td><td><code>Smepmp</code>, <code>Smstateen</code></td></tr>
+        <tr><td><code>X</code></td><td>Non-standard extension</td><td>After all standard extensions; alphabetical</td><td><code>Xhwacha</code></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="isa-string">
+    <h2>ISA String Grammar: Order, Underscores, Versions</h2>
+    <p>Now let us put the pieces together and dissect a single ISA string. The string follows the order <b>XLEN → base → single letters → Z → S → X</b>, and multi-letter extensions must always be separated from one another by an underscore <code>_</code>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 260" role="img" aria-label="Anatomy of the ISA string rv64imafdc_zicsr_zifencei_zba_sstc_xvendorx">
+        <g style="font-size:20px">
+          <rect x="40" y="40" width="40" height="40" rx="6" class="f-surface"/><text x="60" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">rv</text>
+          <rect x="84" y="40" width="40" height="40" rx="6" class="f-gold-soft"/><text x="104" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">64</text>
+          <rect x="128" y="40" width="28" height="40" rx="6" class="f-accent"/><text x="142" y="67" text-anchor="middle" class="t-on-accent" style="font-size:20px;font-family:var(--mono)">i</text>
+          <rect x="160" y="40" width="80" height="40" rx="6" class="f-accent-soft"/><text x="200" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">mafdc</text>
+          <rect x="244" y="40" width="92" height="40" rx="6" class="f-teal-soft"/><text x="290" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">_zicsr</text>
+          <rect x="340" y="40" width="130" height="40" rx="6" class="f-teal-soft"/><text x="405" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">_zifencei</text>
+          <rect x="474" y="40" width="68" height="40" rx="6" class="f-teal-soft"/><text x="508" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">_zba</text>
+          <rect x="546" y="40" width="80" height="40" rx="6" class="f-violet-soft"/><text x="586" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">_sstc</text>
+          <rect x="630" y="40" width="190" height="40" rx="6" class="f-gold-soft" stroke-dasharray="5 3"/><text x="725" y="67" text-anchor="middle" class="t-mono" style="font-size:20px">_xvendorx</text>
+        </g>
+        <!-- Brackets and labels -->
+        <path d="M84 90 v8 h40 v-8" class="s-line"/><text x="104" y="116" text-anchor="middle" class="t-gold">XLEN</text>
+        <path d="M128 90 v8 h28 v-8" class="s-line"/><text x="142" y="138" text-anchor="middle" class="t-accent">base</text>
+        <path d="M142 98 V122" class="s-line"/>
+        <path d="M160 90 v8 h80 v-8" class="s-line"/><text x="200" y="116" text-anchor="middle" class="t-dim">single-letter</text><text x="200" y="134" text-anchor="middle" class="t-faint">fixed order</text>
+        <path d="M244 90 v8 h298 v-8" class="s-line"/><text x="393" y="116" text-anchor="middle" class="t-teal">Z: by category (I, I, B), then A–Z</text>
+        <text x="393" y="134" text-anchor="middle" class="t-faint">zicsr &lt; zifencei (A–Z); zba is category B, so it follows</text>
+        <path d="M546 90 v8 h80 v-8" class="s-line"/><text x="586" y="116" text-anchor="middle" class="t-violet">S ext.</text>
+        <path d="M630 90 v8 h190 v-8" class="s-line"/><text x="725" y="116" text-anchor="middle" class="t-gold">X ext.: always last</text>
+        <!-- Version example -->
+        <rect x="40" y="168" width="780" height="76" rx="10" class="f-elev"/>
+        <text x="60" y="194" class="t t-bold">With versions attached</text>
+        <text x="60" y="224" class="t-mono" style="font-size:16px">rv64i<tspan class="t-gold" style="font-size:16px">2p1</tspan>_m<tspan class="t-gold" style="font-size:16px">2p0</tspan>_a<tspan class="t-gold" style="font-size:16px">2p1</tspan>_f<tspan class="t-gold" style="font-size:16px">2p2</tspan>_d<tspan class="t-gold" style="font-size:16px">2p2</tspan>_c<tspan class="t-gold" style="font-size:16px">2p0</tspan>_zicsr<tspan class="t-gold" style="font-size:16px">2p0</tspan>_zifencei<tspan class="t-gold" style="font-size:16px">2p0</tspan></text>
+        <text x="800" y="194" text-anchor="end" class="t-faint">major p minor · p0 may be omitted</text>
+      </svg></div>
+      <figcaption><b>Figure 2-4.</b> Anatomy of an ISA string. <code>xvendorx</code> is a made-up non-standard extension name. As in the bottom line, you can append <code>major p minor</code> after an extension name. Because versions blur the boundaries between letters, toolchains usually put underscores between all extensions.</figcaption>
+    </figure>
+
+    <h3>Version numbers</h3>
+    <p>Digits immediately after an extension name are its version. A <code>p</code> separates the major and minor versions, and if the minor version is 0, the <code>p0</code> may be omitted. So <code>rv32i2p1</code> means “RV32I version 2.1.” <b>A change in major version may break backward compatibility, but a change in minor version alone must be backward compatible.</b> If no version is given, the default is the version current when the version-numbering scheme was introduced in the second edition, so <code>RV32I</code> is the same as <code>RV32I2</code>.</p>
+    <div class="callout warn"><strong>The P extension trap</strong><p>The Packed-SIMD extension happens to be named <code>P</code>, which collides with the version separator. The spec says that when P follows a versioned extension, <b>you must insert an underscore</b>. <code>rv32i2p2</code> is “RV32I version 2.2,” while <code>rv32i2_p2</code> is “RV32I version 2.0 + P version 2.0.”</p></div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“If multiple "Z" extensions are named, they should be ordered first by category, then alphabetically within a category—for example, "Zicsr_Zifencei_Ztso".”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html" target="_blank" rel="noopener">Volume I, ISA Extension Naming Conventions</a></p></div>
+
+    <div class="sim" id="isa-string-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>ISA String Decoder · Builder</h3></div>
+      <div class="sim-pad">
+        <div class="isa-input-row">
+          <input type="text" id="isa-input" value="rv64gc_zba_zbb_zbs" spellcheck="false" autocomplete="off" aria-label="ISA string input">
+          <button class="button primary" id="isa-parse-button">Decode</button>
+        </div>
+        <div class="chip-group"><span>Load an example</span>
+          <div class="chip-row" id="isa-preset-row">
+            <button class="chip" data-preset="rv32i">rv32i</button>
+            <button class="chip" data-preset="rv32imac">rv32imac</button>
+            <button class="chip" data-preset="rv32emc">rv32emc</button>
+            <button class="chip" data-preset="rv64gc">rv64gc</button>
+            <button class="chip" data-preset="rv32imavc">rv32imavc (wrong order)</button>
+            <button class="chip" data-preset="rv32imafdc_zcmp">rv32imafdc_zcmp (conflict)</button>
+            <button class="chip" data-preset="rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zifencei2p0">Versioned</button>
+            <button class="chip" data-preset="rv64imafdcbv_zicond_zimop_zcmop_zcb_zfa_zfhmin_zawrs_zihintpause_zihintntl_zicntr_zihpm_zicbom_zicbop_zicboz_zkt_zvfhmin_zvbb_zvkt_supm">RVA23U64-level</button>
+          </div>
+        </div>
+        <div class="chip-group"><span>Toggle extensions (dashed = included automatically because of another extension)</span>
+          <div class="chip-row" id="isa-toggle-row"></div>
+        </div>
+        <div class="isa-output">
+          <div class="line"><span class="key">Canonical name (only the extensions you entered, in canonical order)</span><span class="value" id="isa-canonical">—</span></div>
+          <div class="line"><span class="key">Expanded name (G unpacked, plus every implied extension)</span><span class="value" id="isa-expanded">—</span></div>
+          <div class="line"><span class="key">Versioned name (only current versions this tool knows)</span><span class="value" id="isa-versioned">—</span></div>
+        </div>
+        <ul class="message-list" id="isa-messages"></ul>
+        <div class="chip-group"><span>Rough compatibility with profiles (instruction extensions only; see Chapter 23)</span>
+          <div class="profile-grid" id="isa-profiles"></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">XLEN</span><span class="value" id="isa-xlen">—</span></div>
+        <div class="stat"><span class="key">Integer registers</span><span class="value" id="isa-register-count">—</span></div>
+        <div class="stat"><span class="key">Extensions (expanded)</span><span class="value" id="isa-extension-count">—</span></div>
+        <div class="stat"><span class="key">misa letter bits (excl. S, U)</span><span class="value" id="isa-misa">—</span></div>
+      </div>
+      <div class="sim-note">Enter <code>rv64gc</code> and see what shows up in the expanded name. Then turn off <b>D</b> and confirm that C no longer includes Zcd. Why is <code>rv32imafdc_zcmp</code> an error? Finally, turn on <b>V</b> and watch sub-extensions such as Zve64d and Zvl128b come along automatically.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="dependencies">
+    <h2>Dependencies and Conflicts Between Extensions</h2>
+    <p>Extensions are not independent of one another. Double-precision D builds on the registers and instructions of single-precision F, and F needs Zicsr to read and write the floating-point control and status register <code>fcsr</code>. The spec says such dependencies “may be implicit in the ISA name.” In other words, <code>RV32ID</code> means the same as <code>RV32IFD</code>, and also <code>RV32IFDZicsr</code>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 420" role="img" aria-label="Graph of dependencies and conflicts between standard extensions">
+        <defs>
+          <marker id="dependency-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <!-- G bundle -->
+        <rect x="20" y="20" width="380" height="150" rx="14" fill="none" stroke="var(--accent-2)" stroke-width="1.6" stroke-dasharray="7 5"/>
+        <text x="36" y="44" class="t-gold">G = IMAFD + Zicsr + Zifencei</text>
+        <rect x="40" y="62" width="60" height="34" rx="8" class="f-accent"/><text x="70" y="84" text-anchor="middle" class="t-on-accent">I</text>
+        <rect x="112" y="62" width="60" height="34" rx="8" class="f-accent-soft"/><text x="142" y="84" text-anchor="middle" class="t t-bold">M</text>
+        <rect x="184" y="62" width="60" height="34" rx="8" class="f-accent-soft"/><text x="214" y="84" text-anchor="middle" class="t t-bold">A</text>
+        <rect x="256" y="62" width="60" height="34" rx="8" class="f-accent-soft"/><text x="286" y="84" text-anchor="middle" class="t t-bold">F</text>
+        <rect x="328" y="62" width="60" height="34" rx="8" class="f-accent-soft"/><text x="358" y="84" text-anchor="middle" class="t t-bold">D</text>
+        <rect x="200" y="122" width="90" height="34" rx="8" class="f-teal-soft"/><text x="245" y="144" text-anchor="middle" class="t-mono">Zicsr</text>
+        <rect x="40" y="122" width="100" height="34" rx="8" class="f-teal-soft"/><text x="90" y="144" text-anchor="middle" class="t-mono">Zifencei</text>
+        <path d="M328 79 H320" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <path d="M286 98 L256 120" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <!-- Sub-extensions of M and A -->
+        <rect x="430" y="40" width="90" height="34" rx="8" class="f-teal-soft"/><text x="475" y="62" text-anchor="middle" class="t-mono">Zmmul</text>
+        <path d="M172 70 C 300 10, 380 30, 428 52" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <rect x="540" y="40" width="90" height="34" rx="8" class="f-teal-soft"/><text x="585" y="62" text-anchor="middle" class="t-mono">Zaamo</text>
+        <rect x="650" y="40" width="90" height="34" rx="8" class="f-teal-soft"/><text x="695" y="62" text-anchor="middle" class="t-mono">Zalrsc</text>
+        <text x="640" y="96" text-anchor="middle" class="t-faint">A = Zaamo + Zalrsc</text>
+        <!-- Q -->
+        <rect x="430" y="118" width="60" height="34" rx="8" class="f-accent-soft"/><text x="460" y="140" text-anchor="middle" class="t t-bold">Q</text>
+        <path d="M430 132 C 410 120, 400 100, 390 92" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <!-- C and Zc* -->
+        <rect x="20" y="200" width="60" height="34" rx="8" class="f-accent-soft"/><text x="50" y="222" text-anchor="middle" class="t t-bold">C</text>
+        <rect x="110" y="200" width="70" height="34" rx="8" class="f-teal-soft"/><text x="145" y="222" text-anchor="middle" class="t-mono">Zca</text>
+        <rect x="110" y="250" width="70" height="34" rx="8" class="f-teal-soft"/><text x="145" y="272" text-anchor="middle" class="t-mono">Zcf</text>
+        <rect x="110" y="300" width="70" height="34" rx="8" class="f-teal-soft"/><text x="145" y="322" text-anchor="middle" class="t-mono">Zcd</text>
+        <path d="M80 217 H106" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <path d="M70 236 C 80 260, 90 266, 106 267" class="s-line s-dashed" marker-end="url(#dependency-arrow)"/>
+        <path d="M56 236 C 60 300, 80 316, 106 317" class="s-line s-dashed" marker-end="url(#dependency-arrow)"/>
+        <text x="190" y="272" class="t-faint">if F is present and RV32</text>
+        <text x="190" y="322" class="t-faint">if D is present</text>
+        <rect x="110" y="364" width="70" height="34" rx="8" class="f-teal-soft"/><text x="145" y="386" text-anchor="middle" class="t-mono">Zcmp</text>
+        <path d="M145 364 V334" class="s-bad" stroke-dasharray="4 3"/>
+        <circle cx="145" cy="349" r="9" class="f-bad-soft"/><text x="145" y="354" text-anchor="middle" class="t-bad" style="font-size:13px">✕</text>
+        <text x="190" y="386" class="t-bad" style="font-size:12.5px">clashes with Zcd: both use the c.fsdsp encoding</text>
+        <!-- B -->
+        <rect x="420" y="200" width="60" height="34" rx="8" class="f-accent-soft"/><text x="450" y="222" text-anchor="middle" class="t t-bold">B</text>
+        <rect x="510" y="200" width="66" height="34" rx="8" class="f-teal-soft"/><text x="543" y="222" text-anchor="middle" class="t-mono">Zba</text>
+        <rect x="586" y="200" width="66" height="34" rx="8" class="f-teal-soft"/><text x="619" y="222" text-anchor="middle" class="t-mono">Zbb</text>
+        <rect x="662" y="200" width="66" height="34" rx="8" class="f-teal-soft"/><text x="695" y="222" text-anchor="middle" class="t-mono">Zbs</text>
+        <path d="M480 217 H506" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <!-- V -->
+        <rect x="420" y="276" width="60" height="34" rx="8" class="f-violet-soft"/><text x="450" y="298" text-anchor="middle" class="t t-bold">V</text>
+        <rect x="510" y="276" width="90" height="34" rx="8" class="f-teal-soft"/><text x="555" y="298" text-anchor="middle" class="t-mono">Zve64d</text>
+        <rect x="620" y="276" width="96" height="34" rx="8" class="f-teal-soft"/><text x="668" y="298" text-anchor="middle" class="t-mono">Zvl128b</text>
+        <path d="M480 293 H506" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <path d="M480 286 C 540 260, 600 262, 640 274" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <path d="M540 276 V252 H405 V112 L384 100" class="s-line s-dashed" marker-end="url(#dependency-arrow)"/>
+        <text x="740" y="298" class="t-faint">VLEN ≥ 128</text>
+        <rect x="510" y="340" width="90" height="34" rx="8" class="f-teal-soft"/><text x="555" y="362" text-anchor="middle" class="t-mono">Zve64f</text>
+        <rect x="620" y="340" width="96" height="34" rx="8" class="f-teal-soft"/><text x="668" y="362" text-anchor="middle" class="t-mono">Zve32x</text>
+        <path d="M555 310 V336" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <path d="M600 357 H616" class="s-line" marker-end="url(#dependency-arrow)"/>
+        <text x="555" y="398" text-anchor="middle" class="t-faint">… via Zve32f · Zve64x, all the way down to Zicsr</text>
+        <!-- Legend -->
+        <text x="840" y="404" text-anchor="end" class="t-faint">→ depends on (implies)   ✕ conflict</text>
+      </svg></div>
+      <figcaption><b>Figure 2-5.</b> Representative dependencies and conflicts. An arrow means “if you have this, you also have that.” C always includes Zca, and when F and D are also present it includes the compressed floating-point loads and stores (Zcf, Zcd) as well. V depends on Zve64d and Zvl128b, and Zve64d in turn depends on D. A red ✕ marks a pair that cannot coexist because both use the same encodings for different meanings.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Rule</th><th>Kind</th><th>Spec basis</th></tr></thead>
+      <tbody>
+        <tr><td>D → F → Zicsr, Q → D</td><td>Dependency</td><td>Naming Table 1; F, D, Q chapters</td></tr>
+        <tr><td>M → Zmmul (multiply-only subset)</td><td>Inclusion</td><td>Naming Table 1</td></tr>
+        <tr><td>C → Zca, C+F → Zcf (RV32 only), C+D → Zcd</td><td>Inclusion</td><td>Zc* chapter</td></tr>
+        <tr><td>Zcmp · Zcmt ✕ Zcd</td><td>Conflict</td><td>Zc* chapter (reuse of the c.fsdsp encoding)</td></tr>
+        <tr><td>Zcf does not exist on RV64</td><td>Constraint</td><td>Zc* chapter</td></tr>
+        <tr><td>V → Zve64d + Zvl128b, Zve64d → D</td><td>Dependency</td><td>V chapter</td></tr>
+        <tr><td>H requires an I base with 32 registers (not E)</td><td>Constraint</td><td>Privileged spec, H chapter</td></tr>
+        <tr><td>Zfinx family ↔ F family: mutually incompatible software; the same instruction encodings are interpreted with different registers</td><td>Alternative</td><td>Zfinx chapter</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Standard, reserved, custom, and ratification status</h3>
+    <p>The spec divides the encoding space (and related spaces such as CSRs) into three disjoint categories. <b>Standard</b> means defined by RISC-V International; <b>reserved</b> means currently unused but held back for future standards; <b>custom</b> is space the standard promises never to use. Every extension that is not standard is <b>non-standard</b>: one that uses only custom space is a <b>custom extension</b>, and one that touches standard or reserved space is a <b>non-conforming extension</b>.</p>
+    <p>Extension specifications themselves go through development stages. The 2019 edition of the manual marked each module as <b>Ratified</b>, <b>Frozen</b> (no significant changes expected before ratification), or <b>Draft</b> (changes expected before ratification). At the time, V was Draft 0.7 and RV32E was Draft 1.9. Starting with the 2025 edition, all unratified material has been removed from the manual, so every module in v20260120, the version this book is based on, is Ratified. Using a not-yet-ratified extension in a compiler usually requires an “experimental” option.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="instruction-length">
+    <h2>Instruction-Length Encoding</h2>
+    <p>A modular design also needs ample encoding space. RISC-V was designed from the start with <b>variable-length instructions</b> in mind. Instructions are a multiple of 16-bit <span class="term">parcels</span><span class="english">(16-bit units)</span> long, and the length can be determined from the <b>low-order bits</b> of the first parcel alone. Every 32-bit instruction in the base ISA has <code>11</code> in its two lowest bits. The spaces whose two lowest bits are <code>00</code>, <code>01</code>, or <code>10</code> are used by the optional 16-bit compressed instructions (C, Zc*).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 420" role="img" aria-label="Table showing how the low bits of the first 16-bit parcel determine instruction length">
+        <text x="20" y="26" class="t t-bold">First-parcel bits</text>
+        <g class="t-faint" style="font-family:var(--mono)">
+          <text x="231" y="26" text-anchor="middle" class="t-faint">15</text><text x="501" y="26" text-anchor="middle" class="t-faint">6</text><text x="531" y="26" text-anchor="middle" class="t-faint">5</text><text x="561" y="26" text-anchor="middle" class="t-faint">4</text><text x="591" y="26" text-anchor="middle" class="t-faint">3</text><text x="621" y="26" text-anchor="middle" class="t-faint">2</text><text x="651" y="26" text-anchor="middle" class="t-faint">1</text><text x="681" y="26" text-anchor="middle" class="t-faint">0</text>
+        </g>
+        <!-- Row 1: 16-bit -->
+        <g transform="translate(0,40)">
+          <text x="20" y="22" class="t t-bold">16-bit</text>
+          <rect x="216" y="2" width="420" height="30" rx="4" class="f-surface"/><text x="426" y="22" text-anchor="middle" class="t-mono">x x x x x x x x x x x x x x</text>
+          <rect x="636" y="2" width="60" height="30" rx="4" class="f-accent-soft"/><text x="666" y="22" text-anchor="middle" class="t-mono t-bold">aa</text>
+          <text x="710" y="22" class="t-dim">aa ≠ 11</text>
+        </g>
+        <!-- Row 2: 32-bit -->
+        <g transform="translate(0,84)">
+          <text x="20" y="22" class="t t-bold">32-bit</text>
+          <rect x="216" y="2" width="330" height="30" rx="4" class="f-surface"/><text x="381" y="22" text-anchor="middle" class="t-mono">x x x x x x x x x x x</text>
+          <rect x="546" y="2" width="90" height="30" rx="4" class="f-gold-soft"/><text x="591" y="22" text-anchor="middle" class="t-mono t-bold">bbb</text>
+          <rect x="636" y="2" width="60" height="30" rx="4" class="f-accent"/><text x="666" y="22" text-anchor="middle" class="t-on-accent" style="font-family:var(--mono)">11</text>
+          <text x="710" y="22" class="t-dim">bbb ≠ 111</text>
+        </g>
+        <!-- Row 3: longer than 32 bits -->
+        <g transform="translate(0,128)">
+          <text x="20" y="22" class="t t-bold">&gt; 32-bit</text>
+          <rect x="216" y="2" width="330" height="30" rx="4" class="f-surface"/><text x="381" y="22" text-anchor="middle" class="t-mono">x x x x x x x x x x x</text>
+          <rect x="546" y="2" width="90" height="30" rx="4" class="f-violet-soft"/><text x="591" y="22" text-anchor="middle" class="t-mono t-bold">111</text>
+          <rect x="636" y="2" width="60" height="30" rx="4" class="f-accent"/><text x="666" y="22" text-anchor="middle" class="t-on-accent" style="font-family:var(--mono)">11</text>
+          <text x="710" y="22" class="t-violet">reserved</text>
+        </g>
+        <!-- Old proposal -->
+        <rect x="10" y="182" width="840" height="190" rx="12" fill="none" stroke="var(--text-faint)" stroke-dasharray="6 5"/>
+        <text x="26" y="206" class="t-dim t-bold">2019 edition’s “expanded length encoding” proposal (never frozen; removed from current manual)</text>
+        <g transform="translate(0,218)">
+          <text x="26" y="22" class="t-dim">48-bit</text>
+          <rect x="216" y="2" width="300" height="30" rx="4" class="f-surface"/><text x="366" y="22" text-anchor="middle" class="t-mono">x x x x x x x x x x</text>
+          <rect x="516" y="2" width="180" height="30" rx="4" class="f-violet-soft"/><text x="606" y="22" text-anchor="middle" class="t-mono">0 1 1 1 1 1</text>
+        </g>
+        <g transform="translate(0,256)">
+          <text x="26" y="22" class="t-dim">64-bit</text>
+          <rect x="216" y="2" width="270" height="30" rx="4" class="f-surface"/><text x="351" y="22" text-anchor="middle" class="t-mono">x x x x x x x x x</text>
+          <rect x="486" y="2" width="210" height="30" rx="4" class="f-violet-soft"/><text x="591" y="22" text-anchor="middle" class="t-mono">0 1 1 1 1 1 1</text>
+        </g>
+        <g transform="translate(0,294)">
+          <text x="26" y="22" class="t-dim">(80+16·nnn)-bit</text>
+          <rect x="216" y="2" width="30" height="30" rx="4" class="f-surface"/><text x="231" y="22" text-anchor="middle" class="t-mono">x</text>
+          <rect x="246" y="2" width="90" height="30" rx="4" class="f-gold-soft"/><text x="291" y="22" text-anchor="middle" class="t-mono t-bold">nnn</text>
+          <rect x="336" y="2" width="150" height="30" rx="4" class="f-surface"/><text x="411" y="22" text-anchor="middle" class="t-mono">x x x x x</text>
+          <rect x="486" y="2" width="210" height="30" rx="4" class="f-violet-soft"/><text x="591" y="22" text-anchor="middle" class="t-mono">1 1 1 1 1 1 1</text>
+          <text x="710" y="22" class="t-faint">nnn ≠ 111</text>
+        </g>
+        <g transform="translate(0,332)">
+          <text x="26" y="22" class="t-dim">≥ 192-bit</text>
+          <rect x="216" y="2" width="30" height="30" rx="4" class="f-surface"/><text x="231" y="22" text-anchor="middle" class="t-mono">x</text>
+          <rect x="246" y="2" width="90" height="30" rx="4" class="f-gold-soft"/><text x="291" y="22" text-anchor="middle" class="t-mono t-bold">111</text>
+          <rect x="336" y="2" width="150" height="30" rx="4" class="f-surface"/><text x="411" y="22" text-anchor="middle" class="t-mono">x x x x x</text>
+          <rect x="486" y="2" width="210" height="30" rx="4" class="f-violet-soft"/><text x="591" y="22" text-anchor="middle" class="t-mono">1 1 1 1 1 1 1</text>
+          <text x="710" y="22" class="t-faint">reserved</text>
+        </g>
+        <text x="430" y="402" text-anchor="middle" class="t-faint">All length bits sit at the bottom of the first parcel → the first 16 bits alone give the length</text>
+      </svg></div>
+      <figcaption><b>Figure 2-6.</b> Instruction-length encoding. The current v20260120 manual defines only 16-bit (two lowest bits ≠ 11) and 32-bit (two lowest bits = 11, bits [4:2] ≠ 111) instructions; the space with bits [4:2] = 111 is reserved for instructions longer than 32 bits. Inside the dashed box are the 48-, 64-, and 80-bit-and-longer rules that the 2019 edition included as a “proposal not yet frozen.”</figcaption>
+    </figure>
+
+    <p>The spec deliberately makes the all-zeros and all-ones instructions <b>illegal instructions</b>. An instruction whose bits [15:0] are all zero is illegal (treated as 16 bits long if a 16-bit extension is present, otherwise as 32 bits long), and one whose bits [ILEN-1:0] are all one is illegal too. The point is that if an errant jump lands in zero-filled memory or in erased flash (all ones), it traps immediately.</p>
+    <p>Regardless of memory endianness, instructions are stored as <b>a sequence of 16-bit little-endian parcels</b>. The parcel at the lower address holds the low-order bits of the instruction, so the length-determining bits are always read first. In the figure below, watch the instruction fetch unit walk along the parcels, determining each instruction’s length.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="Animation of stepping through a mixed stream of 16-bit and 32-bit instructions while determining each length">
+        <defs>
+          <path id="parcel-scan-path" d="M70 200 H790"/>
+          <marker id="parcel-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        </defs>
+        <text x="30" y="30" class="t t-bold">Memory (in 2-byte parcels)</text>
+        <g style="font-family:var(--mono)">
+          <!-- Addresses -->
+          <text x="70" y="58" text-anchor="middle" class="t-faint">0x00</text><text x="160" y="58" text-anchor="middle" class="t-faint">0x02</text><text x="250" y="58" text-anchor="middle" class="t-faint">0x04</text><text x="340" y="58" text-anchor="middle" class="t-faint">0x06</text><text x="430" y="58" text-anchor="middle" class="t-faint">0x08</text><text x="520" y="58" text-anchor="middle" class="t-faint">0x0a</text><text x="610" y="58" text-anchor="middle" class="t-faint">0x0c</text><text x="700" y="58" text-anchor="middle" class="t-faint">0x0e</text><text x="790" y="58" text-anchor="middle" class="t-faint">0x10</text>
+        </g>
+        <!-- Parcel boxes: 16 / 32 / 32 / 16 / 32 -->
+        <rect x="28" y="68" width="84" height="44" rx="6" class="f-accent-soft"/><text x="70" y="95" text-anchor="middle" class="t-mono">…01</text>
+        <rect x="118" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="160" y="95" text-anchor="middle" class="t-mono">…10011</text>
+        <rect x="208" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="250" y="95" text-anchor="middle" class="t-faint">upper</text>
+        <rect x="298" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="340" y="95" text-anchor="middle" class="t-mono">…00011</text>
+        <rect x="388" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="430" y="95" text-anchor="middle" class="t-faint">upper</text>
+        <rect x="478" y="68" width="84" height="44" rx="6" class="f-accent-soft"/><text x="520" y="95" text-anchor="middle" class="t-mono">…10</text>
+        <rect x="568" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="610" y="95" text-anchor="middle" class="t-mono">…01111</text>
+        <rect x="658" y="68" width="84" height="44" rx="6" class="f-gold-soft"/><text x="700" y="95" text-anchor="middle" class="t-faint">upper</text>
+        <rect x="748" y="68" width="84" height="44" rx="6" class="f-accent-soft"/><text x="790" y="95" text-anchor="middle" class="t-mono">…00</text>
+        <!-- Instruction boundaries -->
+        <path d="M28 124 v8 h84 v-8" class="s-line"/><text x="70" y="150" text-anchor="middle" class="t-accent" style="font-size:12.5px">16-bit</text>
+        <path d="M118 124 v8 h174 v-8" class="s-gold"/><text x="205" y="150" text-anchor="middle" class="t-gold" style="font-size:12.5px">32-bit (OP-IMM)</text>
+        <path d="M298 124 v8 h174 v-8" class="s-gold"/><text x="385" y="150" text-anchor="middle" class="t-gold" style="font-size:12.5px">32-bit (LOAD)</text>
+        <path d="M478 124 v8 h84 v-8" class="s-line"/><text x="520" y="150" text-anchor="middle" class="t-accent" style="font-size:12.5px">16-bit</text>
+        <path d="M568 124 v8 h174 v-8" class="s-gold"/><text x="655" y="150" text-anchor="middle" class="t-gold" style="font-size:12.5px">32-bit (MISC-MEM)</text>
+        <path d="M748 124 v8 h84 v-8" class="s-line"/><text x="790" y="150" text-anchor="middle" class="t-accent" style="font-size:12.5px">16-bit</text>
+        <!-- Fetch pointer -->
+        <use href="#parcel-scan-path" class="s-accent flow-dash"/>
+        <text x="30" y="232" class="t-faint">Fetch unit: low bits of first parcel → length → start address of next instruction</text>
+        <g>
+          <circle r="8" fill="var(--accent-2)"/>
+          <animateMotion dur="6s" begin="-0.01s" repeatCount="indefinite" calcMode="discrete" keyPoints="0;0.125;0.375;0.625;0.75;1" keyTimes="0;0.17;0.34;0.51;0.68;0.85">
+            <mpath href="#parcel-scan-path"/>
+          </animateMotion>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 2-7.</b> An instruction stream mixing 16-bit and 32-bit instructions. Each time, the gold dot (the fetch unit) looks only at an instruction’s first parcel and skips ahead 2 or 4 bytes depending on whether the two lowest bits are <code>11</code>. With the C extension, 32-bit instructions may also sit on 2-byte boundaries (IALIGN = 16).</figcaption>
+    </figure>
+
+    <p>The spec calls the instruction-address alignment unit <b>IALIGN</b> and the longest instruction length an implementation supports <b>ILEN</b>. With only the base, IALIGN = 32 and ILEN = 32. Extensions such as C relax IALIGN to 16, and IALIGN can take no value other than 16 or 32.</p>
+    <div class="callout deep"><strong>What fixing the two lowest bits at 11 buys you</strong><p>According to the spec’s commentary, a chip implementing only IMAFD can store <b>just the upper 30 bits</b> of each instruction in its instruction cache (a 6.25% saving). And since base RV32I uses less than 1/8 of the 32-bit instruction space, an implementation that does not need the C extension could use the three spaces whose two lowest bits are <code>00</code>, <code>01</code>, and <code>10</code> as three non-standard (non-conforming) 30-bit instruction spaces.</p></div>
+
+    <div class="sim" id="length-decoder-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Instruction-Length Decoder</h3></div>
+      <div class="sim-pad">
+        <div class="bit-index-row" id="length-bit-index"></div>
+        <div class="bit-row parcel-bits" id="length-bits" style="margin-top:4px"></div>
+        <div class="parcel-strip" id="length-parcels"></div>
+      </div>
+      <div class="step-description" id="length-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Example first parcels</span>
+          <div class="button-row" id="length-presets">
+            <button class="button" data-value="0x0505">c.addi a0,1</button>
+            <button class="button" data-value="0x0533">add (low parcel)</button>
+            <button class="button" data-value="0x000b">custom-0</button>
+            <button class="button" data-value="0x001f">…011111</button>
+            <button class="button" data-value="0x003f">…0111111</button>
+            <button class="button" data-value="0x207f">nnn=010</button>
+            <button class="button" data-value="0x0000">0x0000</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">First-parcel value</span><span class="value" id="length-value">—</span></div>
+        <div class="stat"><span class="key">Current spec verdict</span><span class="value" id="length-current">—</span></div>
+        <div class="stat"><span class="key">2019 edition proposal</span><span class="value" id="length-legacy">—</span></div>
+      </div>
+      <div class="sim-note">Click the bits to set and clear <code>11</code> in the two lowest bits. If you also set bits [4:2] all to 1, the current spec says “reserved,” while the old proposal branches into 48, 64, or 80+ bits depending on bits [6:5] and [14:12]. Notice that all the bits needed to determine the length are clustered at the bottom.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="opcode-map">
+    <h2>The Major Opcode Map and Custom Space</h2>
+    <p>The low 7 bits of a 32-bit instruction are the <span class="term">major opcode</span><span class="english">(inst[6:0])</span>. Since the two lowest bits are always <code>11</code>, only the remaining 5 bits actually select anything: 32 slots. The spec arranges these 32 slots into a 4×8 table with bits [6:5] as rows and bits [4:2] as columns. This table is the map of the RISC-V encoding space.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 200" role="img" aria-label="Diagram dividing the opcode field of a 32-bit instruction into three parts">
+        <g style="font-family:var(--mono)">
+          <text x="30" y="30" class="t-faint">31</text><text x="520" y="30" text-anchor="end" class="t-faint">7</text>
+          <text x="560" y="30" text-anchor="middle" class="t-faint">6 5</text><text x="660" y="30" text-anchor="middle" class="t-faint">4 3 2</text><text x="760" y="30" text-anchor="middle" class="t-faint">1 0</text>
+        </g>
+        <rect x="20" y="40" width="510" height="50" rx="6" class="f-surface"/>
+        <text x="275" y="70" text-anchor="middle" class="t-dim">Other fields (rd · funct3 · rs1 · rs2 · funct7 · immediate …)</text>
+        <rect x="530" y="40" width="60" height="50" rx="6" class="f-violet-soft"/><text x="560" y="70" text-anchor="middle" class="t-mono t-bold">01</text>
+        <rect x="590" y="40" width="140" height="50" rx="6" class="f-gold-soft"/><text x="660" y="70" text-anchor="middle" class="t-mono t-bold">100</text>
+        <rect x="730" y="40" width="60" height="50" rx="6" class="f-accent"/><text x="760" y="70" text-anchor="middle" class="t-on-accent" style="font-family:var(--mono)">11</text>
+        <path d="M530 100 v8 h260 v-8" class="s-accent"/>
+        <text x="660" y="128" text-anchor="middle" class="t-accent">opcode = 0110011 (0x33) → OP</text>
+        <text x="560" y="160" text-anchor="middle" class="t-violet">row inst[6:5]</text>
+        <text x="660" y="180" text-anchor="middle" class="t-gold">column inst[4:2]</text>
+        <text x="760" y="160" text-anchor="middle" class="t-accent">32-bit marker</text>
+        <text x="275" y="128" text-anchor="middle" class="t-faint">e.g. add a0, a1, a2 = 0x00c58533</text>
+      </svg></div>
+      <figcaption><b>Figure 2-8.</b> The three parts of the major opcode. The opcode of <code>add</code>, <code>0110011</code>, falls in row <code>01</code>, column <code>100</code>: the <b>OP</b> slot in the map below. Within a slot, funct3 and funct7 distinguish the specific operation (<a href="encoding.html">Chapter 4</a>).</figcaption>
+    </figure>
+
+    <div class="sim" id="opcode-map-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>RV Major Opcode Map (inst[1:0] = 11)</h3></div>
+      <div class="sim-pad">
+        <div class="map-scroll"><div class="opcode-map" id="opcode-map-grid"></div></div>
+        <div class="map-legend">
+          <span class="pill accent">Base I</span><span class="pill" style="background:var(--teal-soft);color:var(--teal);border-color:transparent">Standard extension</span><span class="pill gold">custom (never used by the standard)</span><span class="pill">reserved</span><span class="pill" style="background:var(--violet-soft);color:var(--violet);border-color:transparent">reserved for &gt;32-bit</span>
+        </div>
+      </div>
+      <div class="opcode-detail" id="opcode-detail"></div>
+      <div class="sim-note">Hover over or click a slot. You will see its 7-bit opcode value, the instructions that use it, and the chapter that covers them. The four gold custom-0–3 slots are the safe zone for vendor-specific extensions (X extensions). Why the rightmost column is entirely empty can be found in the length encoding of the previous section.</div>
+    </div>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“Opcodes marked as reserved should be avoided for custom instruction-set extensions as they might be used by future standard extensions. Major opcodes marked as custom-0 through custom-3 will be avoided by future standard extensions and are recommended for use by custom instruction-set extensions within the base 32-bit instruction format.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Volume I, RV32/64G Instruction Set Listings</a> — Table 1 of that chapter is the source of the map above.</p></div>
+    <p>Four custom slots may sound small, but each slot is 1/128 of the 32-bit instruction space. Using funct3 and funct7 freely, you can fit thousands of instructions into a single slot. In practice, a number of companies place instructions for AI acceleration, DSP, or security in custom space and ship them under an <code>X</code> name. Because the standard never encroaches on that space, the same chip can run standard RISC-V software unchanged while also using its own instructions.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="toolchain">
+    <h2>Where the Names Are Used: Compilers, ELF, and misa</h2>
+    <p>An ISA string is more than a label for documentation. A compiler takes the string through its <code>-march</code> option to decide <b>which instructions it may generate</b>, and uses its companion <code>-mabi</code> to choose the calling convention (<a href="abi.html">Chapter 7</a>). The expanded ISA string is recorded in the resulting object file, and the linker rejects files that do not match. At run time, the hardware reports the single-letter extensions it has through the <code>misa</code> CSR.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Flow of an ISA string through the compiler, object file, linker, and hardware misa">
+        <defs><marker id="toolchain-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="20" y="30" width="250" height="80" rx="12" class="f-elev"/>
+        <text x="145" y="56" text-anchor="middle" class="t t-bold">Compile command</text>
+        <text x="145" y="80" text-anchor="middle" class="t-mono" style="font-size:12.5px">gcc -march=rv64gc_zba</text>
+        <text x="145" y="98" text-anchor="middle" class="t-mono" style="font-size:12.5px">    -mabi=lp64d  x.c</text>
+        <path d="M272 70 H318" class="s-accent flow-dash" marker-end="url(#toolchain-arrow)"/>
+        <rect x="322" y="30" width="200" height="80" rx="12" class="f-accent-soft"/>
+        <text x="422" y="56" text-anchor="middle" class="t t-bold">Code generation</text>
+        <text x="422" y="78" text-anchor="middle" class="t-dim">Zba → may use sh1add</text>
+        <text x="422" y="96" text-anchor="middle" class="t-dim">C → mix in 16-bit instrs</text>
+        <path d="M524 70 H570" class="s-accent flow-dash" marker-end="url(#toolchain-arrow)"/>
+        <rect x="574" y="30" width="266" height="80" rx="12" class="f-elev"/>
+        <text x="707" y="56" text-anchor="middle" class="t t-bold">x.o · .riscv.attributes</text>
+        <text x="707" y="78" text-anchor="middle" class="t-mono" style="font-size:11px">Tag_RISCV_arch = "rv64i2p1_m2p0_a2p1_</text>
+        <text x="707" y="96" text-anchor="middle" class="t-mono" style="font-size:11px">f2p2_d2p2_c2p0_zicsr2p0_…_zba1p0"</text>
+        <path d="M707 112 V150" class="s-accent flow-dash" marker-end="url(#toolchain-arrow)"/>
+        <rect x="574" y="154" width="266" height="70" rx="12" class="f-gold-soft"/>
+        <text x="707" y="180" text-anchor="middle" class="t t-bold">Linker</text>
+        <text x="707" y="202" text-anchor="middle" class="t-dim">Merges ISAs as a union;</text>
+        <text x="707" y="218" text-anchor="middle" class="t-dim">ABI/stack-align mismatch = error</text>
+        <path d="M572 189 H462" class="s-accent flow-dash" marker-end="url(#toolchain-arrow)"/>
+        <rect x="262" y="154" width="196" height="70" rx="12" class="f-elev"/>
+        <text x="360" y="182" text-anchor="middle" class="t t-bold">Executable</text>
+        <text x="360" y="204" text-anchor="middle" class="t-dim">expects an rv64gc_zba chip</text>
+        <path d="M260 189 H170" class="s-accent flow-dash" marker-end="url(#toolchain-arrow)"/>
+        <rect x="20" y="154" width="148" height="70" rx="12" class="f-violet-soft"/>
+        <text x="94" y="182" text-anchor="middle" class="t t-bold">Hardware</text>
+        <text x="94" y="204" text-anchor="middle" class="t-mono">misa CSR</text>
+        <!-- misa bits -->
+        <text x="20" y="262" class="t-dim">Low 26 bits of misa (RV64) = 0x800000000014112D: one bit per letter</text>
+        <g transform="translate(20,272)" style="font-family:var(--mono)">
+          <rect x="0" width="30" height="34" rx="4" class="f-surface"/><text x="15" y="22" text-anchor="middle" class="t-faint">Z</text>
+          <text x="40" y="22" class="t-faint">…</text>
+          <rect x="60" width="30" height="34" rx="4" class="f-violet-soft"/><text x="75" y="22" text-anchor="middle" class="t-mono">U</text>
+          <rect x="94" width="30" height="34" rx="4" class="f-surface"/><text x="109" y="22" text-anchor="middle" class="t-faint">T</text>
+          <rect x="128" width="30" height="34" rx="4" class="f-violet-soft"/><text x="143" y="22" text-anchor="middle" class="t-mono">S</text>
+          <text x="168" y="22" class="t-faint">…</text>
+          <rect x="190" width="30" height="34" rx="4" class="f-accent-soft"/><text x="205" y="22" text-anchor="middle" class="t-mono">M</text>
+          <text x="230" y="22" class="t-faint">…</text>
+          <rect x="252" width="30" height="34" rx="4" class="f-accent-soft"/><text x="267" y="22" text-anchor="middle" class="t-mono">I</text>
+          <rect x="286" width="30" height="34" rx="4" class="f-surface"/><text x="301" y="22" text-anchor="middle" class="t-faint">H</text>
+          <rect x="320" width="30" height="34" rx="4" class="f-surface"/><text x="335" y="22" text-anchor="middle" class="t-faint">G</text>
+          <rect x="354" width="30" height="34" rx="4" class="f-accent-soft"/><text x="369" y="22" text-anchor="middle" class="t-mono">F</text>
+          <rect x="388" width="30" height="34" rx="4" class="f-surface"/><text x="403" y="22" text-anchor="middle" class="t-faint">E</text>
+          <rect x="422" width="30" height="34" rx="4" class="f-accent-soft"/><text x="437" y="22" text-anchor="middle" class="t-mono">D</text>
+          <rect x="456" width="30" height="34" rx="4" class="f-accent-soft"/><text x="471" y="22" text-anchor="middle" class="t-mono">C</text>
+          <rect x="490" width="30" height="34" rx="4" class="f-surface"/><text x="505" y="22" text-anchor="middle" class="t-faint">B</text>
+          <rect x="524" width="30" height="34" rx="4" class="f-accent-soft"/><text x="539" y="22" text-anchor="middle" class="t-mono">A</text>
+          <text x="580" y="22" class="t-dim" style="font-family:var(--font)">← bit 0</text>
+          <text x="660" y="22" class="t-faint" style="font-family:var(--font)">MXL=2 (64-bit)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 2-9.</b> The journey of an ISA string. The psABI specifies that the <code>Tag_RISCV_arch</code> attribute be recorded in lower case, separated by underscores, with explicit versions and shorthands expanded. Below is the <code>misa</code> value of an RV64IMAFDC chip with S and U modes; its letter bits run from A at bit 0 to Z at bit 25. Multi-letter extensions do not appear in <code>misa</code>, so they are reported by other means such as the device tree. We look at <code>misa</code> in detail in <a href="privilege.html">Chapter 17</a>.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the psABI</strong>
+      <blockquote>“the architecture rv32g has to be presented as rv32i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zifencei2p0 in which the abbreviation g is expanded to the imafd_zicsr_zifencei combination with default versions of the standard extensions.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V ABIs Specification v1.0 — 8.11 Attributes</a></p></div>
+    <div class="callout warn"><strong>“rv64imafdc” is not the same as “rv64gc”</strong><p>Now that Zicsr and Zifencei have been split out of the base, with toolchains that follow the post-2019 spec, <code>-march=rv64imafdc</code> does not include <code>fence.i</code> (CSR instructions are still available, since F implies Zicsr). G includes both by definition, so general-purpose Linux code usually uses <code>rv64gc</code>. Recent GCC and LLVM also accept profile names directly, as in <code>-march=rva23u64</code>.</p></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Scenario</th><th>Typical -march / -mabi</th></tr></thead>
+      <tbody>
+        <tr><td>Small MCU (multiply, compressed)</td><td><code>-march=rv32imc -mabi=ilp32</code></td></tr>
+        <tr><td>Tiny E core</td><td><code>-march=rv32ec -mabi=ilp32e</code></td></tr>
+        <tr><td>MCU with a single-precision FPU</td><td><code>-march=rv32imafc -mabi=ilp32f</code></td></tr>
+        <tr><td>64-bit Linux (traditional baseline)</td><td><code>-march=rv64gc -mabi=lp64d</code></td></tr>
+        <tr><td>RVA23 Linux distribution</td><td><code>-march=rva23u64 -mabi=lp64d</code> (toolchains that know profile names)</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>A RISC-V ISA = <b>one base</b> (RV32I, RV64I, RV32E, RV64E) + <b>optional extensions</b>. The base and ratified extensions do not change over time; new features are layered on as new extensions. The RV128I sketch has been dropped from the current manual.</li>
+      <li>The canonical order of single-letter extensions is <code>I E M A F D G Q C B P V H</code>, and <code>G</code> = <code>IMAFDZicsr_Zifencei</code>.</li>
+      <li>Multi-letter extensions are joined with underscores in the order <b>Z</b> (unprivileged) → <b>Ss/Sv</b> (supervisor) → <b>Sh</b> (hypervisor) → <b>Sm</b> (machine) → <b>X</b> (non-standard). Z extensions are ordered by category letter (<code>IMAFDQLCBKJTPVH</code>), then alphabetically within a category.</li>
+      <li>Versions are appended as <code>majorpminor</code> (e.g. <code>i2p1</code>), and <code>p0</code> may be omitted. A P that follows a versioned extension needs an underscore.</li>
+      <li>Extensions depend on one another (D→F→Zicsr, V→Zve64d→D, C+D→Zcd). Some pairs, such as Zcmp/Zcmt and Zcd, have overlapping encodings and cannot be used together.</li>
+      <li>If the two lowest bits are not <code>11</code>, the instruction is 16 bits; if they are <code>11</code> and bits [4:2] are not <code>111</code>, it is 32 bits. Bits [4:2] = 111 are reserved for longer instructions.</li>
+      <li>custom-0–3 in the major opcode map are spaces the standard has promised never to use; that is where vendor-specific X extensions go.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which of the following ISA strings follows the spec’s canonical order?</p><div class="options">
+        <button class="option">rv32imavc</button>
+        <button class="option" data-correct>rv32imacv</button>
+        <button class="option">rv32iamcv</button>
+        <button class="option">rv32icmav</button>
+      </div><div class="quiz-explanation">The single-letter order is I E M A F D G Q C B P V H, so C must come before V. The spec itself gives the example that “RV32IMACV is legal, whereas RV32IMAVC is not.”</div></div>
+      <div class="quiz-question"><p>Which is the correct expansion of <code>G</code>?</p><div class="options">
+        <button class="option">IMAFDC</button>
+        <button class="option">IMAFD</button>
+        <button class="option" data-correct>IMAFD_Zicsr_Zifencei</button>
+        <button class="option">IMAFDQ_Zicsr</button>
+      </div><div class="quiz-explanation">G is shorthand for IMAFDZicsr_Zifencei. C is not included, which is why Linux targets are commonly written “GC.”</div></div>
+      <div class="quiz-question"><p>Which lists several Z extensions in the correct order?</p><div class="options">
+        <button class="option">zba_zicsr_zfh</button>
+        <button class="option">zicsr_zba_zfh</button>
+        <button class="option" data-correct>zicsr_zfh_zba</button>
+        <button class="option">zfh_zicsr_zba</button>
+      </div><div class="quiz-explanation">They follow the category-letter order first (I M A F D Q L C B …): zicsr (I) → zfh (F) → zba (B).</div></div>
+      <div class="quiz-question"><p>What does <code>rv32i2_p2</code> mean?</p><div class="options">
+        <button class="option">RV32I version 2.2</button>
+        <button class="option" data-correct>RV32I version 2.0 plus the P extension version 2.0</button>
+        <button class="option">RV32I version 2.0, profile 2</button>
+        <button class="option">An invalid string</button>
+      </div><div class="quiz-explanation">The underscore separates the version separator p from the P extension. Had it been <code>rv32i2p2</code>, it would mean RV32I version 2.2.</div></div>
+      <div class="quiz-question"><p>If the low bits of the first 16-bit parcel are <code>...10111</code>, how long is the instruction? (current spec)</p><div class="options">
+        <button class="option">16 bits</button>
+        <button class="option" data-correct>32 bits</button>
+        <button class="option">48 bits</button>
+        <button class="option">A reserved longer instruction</button>
+      </div><div class="quiz-explanation">The two lowest bits are 11 and bits [4:2] = 101 ≠ 111, so it is 32 bits. 0010111 is the AUIPC opcode.</div></div>
+      <div class="quiz-question"><p>Which major opcodes does the spec recommend when a company wants to add its own instructions?</p><div class="options">
+        <button class="option">Any reserved slot</button>
+        <button class="option">A spare funct3 in the OP-IMM slot</button>
+        <button class="option" data-correct>custom-0 ~ custom-3</button>
+        <button class="option">The SYSTEM slot</button>
+      </div><div class="quiz-explanation">Reserved slots may be used by future standards, and squeezing into a standard slot makes a non-conforming extension. custom-0–3 are spaces the standard has promised never to use.</div></div>
+      <div class="quiz-question"><p>Why is <code>rv32imafdc_zcmp</code> a problem?</p><div class="options">
+        <button class="option">Because Zcmp is RV64-only</button>
+        <button class="option" data-correct>Because C+D includes Zcd, and Zcmp uses the same encodings as Zcd</button>
+        <button class="option">Because there is no underscore before the Z extension</button>
+        <button class="option">Because F and D cannot be used together</button>
+      </div><div class="quiz-explanation">Zcmp (and Zcmt) reuse part of the c.fsdsp encoding, so they cannot coexist with Zcd. That is why Zcmp is mainly for embedded cores without D.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html" target="_blank" rel="noopener">Volume I — ISA Extension Naming Conventions</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I — Introduction (RISC-V ISA Overview, Base Instruction-Length Encoding)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32e.html" target="_blank" rel="noopener">Volume I — RV32E and RV64E Base Integer Instruction Sets, Version 2.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Volume I — RV32/64G Instruction Set Listings (opcode map)</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html" target="_blank" rel="noopener">Volume I — Zc* extensions (how C, Zca, Zcf, Zcd, and Zcmp relate)</a></li>
+      <li><a href="https://docs.riscv.org/reference/abi/index.html" target="_blank" rel="noopener">RISC-V ABIs Specification v1.0 — Attributes (Tag_RISCV_arch)</a></li>
+      <li><a href="https://docs.riscv.org/reference/rva23/index.html" target="_blank" rel="noopener">RVA23 Profiles</a> — the baseline for the simulator’s profile comparison</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   ISA string decoder and builder
+   Splits a string according to the spec's naming rules (naming.html), joins it back in canonical order,
+   and shows warnings by applying the representative dependency and conflict rules this tool knows.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+
+  // Top-to-bottom order in Table 1 of the spec is front-to-back order in the string
+  const SINGLE_LETTER_ORDER = ["i", "e", "m", "a", "f", "d", "g", "q", "c", "b", "p", "v", "h"];
+  // Category order that the second letter of a Z extension belongs to
+  const CATEGORY_ORDER = "imafdqlcbkjtpvh";
+  const G_EXPANSION = ["i", "m", "a", "f", "d", "zicsr", "zifencei"];
+  const NOT_FOUND = -1;
+  const UNKNOWN_CATEGORY_RANK = 99;
+  const MAXIMUM_MISSING_SHOWN = 6;
+  const DEFAULT_XLEN = 64;
+  const LEGACY_XLEN = 128;
+
+  // Descriptions of single-letter extensions
+  const SINGLE_LETTER_INFO = {
+    i: "Base integer (32 registers)", e: "Base integer (16 registers)", m: "Multiply/divide", a: "Atomic operations",
+    f: "Single-precision FP", d: "Double-precision FP", g: "Shorthand for IMAFD_Zicsr_Zifencei", q: "Quad-precision FP",
+    c: "Compressed instructions", b: "Bit manipulation", p: "Packed-SIMD (not ratified)", v: "Vector", h: "Hypervisor",
+  };
+
+  // Multi-letter extensions this tool knows (only ratified ones are included)
+  const KNOWN_MULTI_LETTER = [
+    "zicsr", "zifencei", "zicntr", "zihpm", "zihintpause", "zihintntl", "zicond", "zimop", "zicbom", "zicbop", "zicboz",
+    "zic64b", "ziccif", "ziccrse", "ziccamoa", "zicclsm", "zicfilp", "zicfiss", "zilsd",
+    "zmmul", "zaamo", "zalrsc", "zawrs", "zacas", "zabha", "zalasr", "za64rs", "za128rs", "ztso",
+    "zfh", "zfhmin", "zfa", "zfinx", "zdinx", "zhinx", "zhinxmin", "zfbfmin",
+    "zca", "zcb", "zcd", "zcf", "zcmp", "zcmt", "zce", "zcmop", "zclsd",
+    "zba", "zbb", "zbs", "zbc", "zbkb", "zbkc", "zbkx",
+    "zk", "zkn", "zkne", "zknd", "zknh", "zkr", "zks", "zksed", "zksh", "zkt",
+    "zve32x", "zve32f", "zve64x", "zve64f", "zve64d", "zvl32b", "zvl64b", "zvl128b", "zvl256b", "zvl512b", "zvl1024b",
+    "zvfh", "zvfhmin", "zvfbfmin", "zvfbfwma", "zvbb", "zvbc", "zvkb", "zvkg", "zvkned", "zvknha", "zvknhb", "zvksed", "zvksh", "zvkt",
+    "zvkn", "zvknc", "zvkng", "zvks", "zvksc", "zvksg",
+    "sstc", "sscofpmf", "ssaia", "smaia", "smstateen", "ssstateen", "smepmp", "smrnmi", "smcntrpmf", "smcdeleg", "ssccfg",
+    "svinval", "svnapot", "svpbmt", "svadu", "svade", "svbare", "sv32", "sv39", "sv48", "sv57", "supm", "ssnpm", "smnpm", "smmpm",
+  ];
+  // Names defined before the rule existed, which are allowed to end in a digit
+  const LEGACY_NUMERIC_NAMES = ["sv32", "sv39", "sv48", "sv57"];
+
+  // Versions in the current spec (preface table of v20260120 and the H chapter of the privileged spec)
+  const KNOWN_VERSIONS = {
+    i: "2p1", e: "2p0", m: "2p0", a: "2p1", f: "2p2", d: "2p2", q: "2p2", c: "2p0", b: "1p0", v: "1p0", h: "1p0",
+    zifencei: "2p0", zicsr: "2p0", zicntr: "2p0", zihintntl: "1p0", zihintpause: "2p0", zimop: "1p0", zicond: "1p0",
+    zilsd: "1p0", zmmul: "1p0", zawrs: "1p01", zacas: "1p0", zabha: "1p0", zalasr: "1p0", ztso: "1p0",
+    zfh: "1p0", zfhmin: "1p0", zfa: "1p0", zfinx: "1p0", zdinx: "1p0", zhinx: "1p0", zhinxmin: "1p0",
+    zce: "1p0", zclsd: "1p0", zbkb: "1p0", zbkc: "1p0", zbkx: "1p0", zk: "1p0", zks: "1p0",
+    zvbb: "1p0", zvbc: "1p0", zvkg: "1p0", zvkned: "1p0", zvknhb: "1p0", zvksed: "1p0", zvksh: "1p0", zvkt: "1p0",
+    zicfiss: "1p0", zicfilp: "1p0",
+  };
+
+  /*
+   * Dependency (implication) rules. Each function takes the set gathered so far and the XLEN, and returns the names that must also be added.
+   * They are functions because some rules, such as the one for C, give different results depending on which other extensions are present.
+   */
+  const IMPLICATION_RULES = {
+    g: () => G_EXPANSION,
+    m: () => ["zmmul"],
+    a: () => ["zaamo", "zalrsc"],
+    f: () => ["zicsr"],
+    d: () => ["f"],
+    q: () => ["d"],
+    b: () => ["zba", "zbb", "zbs"],
+    c: (extensionSet, xlen) => {
+      const implied = ["zca"];
+      if (extensionSet.has("f") && xlen === 32) implied.push("zcf");
+      if (extensionSet.has("d")) implied.push("zcd");
+      return implied;
+    },
+    v: () => ["zve64d", "zvl128b"],
+    zve64d: () => ["zve64f", "d"],
+    zve64f: () => ["zve32f", "zve64x"],
+    zve32f: () => ["zve32x", "f"],
+    zve64x: () => ["zve32x", "zvl64b"],
+    zve32x: () => ["zicsr", "zvl32b"],
+    zvl1024b: () => ["zvl512b"], zvl512b: () => ["zvl256b"], zvl256b: () => ["zvl128b"], zvl128b: () => ["zvl64b"], zvl64b: () => ["zvl32b"],
+    zvfh: () => ["zve32f", "zfhmin"],
+    zvfhmin: () => ["zve32f"],
+    zvbb: () => ["zvkb"],
+    zvkb: () => ["zve32x"],
+    zvkt: () => [],
+    zfh: () => ["zfhmin"],
+    zfhmin: () => ["f"],
+    zfa: () => ["f"],
+    zfbfmin: () => ["f"],
+    zfinx: () => ["zicsr"],
+    zdinx: () => ["zfinx"],
+    zhinx: () => ["zhinxmin"],
+    zhinxmin: () => ["zfinx"],
+    zcb: () => ["zca"],
+    zcf: () => ["zca", "f"],
+    zcd: () => ["zca", "d"],
+    zcmp: () => ["zca"],
+    zcmt: () => ["zca", "zicsr"],
+    zcmop: () => ["zca"],
+    zclsd: () => ["zilsd", "zca"],
+    zce: (extensionSet, xlen) => {
+      const implied = ["zca", "zcb", "zcmp", "zcmt"];
+      if (extensionSet.has("f") && xlen === 32) implied.push("zcf");
+      return implied;
+    },
+    zicntr: () => ["zicsr"],
+    zihpm: () => ["zicsr"],
+    zicfilp: () => ["zicsr"],
+    zicfiss: () => ["zicsr", "zimop", "zaamo"],
+    zacas: () => ["zaamo"],
+    zabha: () => ["zaamo"],
+    zk: () => ["zkn", "zkr", "zkt"],
+    zkn: () => ["zbkb", "zbkc", "zbkx", "zkne", "zknd", "zknh"],
+    zks: () => ["zbkb", "zbkc", "zbkx", "zksed", "zksh"],
+  };
+
+  // Instruction extensions required by each profile (names describing memory/cache properties are only noted, not checked)
+  const RVA20U64_REQUIRED = ["i", "m", "a", "f", "d", "c", "zicsr", "zicntr"];
+  const RVA22U64_REQUIRED = RVA20U64_REQUIRED.concat(["zihpm", "zihintpause", "zba", "zbb", "zbs", "zicbom", "zicbop", "zicboz", "zfhmin", "zkt"]);
+  const RVA23U64_REQUIRED = RVA22U64_REQUIRED.concat(["v", "zvfhmin", "zvbb", "zvkt", "zihintntl", "zicond", "zimop", "zcmop", "zcb", "zfa", "zawrs", "supm"]);
+  const PROFILES = [
+    { name: "RVI20U32", xlen: 32, required: ["i"], note: "RV32I only" },
+    { name: "RVI20U64", xlen: 64, required: ["i"], note: "RV64I only" },
+    { name: "RVA20U64", xlen: 64, required: RVA20U64_REQUIRED, note: "+ Ziccif·Ziccrse·Ziccamoa·Za128rs·Zicclsm properties" },
+    { name: "RVA22U64", xlen: 64, required: RVA22U64_REQUIRED, note: "+ Zic64b·Za64rs and other properties" },
+    { name: "RVA23U64", xlen: 64, required: RVA23U64_REQUIRED, note: "+ Zic64b·Za64rs and other properties" },
+  ];
+
+  const TOGGLE_NAMES = ["m", "a", "f", "d", "q", "c", "b", "v", "h", "zicsr", "zifencei", "zicntr", "zihpm", "zicond", "zba", "zbb", "zbs", "zfh", "zfa", "zcb", "zcmp", "zfinx", "zvbb", "sstc", "svnapot"];
+
+  /* ------------------------------------------------ string → structure */
+  function parseIsaString(rawText) {
+    const text = String(rawText).trim().toLowerCase();
+    const result = { xlen: null, base: null, singles: [], multis: [], versions: {}, errors: [], warnings: [], infos: [] };
+    const prefixMatch = text.match(/^rv(32|64|128)/);
+    if (!prefixMatch) {
+      result.errors.push("The string must start with rv32 or rv64.");
+      return result;
+    }
+    result.xlen = Number(prefixMatch[1]);
+    if (result.xlen === LEGACY_XLEN) {
+      result.errors.push("RV128 is not defined in the current manual (v20260120). Its sketch was removed in a recent revision.");
+    }
+    let position = prefixMatch[0].length;
+    const baseLetter = text.charAt(position);
+    if (baseLetter !== "i" && baseLetter !== "e" && baseLetter !== "g") {
+      result.errors.push("XLEN must be followed immediately by the base letter i or e (or the shorthand g).");
+      return result;
+    }
+    result.base = baseLetter === "e" ? "e" : "i";
+    let hasSeenMultiLetter = false;
+    const seenNames = new Set();
+
+    const addName = (name, version, isMultiLetter) => {
+      if (seenNames.has(name)) {
+        result.warnings.push("‘" + name + "’ appears twice.");
+        return;
+      }
+      seenNames.add(name);
+      if (version) result.versions[name] = version;
+      if (isMultiLetter) result.multis.push(name);
+      else result.singles.push(name);
+    };
+
+    // The base letter itself can carry a version (rv64i2p1)
+    position += 1;
+    const baseVersionMatch = text.slice(position).match(/^\d+(p\d+)?/);
+    if (baseLetter === "g") {
+      addName("g", null, false);
+    } else {
+      seenNames.add(result.base);
+      if (baseVersionMatch) result.versions[result.base] = baseVersionMatch[0];
+    }
+    if (baseVersionMatch) position += baseVersionMatch[0].length;
+
+    while (position < text.length) {
+      const character = text.charAt(position);
+      if (character === "_") {
+        position += 1;
+        continue;
+      }
+      if (character === "z" || character === "s" || character === "x") {
+        let endPosition = text.indexOf("_", position);
+        if (endPosition === NOT_FOUND) endPosition = text.length;
+        const token = text.slice(position, endPosition);
+        position = endPosition;
+        hasSeenMultiLetter = true;
+        let name = token;
+        let version = null;
+        if (!LEGACY_NUMERIC_NAMES.includes(token)) {
+          const versionMatch = token.match(/^(.*?[a-z])(\d+(p\d+)?)$/);
+          if (versionMatch) {
+            name = versionMatch[1];
+            version = versionMatch[2];
+          }
+        }
+        if (/[0-9]$/.test(name) && !LEGACY_NUMERIC_NAMES.includes(name)) {
+          result.errors.push("‘" + token + "’: a multi-letter extension name must end in a letter.");
+        }
+        addName(name, version, true);
+        continue;
+      }
+      if (/[a-z]/.test(character)) {
+        if (hasSeenMultiLetter) {
+          result.warnings.push("The single letter ‘" + character + "’ appears after a multi-letter extension. All single letters must be grouped at the front.");
+        }
+        position += 1;
+        const versionMatch = text.slice(position).match(/^\d+(p\d+)?/);
+        let version = null;
+        if (versionMatch) {
+          version = versionMatch[0];
+          position += version.length;
+        }
+        if (character === "i" || character === "e") {
+          result.errors.push("The base letter ‘" + character + "’ may appear only once, at the very beginning.");
+          continue;
+        }
+        if (!SINGLE_LETTER_ORDER.includes(character)) {
+          result.errors.push("‘" + character + "’ is not a single-letter extension listed in Table 1 of the spec.");
+          continue;
+        }
+        addName(character, version, false);
+        continue;
+      }
+      result.errors.push("Unknown character ‘" + character + "’.");
+      position += 1;
+    }
+    return result;
+  }
+
+  /* ------------------------------------------------ ordering rules */
+  function multiLetterGroupRank(name) {
+    if (name.startsWith("z")) return 0;
+    if (name.startsWith("sh")) return 2;
+    if (name.startsWith("sm")) return 3;
+    if (name.startsWith("s")) return 1;
+    return 4;
+  }
+  function compareMultiLetter(left, right) {
+    const groupDifference = multiLetterGroupRank(left) - multiLetterGroupRank(right);
+    if (groupDifference !== 0) return groupDifference;
+    if (left.startsWith("z") && right.startsWith("z")) {
+      const leftCategory = CATEGORY_ORDER.indexOf(left.charAt(1));
+      const rightCategory = CATEGORY_ORDER.indexOf(right.charAt(1));
+      const leftRank = leftCategory === NOT_FOUND ? UNKNOWN_CATEGORY_RANK : leftCategory;
+      const rightRank = rightCategory === NOT_FOUND ? UNKNOWN_CATEGORY_RANK : rightCategory;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+    }
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return 0;
+  }
+  function compareSingleLetter(left, right) {
+    return SINGLE_LETTER_ORDER.indexOf(left) - SINGLE_LETTER_ORDER.indexOf(right);
+  }
+  function isSameOrder(listA, listB) {
+    return listA.length === listB.length && listA.every((value, index) => value === listB[index]);
+  }
+
+  /* ------------------------------------------------ dependency expansion */
+  function expandImplications(parsed) {
+    const extensionSet = new Set([parsed.base].concat(parsed.singles, parsed.multis));
+    let hasChanged = true;
+    while (hasChanged) {
+      hasChanged = false;
+      Array.from(extensionSet).forEach((name) => {
+        const rule = IMPLICATION_RULES[name];
+        if (!rule) return;
+        rule(extensionSet, parsed.xlen).forEach((impliedName) => {
+          if (!extensionSet.has(impliedName)) {
+            extensionSet.add(impliedName);
+            hasChanged = true;
+          }
+        });
+      });
+    }
+    extensionSet.delete("g");
+    return extensionSet;
+  }
+
+  function buildName(xlen, base, singles, multis, versionFor) {
+    const versioned = (name) => name + (versionFor ? versionFor(name) : "");
+    let text = "rv" + xlen + versioned(base);
+    const singleParts = singles.map(versioned);
+    if (versionFor) {
+      // Versions blur the boundaries, so put underscores between all extensions
+      return [text].concat(singleParts, multis.map(versioned)).join("_");
+    }
+    text += singleParts.join("");
+    if (multis.length) text += "_" + multis.map(versioned).join("_");
+    return text;
+  }
+
+  /* ------------------------------------------------ checks */
+  function checkConflicts(parsed, extensionSet, messages) {
+    const has = (name) => extensionSet.has(name);
+    if (parsed.base === "e" && has("h")) messages.errors.push("The H extension requires an I base with 32 registers (RV32I/RV64I). It cannot be used with an E base.");
+    if (has("zcd") && (has("zcmp") || has("zcmt"))) messages.errors.push("Zcmp and Zcmt reuse part of the c.fsdsp encoding, so they cannot be used with Zcd (included automatically with C+D).");
+    if (parsed.xlen === 64 && parsed.multis.includes("zcf")) messages.errors.push("Zcf is RV32-only. It does not exist on RV64.");
+    if (parsed.xlen === 64 && (has("zilsd") || has("zclsd"))) messages.errors.push("Zilsd and Zclsd are RV32-only load/store-pair extensions.");
+    if (has("zclsd") && has("zcf")) messages.errors.push("Zclsd overlaps Zcf in encoding, so the two cannot be used together.");
+    if (has("f") && has("zfinx")) messages.errors.push("The Zfinx family is an alternative that interprets the same instructions as the F family using x registers. The two cannot be specified together.");
+    if (parsed.singles.includes("p")) messages.warnings.push("P (Packed-SIMD) is not yet ratified.");
+    if (parsed.singles.includes("g")) {
+      const redundant = parsed.singles.filter((name) => ["m", "a", "f", "d"].includes(name)).concat(parsed.multis.filter((name) => name === "zicsr" || name === "zifencei"));
+      if (redundant.length) messages.infos.push("G already includes " + redundant.join(", ") + ". Not wrong, but redundant.");
+    }
+    parsed.multis.forEach((name) => {
+      if (name.startsWith("x")) {
+        messages.infos.push("‘" + name + "’ is a non-standard (X) extension. The spec fixes only where the name goes, not what it contains.");
+      } else if (!KNOWN_MULTI_LETTER.includes(name)) {
+        messages.warnings.push("‘" + name + "’ is not in this tool’s list. Check for a typo.");
+      }
+    });
+  }
+
+  function computeMisaLetterBits(extensionSet, base) {
+    const letters = ["a", "b", "c", "d", "f", "h", "m", "q", "v"];
+    const codeOfA = "a".charCodeAt(0);
+    let value = 0;
+    letters.forEach((letter) => {
+      if (extensionSet.has(letter)) value |= 1 << (letter.charCodeAt(0) - codeOfA);
+    });
+    value |= 1 << (base.charCodeAt(0) - codeOfA);
+    return value >>> 0;
+  }
+
+  /* ------------------------------------------------ display */
+  const input = document.getElementById("isa-input");
+  const toggleRow = document.getElementById("isa-toggle-row");
+  const messageList = document.getElementById("isa-messages");
+  const profileGrid = document.getElementById("isa-profiles");
+  let lastParsed = null;
+
+  TOGGLE_NAMES.forEach((name) => {
+    const chip = document.createElement("button");
+    chip.className = "chip";
+    chip.dataset.name = name;
+    chip.textContent = name.length === 1 ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
+    chip.title = SINGLE_LETTER_INFO[name] || name;
+    chip.addEventListener("click", () => toggleExtension(name));
+    toggleRow.appendChild(chip);
+  });
+
+  function toggleExtension(name) {
+    const parsed = lastParsed && lastParsed.base ? lastParsed : parseIsaString("rv64i");
+    let singles = parsed.singles.slice();
+    let multis = parsed.multis.slice();
+    const isListed = singles.includes(name) || multis.includes(name);
+    const isCoveredByG = singles.includes("g") && G_EXPANSION.includes(name);
+    if (isCoveredByG && !isListed) {
+      // To turn off an extension contained in G, spell G out as individual names, then remove only the one clicked
+      singles = singles.filter((letter) => letter !== "g");
+      G_EXPANSION.forEach((item) => {
+        if (item === "i" || item === name) return;
+        const targetList = item.length === 1 ? singles : multis;
+        if (!targetList.includes(item)) targetList.push(item);
+      });
+    } else {
+      const targetList = name.length === 1 ? singles : multis;
+      const existingIndex = targetList.indexOf(name);
+      if (existingIndex === NOT_FOUND) targetList.push(name);
+      else targetList.splice(existingIndex, 1);
+    }
+    singles.sort(compareSingleLetter);
+    multis.sort(compareMultiLetter);
+    const baseText = singles.includes("g") ? "g" : parsed.base;
+    const restSingles = singles.filter((letter) => letter !== "g");
+    input.value = buildName(parsed.xlen || DEFAULT_XLEN, baseText, restSingles, multis, null);
+    update();
+  }
+
+  function renderMessages(parsed) {
+    const items = [];
+    parsed.errors.forEach((text) => items.push('<li class="error">Error · ' + text + "</li>"));
+    parsed.warnings.forEach((text) => items.push('<li class="warning">Warning · ' + text + "</li>"));
+    parsed.infos.forEach((text) => items.push('<li class="info">Note · ' + text + "</li>"));
+    if (!parsed.errors.length && !parsed.warnings.length) items.unshift('<li class="good">This ISA string follows the rules.</li>');
+    messageList.innerHTML = items.join("");
+  }
+
+  function update() {
+    const parsed = parseIsaString(input.value);
+    lastParsed = parsed;
+    const outputIds = ["isa-canonical", "isa-expanded", "isa-versioned", "isa-xlen", "isa-register-count", "isa-extension-count", "isa-misa"];
+    if (!parsed.base) {
+      outputIds.forEach((id) => { document.getElementById(id).textContent = "—"; });
+      renderMessages(parsed);
+      profileGrid.innerHTML = "";
+      toggleRow.querySelectorAll(".chip").forEach((chip) => chip.classList.remove("on", "implied"));
+      return;
+    }
+    const sortedSingles = parsed.singles.slice().sort(compareSingleLetter);
+    const sortedMultis = parsed.multis.slice().sort(compareMultiLetter);
+    const singlesWithoutG = sortedSingles.filter((letter) => letter !== "g");
+    if (!isSameOrder(parsed.singles, sortedSingles)) parsed.warnings.push("The single letters are not in canonical order (I E M A F D G Q C B P V H).");
+    if (!isSameOrder(parsed.multis, sortedMultis)) parsed.warnings.push("The multi-letter extensions are not in canonical order (Z by category → S → Sh → Sm → X, alphabetical within each group).");
+
+    const extensionSet = expandImplications(parsed);
+    checkConflicts(parsed, extensionSet, parsed);
+
+    const hasG = sortedSingles.includes("g");
+    const canonicalBase = hasG ? "g" : parsed.base;
+    document.getElementById("isa-canonical").textContent = buildName(parsed.xlen, canonicalBase, singlesWithoutG, sortedMultis, null);
+
+    const expandedSingles = SINGLE_LETTER_ORDER.filter((letter) => letter !== "i" && letter !== "e" && letter !== "g" && extensionSet.has(letter));
+    const expandedMultis = Array.from(extensionSet).filter((name) => name.length > 1).sort(compareMultiLetter);
+    document.getElementById("isa-expanded").textContent = buildName(parsed.xlen, parsed.base, expandedSingles, expandedMultis, null);
+    const versionFor = (name) => parsed.versions[name] || KNOWN_VERSIONS[name] || "";
+    document.getElementById("isa-versioned").textContent = buildName(parsed.xlen, parsed.base, expandedSingles, expandedMultis, versionFor);
+
+    document.getElementById("isa-xlen").textContent = parsed.xlen;
+    document.getElementById("isa-register-count").textContent = parsed.base === "e" ? "16 (x0–x15)" : "32 (x0–x31)";
+    document.getElementById("isa-extension-count").textContent = extensionSet.size;
+    document.getElementById("isa-misa").textContent = book.toHex(computeMisaLetterBits(extensionSet, parsed.base), 28);
+
+    renderMessages(parsed);
+
+    profileGrid.innerHTML = PROFILES.map((profile) => {
+      const missing = profile.required.filter((name) => !extensionSet.has(name));
+      const isXlenMatching = parsed.xlen === profile.xlen && parsed.base === "i";
+      const isCompatible = isXlenMatching && missing.length === 0 && !parsed.errors.length;
+      let detail;
+      if (!isXlenMatching) {
+        detail = "Base is not RV" + profile.xlen + "I";
+      } else if (missing.length === 0) {
+        detail = "All instruction extensions present · " + profile.note;
+      } else {
+        const shown = missing.slice(0, MAXIMUM_MISSING_SHOWN).join(" ");
+        const remaining = missing.length > MAXIMUM_MISSING_SHOWN ? " and " + (missing.length - MAXIMUM_MISSING_SHOWN) + " more" : "";
+        detail = "Missing: " + shown + remaining;
+      }
+      return '<div class="profile-card ' + (isCompatible ? "is-compatible" : "is-incompatible") + '"><b>' + (isCompatible ? "✓ " : "· ") + profile.name + '</b><span class="missing">' + detail + "</span></div>";
+    }).join("");
+
+    toggleRow.querySelectorAll(".chip").forEach((chip) => {
+      const name = chip.dataset.name;
+      const isExplicit = parsed.singles.includes(name) || parsed.multis.includes(name);
+      chip.classList.toggle("on", isExplicit);
+      chip.classList.toggle("implied", !isExplicit && extensionSet.has(name));
+    });
+  }
+
+  document.getElementById("isa-parse-button").addEventListener("click", update);
+  input.addEventListener("input", update);
+  document.querySelectorAll("#isa-preset-row .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      input.value = chip.dataset.preset;
+      update();
+    });
+  });
+  update();
+})();
+
+/* ---------------------------------------------------------------------------
+   Instruction-length decoder: click the bits of the first 16-bit parcel to see how the length is determined.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const PARCEL_BITS = 16;
+  const LOW_TWO_BITS_MASK = 0b11;
+  const THIRTY_TWO_BIT_MARK = 0b11;
+  const BITS_FOUR_TO_TWO_ALL_ONES = 0b111;
+  const BASE_LENGTH_PARCELS_FOR_LONG = 5;
+  const RESERVED_NNN = 0b111;
+  const INITIAL_PARCEL = 0x0533;
+  const MAXIMUM_PARCELS_DRAWN = 12;
+  // Major opcode names: a table with inst[6:5] as rows and inst[4:2] as columns (Table 1 of rv-32-64g.html)
+  const MAJOR_OPCODE_NAMES = [
+    ["LOAD", "LOAD-FP", "custom-0", "MISC-MEM", "OP-IMM", "AUIPC", "OP-IMM-32", "(>32b)"],
+    ["STORE", "STORE-FP", "custom-1", "AMO", "OP", "LUI", "OP-32", "(>32b)"],
+    ["MADD", "MSUB", "NMSUB", "NMADD", "OP-FP", "OP-V", "custom-2", "(>32b)"],
+    ["BRANCH", "JALR", "reserved", "JAL", "SYSTEM", "OP-VE", "custom-3", "(>32b)"],
+  ];
+  const COMPRESSED_QUADRANT_NAMES = ["C0 (quadrant 0)", "C1 (quadrant 1)", "C2 (quadrant 2)"];
+
+  const bitRow = document.getElementById("length-bits");
+  const indexRow = document.getElementById("length-bit-index");
+  const parcelStrip = document.getElementById("length-parcels");
+  const description = document.getElementById("length-description");
+  let parcelValue = INITIAL_PARCEL;
+  const bitElements = [];
+
+  for (let bitIndex = PARCEL_BITS - 1; bitIndex >= 0; bitIndex -= 1) {
+    const element = document.createElement("span");
+    element.className = "bit";
+    element.dataset.bit = bitIndex;
+    // Leave gaps at the group boundaries used for length decoding: [15] [14:12] [11:7] [6:5] [4:2] [1:0]
+    const hasGapBefore = bitIndex === 14 || bitIndex === 11 || bitIndex === 6 || bitIndex === 4 || bitIndex === 1;
+    if (hasGapBefore) element.classList.add("gap");
+    element.addEventListener("click", () => {
+      parcelValue ^= 1 << bitIndex;
+      render();
+    });
+    bitRow.appendChild(element);
+    bitElements.push(element);
+    const label = document.createElement("span");
+    label.textContent = bitIndex;
+    if (hasGapBefore) label.classList.add("gap");
+    indexRow.appendChild(label);
+  }
+
+  function classifyCurrent(value) {
+    if (value === 0) return { parcels: 1, text: "Illegal (0)", detail: "An encoding whose bits [15:0] are all zero is an illegal instruction. If a 16-bit extension is present, it is treated as 16 bits long." };
+    const lowTwo = value & LOW_TWO_BITS_MASK;
+    if (lowTwo !== THIRTY_TWO_BIT_MARK) {
+      return { parcels: 1, text: "16-bit", detail: "The two lowest bits are " + book.toBinary(lowTwo, 2) + " ≠ 11 → 16-bit compressed instruction space " + COMPRESSED_QUADRANT_NAMES[lowTwo] + ". Executing it requires C or Zca." };
+    }
+    const bitsFourToTwo = (value >> 2) & BITS_FOUR_TO_TWO_ALL_ONES;
+    const row = (value >> 5) & 0b11;
+    if (bitsFourToTwo !== BITS_FOUR_TO_TWO_ALL_ONES) {
+      const opcode = value & 0x7f;
+      return { parcels: 2, text: "32-bit", detail: "Two lowest bits 11, bits [4:2] = " + book.toBinary(bitsFourToTwo, 3) + " ≠ 111 → 32-bit instruction. Major opcode " + book.toBinary(opcode, 7) + " = <b>" + MAJOR_OPCODE_NAMES[row][bitsFourToTwo] + "</b>." };
+    }
+    return { parcels: null, text: "Reserved (>32b)", detail: "Bits [4:0] = 11111 → in the current spec, this space is reserved for instructions longer than 32 bits (the rightmost column of the major opcode map)." };
+  }
+
+  function classifyLegacy(value) {
+    const lowTwo = value & LOW_TWO_BITS_MASK;
+    if (lowTwo !== THIRTY_TWO_BIT_MARK) return { parcels: 1, text: "16-bit" };
+    if (((value >> 2) & BITS_FOUR_TO_TWO_ALL_ONES) !== BITS_FOUR_TO_TWO_ALL_ONES) return { parcels: 2, text: "32-bit" };
+    if (((value >> 5) & 1) === 0) return { parcels: 3, text: "48-bit" };
+    if (((value >> 6) & 1) === 0) return { parcels: 4, text: "64-bit" };
+    const nnn = (value >> 12) & 0b111;
+    if (nnn === RESERVED_NNN) return { parcels: null, text: "≥192-bit reserved" };
+    const parcels = BASE_LENGTH_PARCELS_FOR_LONG + nnn;
+    return { parcels, text: (parcels * PARCEL_BITS) + "-bit" };
+  }
+
+  function drawParcels(current, legacy) {
+    const parcelCount = current.parcels !== null ? current.parcels : legacy.parcels;
+    const isUnknown = current.parcels === null;
+    let html = "";
+    const drawnCount = parcelCount === null ? 1 : Math.min(parcelCount, MAXIMUM_PARCELS_DRAWN);
+    for (let index = 0; index < drawnCount; index += 1) {
+      const kind = index === 0 ? "first" : "rest";
+      html += '<div class="parcel ' + kind + (isUnknown ? " unknown" : "") + '">parcel ' + index + "<br>+" + (index * 2) + "B</div>";
+    }
+    if (parcelCount === null) html += '<div class="parcel unknown">? …</div>';
+    parcelStrip.innerHTML = html;
+  }
+
+  function render() {
+    bitElements.forEach((element) => {
+      const bitIndex = Number(element.dataset.bit);
+      const isOn = ((parcelValue >> bitIndex) & 1) === 1;
+      element.classList.toggle("on", isOn);
+      element.textContent = isOn ? "1" : "0";
+    });
+    const current = classifyCurrent(parcelValue);
+    const legacy = classifyLegacy(parcelValue);
+    drawParcels(current, legacy);
+    document.getElementById("length-value").textContent = book.toHex(parcelValue, PARCEL_BITS);
+    document.getElementById("length-current").textContent = current.text;
+    document.getElementById("length-legacy").textContent = legacy.text;
+    let text = current.detail;
+    if (current.parcels === null) text += " Under the 2019 edition’s proposal, it would have been read as a <b>" + legacy.text + "</b> instruction (dashed parcels).";
+    description.innerHTML = text;
+  }
+
+  document.querySelectorAll("#length-presets button").forEach((button) => {
+    button.addEventListener("click", () => {
+      parcelValue = Number(button.dataset.value);
+      render();
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Major opcode map explorer
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const ROW_COUNT = 4;
+  const COLUMN_COUNT = 8;
+  const THIRTY_TWO_BIT_LOW_BITS = 0b11;
+  const INITIAL_SELECTION = { row: 1, column: 4 };
+  // kind: base | extension | custom | reserved | long
+  const CELLS = [
+    [
+      { name: "LOAD", kind: "base", users: "lb lh lw lbu lhu (RV64: ld lwu)", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "LOAD-FP", kind: "extension", users: "flw fld flq (F·D·Q), vector loads vle* (V)", chapter: "floating-point", chapterLabel: "Chapters 12 · 15" },
+      { name: "custom-0", kind: "custom", users: "Vendor-specific extensions. The standard will never use it.", chapter: null },
+      { name: "MISC-MEM", kind: "base", users: "fence, fence.tso, fence.i (Zifencei), cbo.* (CMO)", chapter: "memory-model", chapterLabel: "Chapters 11 · 16" },
+      { name: "OP-IMM", kind: "base", users: "addi slti sltiu xori ori andi slli srli srai, Zbb immediate instructions, prefetch hints", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "AUIPC", kind: "base", users: "auipc — builds a pc-relative upper address", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "OP-IMM-32", kind: "base", users: "addiw slliw srliw sraiw (RV64-only 32-bit operations)", chapter: "rv64", chapterLabel: "Chapter 6" },
+      { name: ">32b", kind: "long", users: "Bits [4:2] = 111 → reserved space for instructions longer than 32 bits", chapter: null },
+    ],
+    [
+      { name: "STORE", kind: "base", users: "sb sh sw (RV64: sd)", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "STORE-FP", kind: "extension", users: "fsw fsd fsq (F·D·Q), vector stores vse* (V)", chapter: "floating-point", chapterLabel: "Chapters 12 · 15" },
+      { name: "custom-1", kind: "custom", users: "Vendor-specific extensions. The standard will never use it.", chapter: null },
+      { name: "AMO", kind: "extension", users: "lr sc amoswap amoadd … (A), amocas (Zacas), byte/halfword AMOs (Zabha)", chapter: "atomic", chapterLabel: "Chapter 10" },
+      { name: "OP", kind: "base", users: "add sub sll slt sltu xor srl sra or and, mul div rem (M), Zba·Zbb·Zbs, czero (Zicond)", chapter: "rv32i", chapterLabel: "Chapters 5 · 9 · 14" },
+      { name: "LUI", kind: "base", users: "lui — loads a 20-bit upper immediate", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "OP-32", kind: "base", users: "addw subw sllw srlw sraw, mulw divw remw (RV64 only)", chapter: "rv64", chapterLabel: "Chapter 6" },
+      { name: ">32b", kind: "long", users: "Bits [4:2] = 111 → reserved space for instructions longer than 32 bits", chapter: null },
+    ],
+    [
+      { name: "MADD", kind: "extension", users: "fmadd.s/d/q/h — multiply-add (R4 format)", chapter: "floating-point", chapterLabel: "Chapter 12" },
+      { name: "MSUB", kind: "extension", users: "fmsub.* — multiply-subtract", chapter: "floating-point", chapterLabel: "Chapter 12" },
+      { name: "NMSUB", kind: "extension", users: "fnmsub.* — negate the product, then add", chapter: "floating-point", chapterLabel: "Chapter 12" },
+      { name: "NMADD", kind: "extension", users: "fnmadd.* — negate the result of multiply-add", chapter: "floating-point", chapterLabel: "Chapter 12" },
+      { name: "OP-FP", kind: "extension", users: "fadd fsub fmul fdiv fsqrt fcvt fmv fclass … (F·D·Q·Zfh·Zfa)", chapter: "floating-point", chapterLabel: "Chapter 12" },
+      { name: "OP-V", kind: "extension", users: "vsetvli and all vector arithmetic (V, including Zvbb·Zvbc)", chapter: "vector", chapterLabel: "Chapter 15" },
+      { name: "custom-2", kind: "custom", users: "Vendor-specific extensions. The standard will never use it. (Older editions said it was shared with RV128 use.)", chapter: null },
+      { name: ">32b", kind: "long", users: "Bits [4:2] = 111 → reserved space for instructions longer than 32 bits", chapter: null },
+    ],
+    [
+      { name: "BRANCH", kind: "base", users: "beq bne blt bge bltu bgeu", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "JALR", kind: "base", users: "jalr — register-indirect jump, ret", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "reserved", kind: "reserved", users: "Left empty for future standard extensions. Do not use for custom purposes.", chapter: null },
+      { name: "JAL", kind: "base", users: "jal — pc-relative jump and link", chapter: "rv32i", chapterLabel: "Chapter 5" },
+      { name: "SYSTEM", kind: "base", users: "ecall ebreak, csrr* (Zicsr), mret sret wfi sfence.vma (privileged), mop.* (Zimop)", chapter: "privilege", chapterLabel: "Chapters 16 · 17 · 18" },
+      { name: "OP-VE", kind: "extension", users: "vector crypto instructions vaes* vsha2* vsm3* vsm4* vghsh … (Zvk*)", chapter: "vector", chapterLabel: "Chapter 15" },
+      { name: "custom-3", kind: "custom", users: "Vendor-specific extensions. The standard will never use it. (Older editions said it was shared with RV128 use.)", chapter: null },
+      { name: ">32b", kind: "long", users: "Bits [4:2] = 111 → reserved space for instructions longer than 32 bits", chapter: null },
+    ],
+  ];
+  const KIND_LABELS = { base: "Base I", extension: "Standard extension", custom: "custom", reserved: "reserved", long: ">32-bit reserved" };
+
+  const grid = document.getElementById("opcode-map-grid");
+  const detail = document.getElementById("opcode-detail");
+  const cellButtons = [];
+
+  grid.appendChild(createAxis("[6:5] ＼ [4:2]"));
+  for (let column = 0; column < COLUMN_COUNT; column += 1) grid.appendChild(createAxis(book.toBinary(column, 3)));
+  for (let row = 0; row < ROW_COUNT; row += 1) {
+    grid.appendChild(createAxis(book.toBinary(row, 2)));
+    for (let column = 0; column < COLUMN_COUNT; column += 1) {
+      const cell = CELLS[row][column];
+      const button = document.createElement("button");
+      button.className = "opcode-cell kind-" + cell.kind;
+      button.innerHTML = cell.name + "<small>" + book.toBinary(opcodeOf(row, column), 7) + "</small>";
+      button.dataset.row = row;
+      button.dataset.column = column;
+      const select = () => showDetail(row, column);
+      button.addEventListener("mouseenter", select);
+      button.addEventListener("focus", select);
+      button.addEventListener("click", select);
+      grid.appendChild(button);
+      cellButtons.push(button);
+    }
+  }
+
+  function createAxis(text) {
+    const element = document.createElement("div");
+    element.className = "axis";
+    element.textContent = text;
+    return element;
+  }
+  function opcodeOf(row, column) {
+    return (row << 5) | (column << 2) | THIRTY_TWO_BIT_LOW_BITS;
+  }
+  function showDetail(row, column) {
+    const cell = CELLS[row][column];
+    const opcode = opcodeOf(row, column);
+    cellButtons.forEach((button) => button.classList.toggle("selected", Number(button.dataset.row) === row && Number(button.dataset.column) === column));
+    let html = "<h4>" + cell.name + "</h4>";
+    html += "<p>opcode = <code>" + book.toBinary(opcode, 7) + "</code> (" + book.toHex(opcode, 8) + ") · row " + book.toBinary(row, 2) + " · column " + book.toBinary(column, 3) + ' · <span class="pill">' + KIND_LABELS[cell.kind] + "</span></p>";
+    html += "<p>" + cell.users + "</p>";
+    if (cell.chapter) html += '<p>In this book: <a href="' + cell.chapter + '.html">' + cell.chapterLabel + "</a></p>";
+    detail.innerHTML = html;
+  }
+  showDetail(INITIAL_SELECTION.row, INITIAL_SELECTION.column);
+})();
+</script>
+</body>
+</html>

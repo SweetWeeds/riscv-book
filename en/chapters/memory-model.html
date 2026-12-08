@@ -1,0 +1,1457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11 The RVWMO Memory Model · RISC-V Book</title>
+<meta name="description" content="When, and in what order, do other harts see my writes? Learn store buffers, SC·TSO·RVWMO, the 13 preserved-program-order rules, the three axioms, FENCE encoding, litmus tests, the C/C++ mappings, and Ztso through interactive simulators.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Pretendard's ligatures turn "0x" into "0×", which makes hex numbers look like multiplication; disable them */
+  .chapter, .chapter svg text { font-variant-ligatures: none; }
+  .litmus-code { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 640px) { .litmus-code { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .litmus-code .codebox { margin: 0; font-size: 13px; padding: 12px 14px; }
+  .litmus-controls { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 12px; }
+  @media (min-width: 640px) { .litmus-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .litmus-controls select { width: 100%; }
+  .outcome-table td, .outcome-table th { text-align: center; }
+  .outcome-table td:first-child, .outcome-table th:first-child { text-align: left; font-family: var(--mono); }
+  .outcome-table .allowed { color: var(--ok); font-weight: 800; }
+  .outcome-table .forbidden { color: var(--text-faint); }
+  .outcome-table tr.interesting td { background: var(--accent-2-soft); }
+  .outcome-table th.selected-model { color: var(--accent); background: var(--accent-soft); }
+  .outcome-table td.selected-model { background: var(--accent-soft); }
+  .outcome-table tr.interesting td.selected-model { background: var(--accent-2-soft); box-shadow: inset 0 0 0 2px var(--accent-2); }
+  .witness { font-family: var(--mono); font-size: 13px; line-height: 1.7; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--canvas-bg); overflow-x: auto; white-space: pre; }
+  .fence-bits { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 640px) { .fence-bits { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .fence-bits .group-title { font-size: 13px; font-weight: 700; color: var(--text-dim); margin-bottom: 6px; }
+  .fence-bits .bit { width: 44px; }
+  .fence-word { font-family: var(--mono); font-size: 20px; font-weight: 800; color: var(--accent); }
+  .fence-mnemonic { font-family: var(--mono); font-size: 16px; font-weight: 700; }
+  .fence-diagram { margin-top: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--canvas-bg); padding: 8px; }
+</style>
+</head>
+<body data-chapter="memory-model">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 11</div>
+    <h1>The RVWMO Memory Model</h1>
+    <p class="lead">Hart 0 writes <code>x = 1</code> and then <code>y = 1</code>. If hart 1 reads 1 from <code>y</code>, must <code>x</code> also be 1? On RISC-V, <strong>no.</strong> Memory accesses to different addresses may appear reordered to another hart. The rules that say which reorderings are allowed and which are forbidden form the <strong>memory consistency model</strong>, and RISC-V's model is called <strong>RVWMO</strong> (RISC-V Weak Memory Ordering). This chapter starts from the store buffer and works through the definition of RVWMO, FENCE, litmus tests, and finally how C/C++ atomic operations are translated.</p>
+    <ul class="objectives">
+      <li>Explain why store buffers, caches, and out-of-order execution can let another hart see results in a different order.</li>
+      <li>Compare the reorderings allowed by sequential consistency (SC), TSO, and RVWMO.</li>
+      <li>Distinguish program order, global memory order, and preserved program order (PPO).</li>
+      <li>Organize the 13 PPO rules into four groups (overlapping addresses, explicit synchronization, syntactic dependencies, pipeline dependencies).</li>
+      <li>Know the three axioms: Load Value, Atomicity, and Progress.</li>
+      <li>Encode FENCE's fm, pred, and succ fields and understand what <code>fence.tso</code> means.</li>
+      <li>Predict the outcomes of the MP, SB, LB, and 2+2W litmus tests under each model, and read the C/C++ mappings.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html" target="_blank" rel="noopener">RVWMO v2.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html" target="_blank" rel="noopener">Explanatory Material</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/ztso-st-ext.html" target="_blank" rel="noopener">Ztso v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">FENCE (RV32I)</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why">
+    <h2>Why Do We Need a Memory Model?</h2>
+    <p>Viewed from a single hart, everything seems to happen in program order. Inside the hardware, though, that is not the case. For performance, almost every core uses mechanisms like these:</p>
+    <ul>
+      <li><b>Store buffer</b> — a store is not written to the cache right away; it is parked in a buffer and drained later. Meanwhile, later loads go to memory without waiting.</li>
+      <li><b>Out-of-order execution</b> — loads whose addresses are ready execute first. A load behind a load that missed in the cache can get its value earlier.</li>
+      <li><b>Caches and the interconnect</b> — writes from different cores can propagate along different paths and arrive in different orders.</li>
+    </ul>
+    <p>Within my own hart, these reorderings are hidden (I can always read back the value I just wrote). But <b>other harts</b> can observe their effects in a different order.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Because of the store buffer, a load that comes after a store reaches memory first">
+        <defs>
+          <path id="store-buffer-store-path" d="M170 110 H350"/>
+          <path id="store-buffer-drain-path" d="M520 110 H700"/>
+          <path id="store-buffer-load-path" d="M170 200 H700"/>
+          <marker id="store-buffer-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <g transform="translate(20,60)"><rect width="150" height="180" rx="14" class="f-accent-soft"/><text x="75" y="30" text-anchor="middle" class="t t-bold">Hart 0 core</text><text x="75" y="60" text-anchor="middle" class="t-mono">① sw x ← 1</text><text x="75" y="84" text-anchor="middle" class="t-mono">② lw r1 ← y</text><text x="75" y="160" text-anchor="middle" class="t-faint">Program order: ①→②</text></g>
+        <g transform="translate(350,70)">
+          <rect width="170" height="80" rx="12" class="f-gold-soft"/>
+          <text x="85" y="22" text-anchor="middle" class="t t-bold">Store buffer (FIFO)</text>
+          <rect x="16" y="34" width="44" height="34" rx="6" class="f-elev"/><rect x="64" y="34" width="44" height="34" rx="6" class="f-elev"/><rect x="112" y="34" width="44" height="34" rx="6" class="f-gold-soft blink-highlight"/>
+          <text x="134" y="56" text-anchor="middle" class="t-mono" style="font-size:11px">x=1</text>
+        </g>
+        <g transform="translate(700,50)"><rect width="140" height="200" rx="14" class="f-surface"/><text x="70" y="30" text-anchor="middle" class="t t-bold">Cache · memory</text><text x="70" y="60" text-anchor="middle" class="t-faint">seen by other harts</text><rect x="20" y="80" width="100" height="36" rx="8" class="f-elev"/><text x="70" y="103" text-anchor="middle" class="t-mono">x = 0</text><rect x="20" y="130" width="100" height="36" rx="8" class="f-elev"/><text x="70" y="153" text-anchor="middle" class="t-mono">y = 0</text></g>
+        <use href="#store-buffer-store-path" class="s-gold flow-dash" marker-end="url(#store-buffer-arrow)"/>
+        <use href="#store-buffer-drain-path" class="s-line s-dashed" marker-end="url(#store-buffer-arrow)"/>
+        <use href="#store-buffer-load-path" class="s-accent flow-dash" marker-end="url(#store-buffer-arrow)"/>
+        <text x="260" y="100" text-anchor="middle" class="t-gold" style="font-size:12.5px">① store waits in buffer</text>
+        <text x="610" y="100" text-anchor="middle" class="t-faint">drained later</text>
+        <text x="435" y="226" text-anchor="middle" class="t-accent" style="font-size:12.5px">② load: no y in buffer → straight to memory → arrives first</text>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="3s" begin="-0.5s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.4;1" calcMode="linear"><mpath href="#store-buffer-store-path"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent)"><animateMotion dur="3s" begin="-0.5s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;0.3;0.7;1" calcMode="linear"><mpath href="#store-buffer-load-path"/></animateMotion></circle>
+        <circle r="6" fill="var(--accent-2)" opacity="0.6"><animateMotion dur="3s" begin="-0.5s" repeatCount="indefinite" keyPoints="0;0;1" keyTimes="0;0.8;1" calcMode="linear"><mpath href="#store-buffer-drain-path"/></animateMotion></circle>
+        <text x="430" y="280" text-anchor="middle" class="t-dim">Seen from memory, ② happened before ① — the store→load order is reversed</text>
+      </svg></div>
+      <figcaption><b>Figure 11-1.</b> Reordering caused by the store buffer. The gold dot (the store) enters the buffer and waits a long time, while the blue dot (the load) goes straight to memory in the meantime and reads its value. Hart 0 itself cannot tell the difference, but to other harts watching the same memory, the order appears reversed.</figcaption>
+    </figure>
+
+    <p>Let's step through the animation below to see what this effect actually produces. Two harts each write 1 to their own variable and then read the other's variable. If execution were “one at a time,” as people tend to imagine, both harts reading 0 would be impossible: at least one of the writes must have finished first.</p>
+
+    <div class="sim" id="store-buffer-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>How the Store Buffer Produces r1 = r2 = 0</h3></div>
+      <div class="sim-view"><canvas id="store-buffer-canvas" aria-label="Step-by-step animation with two cores, store buffers, and shared memory"></canvas></div>
+      <div class="step-description" id="store-buffer-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Between each hart's store and load</span>
+          <div class="segmented" id="store-buffer-fence">
+            <button data-value="none" class="on">Nothing</button>
+            <button data-value="fence">fence rw,rw</button>
+          </div>
+        </div>
+        <div class="control"><span>Playback</span>
+          <div class="button-row">
+            <button class="button primary" id="store-buffer-step">Step</button>
+            <button class="button" id="store-buffer-play">Auto play</button>
+            <button class="button" id="store-buffer-reset">Reset</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Step</span><span class="value" id="store-buffer-step-count">0 / 6</span></div>
+        <div class="stat"><span class="key">r1 (hart 0)</span><span class="value" id="store-buffer-r1">?</span></div>
+        <div class="stat"><span class="key">r2 (hart 1)</span><span class="value" id="store-buffer-r2">?</span></div>
+        <div class="stat"><span class="key">Memory x, y</span><span class="value" id="store-buffer-memory">0, 0</span></div>
+      </div>
+      <div class="sim-note">With “Nothing,” running to the end gives r1 = r2 = 0, because both loads read memory while the other hart's store was still trapped in its buffer. Switch to “fence rw,rw” and the FENCE can only be passed after the earlier store has drained, so the result becomes 1, 1.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="models">
+    <h2>SC, TSO, and RVWMO</h2>
+    <p>A memory model defines “the set of results other harts may observe.” The stronger the model, the easier it is for programmers to reason about; the weaker the model, the more room the hardware has to go fast.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Intuitive models of sequential consistency, TSO, and RVWMO">
+        <defs><marker id="models-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <!-- SC -->
+        <g transform="translate(10,10)">
+          <rect width="270" height="310" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">Sequential consistency (SC)</text>
+          <rect x="30" y="50" width="90" height="44" rx="8" class="f-accent-soft"/><text x="75" y="77" text-anchor="middle" class="t">Hart 0</text>
+          <rect x="150" y="50" width="90" height="44" rx="8" class="f-violet-soft"/><text x="195" y="77" text-anchor="middle" class="t">Hart 1</text>
+          <path d="M75 96 L135 160" class="s-accent"/><path d="M195 96 L135 160" class="s-line s-dashed"/>
+          <circle cx="135" cy="164" r="8" class="f-gold"/>
+          <text x="152" y="160" class="t-faint">one at a time</text>
+          <path d="M135 172 V206" class="s-line" marker-end="url(#models-arrow)"/>
+          <rect x="45" y="210" width="180" height="44" rx="8" class="f-surface"/><text x="135" y="237" text-anchor="middle" class="t">Memory</text>
+          <text x="135" y="282" text-anchor="middle" class="t-dim">All accesses form a single line</text>
+          <text x="135" y="300" text-anchor="middle" class="t-faint">in each hart's own order</text>
+        </g>
+        <!-- TSO -->
+        <g transform="translate(295,10)">
+          <rect width="270" height="310" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">TSO (x86, Ztso)</text>
+          <rect x="30" y="50" width="90" height="44" rx="8" class="f-accent-soft"/><text x="75" y="77" text-anchor="middle" class="t">Hart 0</text>
+          <rect x="150" y="50" width="90" height="44" rx="8" class="f-violet-soft"/><text x="195" y="77" text-anchor="middle" class="t">Hart 1</text>
+          <rect x="35" y="112" width="80" height="34" rx="6" class="f-gold-soft"/><text x="75" y="134" text-anchor="middle" class="t-mono" style="font-size:11px">FIFO buffer</text>
+          <rect x="155" y="112" width="80" height="34" rx="6" class="f-gold-soft"/><text x="195" y="134" text-anchor="middle" class="t-mono" style="font-size:11px">FIFO buffer</text>
+          <path d="M75 96 V110" class="s-line"/><path d="M195 96 V110" class="s-line"/>
+          <path d="M75 148 L135 206" class="s-line" marker-end="url(#models-arrow)"/><path d="M195 148 L135 206" class="s-line" marker-end="url(#models-arrow)"/>
+          <rect x="45" y="210" width="180" height="44" rx="8" class="f-surface"/><text x="135" y="237" text-anchor="middle" class="t">Memory</text>
+          <text x="135" y="282" text-anchor="middle" class="t-dim">Only store → load can swap</text>
+          <text x="135" y="300" text-anchor="middle" class="t-faint">stores stay in order</text>
+        </g>
+        <!-- RVWMO -->
+        <g transform="translate(580,10)">
+          <rect width="270" height="310" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">RVWMO (RISC-V default)</text>
+          <rect x="30" y="50" width="90" height="44" rx="8" class="f-accent-soft"/><text x="75" y="77" text-anchor="middle" class="t">Hart 0</text>
+          <rect x="150" y="50" width="90" height="44" rx="8" class="f-violet-soft"/><text x="195" y="77" text-anchor="middle" class="t">Hart 1</text>
+          <g transform="translate(40,108)"><rect width="70" height="20" rx="5" class="f-surface"/><text x="35" y="15" text-anchor="middle" class="t-mono" style="font-size:11px">b</text><rect y="24" width="70" height="20" rx="5" class="f-surface"/><text x="35" y="39" text-anchor="middle" class="t-mono" style="font-size:11px">a</text></g>
+          <g transform="translate(160,108)"><rect width="70" height="20" rx="5" class="f-surface"/><text x="35" y="15" text-anchor="middle" class="t-mono" style="font-size:11px">d</text><rect y="24" width="70" height="20" rx="5" class="f-surface"/><text x="35" y="39" text-anchor="middle" class="t-mono" style="font-size:11px">c</text></g>
+          <path d="M75 154 L135 206" class="s-line" marker-end="url(#models-arrow)"/><path d="M195 154 L135 206" class="s-line" marker-end="url(#models-arrow)"/>
+          <rect x="45" y="210" width="180" height="44" rx="8" class="f-surface"/><text x="135" y="237" text-anchor="middle" class="t" style="font-size:12px">Memory (one global order)</text>
+          <text x="135" y="282" text-anchor="middle" class="t-dim">Any pair not bound by PPO</text>
+          <text x="135" y="300" text-anchor="middle" class="t-faint">may be reordered</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 11-2.</b> Intuitive models of the three memory models. In SC, a single switch connects the harts to memory one at a time. In TSO, each hart has a FIFO store buffer. In RVWMO, each hart may shuffle the order of its own accesses (as far as the rules allow), but all harts still agree on <b>a single global memory order</b> (multi-copy atomicity).</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Reordering of accesses to different addresses</th><th>SC</th><th>TSO / Ztso</th><th>RVWMO</th></tr></thead>
+      <tbody>
+        <tr><td>store → later load</td><td>Forbidden</td><td><b>Allowed</b> (store buffer)</td><td><b>Allowed</b></td></tr>
+        <tr><td>store → later store</td><td>Forbidden</td><td>Forbidden</td><td><b>Allowed</b></td></tr>
+        <tr><td>load → later load</td><td>Forbidden</td><td>Forbidden</td><td><b>Allowed</b></td></tr>
+        <tr><td>load → later store</td><td>Forbidden</td><td>Forbidden</td><td><b>Allowed</b> (if no dependency)</td></tr>
+        <tr><td>Reading your own store early (forwarding)</td><td>—</td><td>Allowed</td><td>Allowed</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“Under RVWMO, code running on a single hart appears to execute in order from the perspective of other memory instructions in the same hart, but memory instructions from another hart may observe the memory instructions from the first hart being executed in a different order.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html" target="_blank" rel="noopener">RVWMO Memory Consistency Model, Version 2.0</a> — this is why code shared by multiple harts must make ordering explicit with FENCE or atomic instructions.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="definitions">
+    <h2>The Skeleton of RVWMO: Program Order, Global Memory Order, and PPO</h2>
+    <p>RVWMO is defined in terms of three orders.</p>
+    <ul>
+      <li><span class="term">Program order</span> — the order in which memory operations appear in one hart's dynamic instruction stream. It is the order a simple in-order processor would execute them in.</li>
+      <li><span class="term">Global memory order</span> — a total order that lines up the memory operations of <b>all harts</b>. Each execution has exactly one.</li>
+      <li><span class="term">Preserved program order</span><span class="english">(preserved program order, PPO)</span> — the subset of program order that the global memory order <b>must respect</b>.</li>
+    </ul>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="The program orders of two harts merging into a single global memory order">
+        <defs><marker id="order-merge-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <text x="20" y="40" class="t t-bold">Hart 0</text>
+        <text x="20" y="110" class="t t-bold">Hart 1</text>
+        <rect x="100" y="18" width="130" height="36" rx="8" class="f-surface"/><text x="165" y="41" text-anchor="middle" class="t-mono">(a) x = 1</text>
+        <rect x="270" y="18" width="130" height="36" rx="8" class="f-surface"/><text x="335" y="41" text-anchor="middle" class="t-mono">(b) y = 1</text>
+        <path d="M232 36 H266" class="s-line" marker-end="url(#order-merge-arrow)"/>
+        <rect x="100" y="88" width="130" height="36" rx="8" class="f-surface"/><text x="165" y="111" text-anchor="middle" class="t-mono">(c) r1 = y</text>
+        <rect x="270" y="88" width="130" height="36" rx="8" class="f-surface"/><text x="335" y="111" text-anchor="middle" class="t-mono">(d) r2 = x</text>
+        <path d="M232 106 H266" class="s-line" marker-end="url(#order-merge-arrow)"/>
+        <text x="420" y="41" class="t-faint">program order (arrows)</text>
+        <text x="420" y="111" class="t-faint">no PPO → may interleave</text>
+        <text x="20" y="232" class="t t-bold">Global</text>
+        <text x="20" y="250" class="t t-bold" style="font-size:12px">mem. order</text>
+        <rect x="120" y="210" width="720" height="54" rx="12" fill="none" stroke="var(--border)" stroke-dasharray="6 5"/>
+        <!-- destination slots -->
+        <g class="t-faint" font-size="11"><text x="200" y="282" text-anchor="middle">1st</text><text x="370" y="282" text-anchor="middle">2nd</text><text x="540" y="282" text-anchor="middle">3rd</text><text x="710" y="282" text-anchor="middle">4th</text></g>
+        <!-- moving operations: they settle in the order b, c, d, a -->
+        <g><rect x="-65" y="-18" width="130" height="36" rx="8" class="f-accent-soft"/><text y="5" text-anchor="middle" class="t-mono">(b) y = 1</text>
+          <animateMotion dur="8s" begin="-0.01s" repeatCount="indefinite" path="M335 36 L200 237" keyPoints="0;0;1;1" keyTimes="0;0.05;0.2;1" calcMode="linear"/></g>
+        <g><rect x="-65" y="-18" width="130" height="36" rx="8" class="f-violet-soft"/><text y="5" text-anchor="middle" class="t-mono">(c) r1 = y</text>
+          <animateMotion dur="8s" begin="-0.01s" repeatCount="indefinite" path="M165 106 L370 237" keyPoints="0;0;1;1" keyTimes="0;0.25;0.4;1" calcMode="linear"/></g>
+        <g><rect x="-65" y="-18" width="130" height="36" rx="8" class="f-violet-soft"/><text y="5" text-anchor="middle" class="t-mono">(d) r2 = x</text>
+          <animateMotion dur="8s" begin="-0.01s" repeatCount="indefinite" path="M335 106 L540 237" keyPoints="0;0;1;1" keyTimes="0;0.45;0.6;1" calcMode="linear"/></g>
+        <g><rect x="-65" y="-18" width="130" height="36" rx="8" class="f-accent-soft"/><text y="5" text-anchor="middle" class="t-mono">(a) x = 1</text>
+          <animateMotion dur="8s" begin="-0.01s" repeatCount="indefinite" path="M165 36 L710 237" keyPoints="0;0;1;1" keyTimes="0;0.65;0.8;1" calcMode="linear"/></g>
+        <text x="610" y="180" class="t-gold" style="font-size:13px">Result: r1 = 1, r2 = 0</text>
+      </svg></div>
+      <figcaption><b>Figure 11-3.</b> Building a global memory order. Hart 0's (a) and (b) are stores to different addresses, and hart 1's (c) and (d) read different addresses. Since no pair is bound by PPO, RVWMO allows a global order such as (b)→(c)→(d)→(a). As a result, hart 1 sees the new value of y together with the old value of x.</figcaption>
+    </figure>
+    <p>The definition of RVWMO fits in one sentence: <b>“An execution is legal if there exists at least one global memory order that respects PPO and satisfies the three axioms (Load Value, Atomicity, Progress).”</b> So what PPO contains is exactly the list of “what does not get reordered.”</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="ppo">
+    <h2>The 13 Rules of Preserved Program Order (PPO)</h2>
+    <p>If memory operation a precedes b in program order, both access ordinary main memory (not an I/O region), and any one of the conditions below holds, then a must also precede b in the global memory order. Keep in mind that an AMO is both a load and a store.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Group</th><th>Rule</th><th>Condition (a precedes b in program order)</th></tr></thead>
+      <tbody>
+        <tr><td rowspan="3"><b>Overlapping addresses</b></td><td>1</td><td>b is a store, and a and b access overlapping addresses</td></tr>
+        <tr><td>2</td><td>a and b are both loads, there is a byte x that both read, there is no store to x between them, and a and b return values for x written by <b>different</b> memory operations</td></tr>
+        <tr><td>3</td><td>a is generated by an AMO or SC, b is a load, and b returns a value written by a</td></tr>
+        <tr><td rowspan="5"><b>Explicit synchronization</b></td><td>4</td><td>There is a FENCE that orders a before b</td></tr>
+        <tr><td>5</td><td>a has an acquire annotation</td></tr>
+        <tr><td>6</td><td>b has a release annotation</td></tr>
+        <tr><td>7</td><td>a and b both have RCsc annotations</td></tr>
+        <tr><td>8</td><td>a is paired with b (an SC paired with an LR)</td></tr>
+        <tr><td rowspan="3"><b>Syntactic dependencies</b></td><td>9</td><td>b has an <b>address dependency</b> on a</td></tr>
+        <tr><td>10</td><td>b has a <b>data dependency</b> on a</td></tr>
+        <tr><td>11</td><td>b is a store, and b has a <b>control dependency</b> on a</td></tr>
+        <tr><td rowspan="2"><b>Pipeline dependencies</b></td><td>12</td><td>b is a load, some store m between them has an address or data dependency on a, and b returns a value written by m</td></tr>
+        <tr><td>13</td><td>b is a store, and some instruction m between them has an address dependency on a</td></tr>
+      </tbody>
+    </table></div>
+    <p>The annotations in rules 5–7 come from the aq/rl bits of atomic instructions (<a href="atomic.html">Chapter 10</a>) or from the Zalasr instructions. An AMO, LR, or SC with aq or rl set carries an RCsc annotation. Rules 12 and 13 build a practical reality of real pipelines into the model: a pipeline cannot speculatively forward a value, or get past a store whose address it does not yet know.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 260" role="img" aria-label="Examples of address, data, and control dependencies">
+        <defs><marker id="dependency-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker></defs>
+        <g transform="translate(10,10)">
+          <rect width="270" height="240" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">Address dependency (rule 9)</text>
+          <text x="20" y="70" class="t-mono">lw  a0, 0(s0)</text>
+          <text x="20" y="110" class="t-mono">add a1, s1, a0</text>
+          <text x="20" y="150" class="t-mono">lw  a2, 0(a1)</text>
+          <path d="M150 74 C190 80 190 96 160 102" class="s-gold" marker-end="url(#dependency-arrow)"/>
+          <path d="M150 114 C190 120 190 136 160 142" class="s-gold" marker-end="url(#dependency-arrow)"/>
+          <text x="20" y="190" class="t-dim">a0 is used to compute</text>
+          <text x="20" y="210" class="t-dim">the next load's address</text>
+          <text x="20" y="230" class="t-faint">(pointer chasing)</text>
+        </g>
+        <g transform="translate(295,10)">
+          <rect width="270" height="240" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">Data dependency (rule 10)</text>
+          <text x="20" y="70" class="t-mono">lw   a0, 0(s0)</text>
+          <text x="20" y="110" class="t-mono">addi a0, a0, 1</text>
+          <text x="20" y="150" class="t-mono">sw   a0, 0(s1)</text>
+          <path d="M150 74 C190 80 190 96 160 102" class="s-gold" marker-end="url(#dependency-arrow)"/>
+          <path d="M150 114 C190 120 190 136 160 142" class="s-gold" marker-end="url(#dependency-arrow)"/>
+          <text x="20" y="190" class="t-dim">a0 flows into the value</text>
+          <text x="20" y="210" class="t-dim">(data) the store writes</text>
+          <text x="20" y="230" class="t-faint">(even xor a0,a0,a0 counts)</text>
+        </g>
+        <g transform="translate(580,10)">
+          <rect width="270" height="240" rx="14" class="f-elev"/>
+          <text x="135" y="28" text-anchor="middle" class="t-accent">Control dependency (rule 11)</text>
+          <text x="20" y="70" class="t-mono">lw   a0, 0(s0)</text>
+          <text x="20" y="110" class="t-mono">beqz a0, skip</text>
+          <text x="20" y="150" class="t-mono">sw   t1, 0(s1)</text>
+          <path d="M150 74 C190 80 190 96 160 102" class="s-gold" marker-end="url(#dependency-arrow)"/>
+          <path d="M150 114 C190 120 190 136 160 142" class="s-gold s-dashed" marker-end="url(#dependency-arrow)"/>
+          <text x="20" y="190" class="t-dim">Only stores past the branch</text>
+          <text x="20" y="210" class="t-dim">are guaranteed to be ordered</text>
+          <text x="20" y="230" class="t-bad" style="font-size:12px">later loads are not!</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 11-4.</b> The three syntactic dependencies. Dependencies are defined by following <b>register names</b>, not values (they are syntactic). That is why the dependency survives even a computation whose result is always 0, such as <code>xor t0, a0, a0</code>. A control dependency orders only stores; it does not stop branch prediction from executing a later load early.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="axioms">
+    <h2>The Three Axioms: Load Value, Atomicity, and Progress</h2>
+    <p>Having a global memory order that respects PPO does not mean a load may return any value it likes. Three axioms determine what a load returns, when an LR/SC pair is atomic, and whether an operation can be postponed forever.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Axiom</th><th>Statement (summary)</th></tr></thead>
+      <tbody>
+        <tr><td><b>Load Value</b></td><td>Each byte of a load returns the value of a store to that byte, chosen as follows: gather every store that ① precedes the load in global memory order or ② precedes the load <b>in program order</b>, and take the one that is latest in global memory order.</td></tr>
+        <tr><td><b>Atomicity</b></td><td>For a paired LR (r) and SC (w), if r reads the value of store s, then s precedes w, and no store to that byte from <b>another hart</b> can fall between s and w.</td></tr>
+        <tr><td><b>Progress</b></td><td>No memory operation can be preceded by an infinite number of other operations. (A written value eventually becomes visible to other harts.)</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 240" role="img" aria-label="Store-buffer forwarding permitted by the Load Value axiom">
+        <defs>
+          <marker id="load-value-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="load-value-arrow-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <text x="20" y="44" class="t t-bold">Hart 0 program</text>
+        <rect x="170" y="22" width="150" height="36" rx="8" class="f-gold-soft"/><text x="245" y="45" text-anchor="middle" class="t-mono">(a) sw x ← 1</text>
+        <rect x="350" y="22" width="150" height="36" rx="8" class="f-accent-soft"/><text x="425" y="45" text-anchor="middle" class="t-mono">(b) lw r1 ← x</text>
+        <path d="M322 40 H346" class="s-line" marker-end="url(#load-value-arrow-faint)"/>
+        <text x="20" y="164" class="t t-bold">Global mem. order</text>
+        <rect x="170" y="142" width="150" height="36" rx="8" class="f-accent-soft"/><text x="245" y="165" text-anchor="middle" class="t-mono">(b) lw → 1</text>
+        <rect x="350" y="142" width="160" height="36" rx="8" class="f-violet-soft"/><text x="430" y="165" text-anchor="middle" class="t-mono">(c) hart 1 lw x→0</text>
+        <rect x="540" y="142" width="150" height="36" rx="8" class="f-gold-soft"/><text x="615" y="165" text-anchor="middle" class="t-mono">(a) sw x ← 1</text>
+        <path d="M260 60 C300 100 560 100 610 138" class="s-line s-dashed" marker-end="url(#load-value-arrow-faint)"/>
+        <path d="M250 60 C250 90 250 110 248 138" class="s-gold flow-dash" marker-end="url(#load-value-arrow)"/>
+        <text x="40" y="108" class="t-gold" style="font-size:12.5px">1 forwarded in program order</text>
+        <text x="720" y="160" class="t-faint">← in global order,</text>
+        <text x="720" y="176" class="t-faint">the store is later</text>
+        <text x="430" y="222" text-anchor="middle" class="t-dim">Hart 0 sees its own store first (1), while at the same moment hart 1 still sees the old value (0)</text>
+      </svg></div>
+      <figcaption><b>Figure 11-5.</b> The “store earlier in program order” clause of the Load Value axiom. (b) is placed before (a) in the global order, yet it can read (a)'s value 1. This clause exists to allow <b>store-buffer forwarding</b> (store forwarding), where a load takes its value from the store buffer. The Ztso specification likewise notes that “it is the Load Value axiom that permits store-buffer forwarding under TSO.”</figcaption>
+    </figure>
+    <div class="callout deep"><strong>RVWMO is multi-copy atomic</strong><p>Having <b>a single</b> global memory order means that once a store is visible to one other hart, it is visible to all other harts in the same order (the only exception is forwarding from a hart's own store buffer). This makes it easier to reason about than non-multi-copy-atomic models such as Power or older Arm, where different harts may see stores in different orders. The specification's appendix includes an axiomatic definition of this model written in Alloy and Herd, along with an equivalent operational model.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="fence">
+    <h2>FENCE: The Instruction That Makes Ordering Explicit</h2>
+    <p>The FENCE in PPO rule 4 is part of the base integer ISA (<a href="rv32i.html">Chapter 5</a>). It makes all harts and external devices observe the operations in the <b>predecessor set</b> before the FENCE as happening before the operations in the <b>successor set</b> after it. Each set is a combination of four kinds: device input (I), device output (O), memory reads (R), and memory writes (W).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 220" role="img" aria-label="The 32-bit encoding of the FENCE instruction">
+        <g class="t-faint" font-size="11">
+          <text x="30" y="34">31</text><text x="128" y="34" text-anchor="end">28</text>
+          <text x="140" y="34">27</text><text x="190" y="34">26</text><text x="240" y="34">25</text><text x="290" y="34">24</text>
+          <text x="340" y="34">23</text><text x="390" y="34">22</text><text x="440" y="34">21</text><text x="490" y="34">20</text>
+          <text x="540" y="34">19</text><text x="616" y="34" text-anchor="end">15</text>
+          <text x="626" y="34">14</text><text x="676" y="34" text-anchor="end">12</text>
+          <text x="688" y="34">11</text><text x="752" y="34" text-anchor="end">7</text>
+          <text x="764" y="34">6</text><text x="840" y="34" text-anchor="end">0</text>
+        </g>
+        <rect x="26" y="42" width="110" height="56" class="f-violet-soft"/><text x="81" y="66" text-anchor="middle" class="t t-bold">fm</text><text x="81" y="86" text-anchor="middle" class="t-faint">mode</text>
+        <g class="t-mono">
+          <rect x="136" y="42" width="50" height="56" class="f-gold-soft"/><text x="161" y="76" text-anchor="middle" class="t t-bold">PI</text>
+          <rect x="186" y="42" width="50" height="56" class="f-gold-soft"/><text x="211" y="76" text-anchor="middle" class="t t-bold">PO</text>
+          <rect x="236" y="42" width="50" height="56" class="f-gold-soft"/><text x="261" y="76" text-anchor="middle" class="t t-bold">PR</text>
+          <rect x="286" y="42" width="50" height="56" class="f-gold-soft"/><text x="311" y="76" text-anchor="middle" class="t t-bold">PW</text>
+          <rect x="336" y="42" width="50" height="56" class="f-teal-soft"/><text x="361" y="76" text-anchor="middle" class="t t-bold">SI</text>
+          <rect x="386" y="42" width="50" height="56" class="f-teal-soft"/><text x="411" y="76" text-anchor="middle" class="t t-bold">SO</text>
+          <rect x="436" y="42" width="50" height="56" class="f-teal-soft"/><text x="461" y="76" text-anchor="middle" class="t t-bold">SR</text>
+          <rect x="486" y="42" width="50" height="56" class="f-teal-soft"/><text x="511" y="76" text-anchor="middle" class="t t-bold">SW</text>
+        </g>
+        <rect x="536" y="42" width="84" height="56" class="f-surface"/><text x="578" y="66" text-anchor="middle" class="t t-bold">rs1</text><text x="578" y="86" text-anchor="middle" class="t-faint">0 (rsvd)</text>
+        <rect x="620" y="42" width="60" height="56" class="f-surface"/><text x="650" y="66" text-anchor="middle" class="t t-bold">000</text><text x="650" y="86" text-anchor="middle" class="t-faint">funct3</text>
+        <rect x="680" y="42" width="78" height="56" class="f-surface"/><text x="719" y="66" text-anchor="middle" class="t t-bold">rd</text><text x="719" y="86" text-anchor="middle" class="t-faint">0 (rsvd)</text>
+        <rect x="758" y="42" width="86" height="56" class="f-accent-soft"/><text x="801" y="66" text-anchor="middle" class="t t-bold">0001111</text><text x="801" y="86" text-anchor="middle" class="t-faint">MISC-MEM</text>
+        <text x="236" y="122" text-anchor="middle" class="t-gold">Predecessor set (pred)</text>
+        <text x="436" y="122" text-anchor="middle" class="t-teal">Successor set (succ)</text>
+        <text x="26" y="160" class="t-mono">fence rw,rw = 0x0330000f    fence r,rw = 0x0230000f    fence rw,w = 0x0310000f</text>
+        <text x="26" y="186" class="t-mono">fence.tso   = 0x8330000f    pause      = 0x0100000f    fence iorw,iorw = 0x0ff0000f</text>
+        <text x="26" y="210" class="t-faint">fm = 0000: normal FENCE · fm = 1000 + RW,RW: FENCE.TSO · all other fm values reserved</text>
+      </svg></div>
+      <figcaption><b>Figure 11-6.</b> FENCE encoding. Bits 27–24 hold the predecessor set (I·O·R·W) and bits 23–20 the successor set. rs1 and rd are reserved for finer-grained FENCEs in the future. Base implementations treat reserved configurations as a normal FENCE with fm = 0000.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>FENCE</th><th>Reordering it prevents</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td><code>fence rw,rw</code></td><td>All earlier reads and writes → all later reads and writes</td><td>Full barrier, C++ <code>seq_cst</code> fence, Linux <code>smp_mb()</code></td></tr>
+        <tr><td><code>fence r,rw</code></td><td>Earlier reads → all later accesses</td><td><b>acquire</b> (placed after a load)</td></tr>
+        <tr><td><code>fence rw,w</code></td><td>All earlier accesses → later writes</td><td><b>release</b> (placed before a store)</td></tr>
+        <tr><td><code>fence w,w</code></td><td>Writes → writes</td><td>Linux <code>smp_wmb()</code>, writing a flag after writing data</td></tr>
+        <tr><td><code>fence r,r</code></td><td>Reads → reads</td><td>Linux <code>smp_rmb()</code>, reading data after reading a flag</td></tr>
+        <tr><td><code>fence.tso</code></td><td>Earlier reads → all later accesses, earlier writes → later writes (<b>everything except write → read</b>)</td><td>C++ <code>acq_rel</code> fence, porting TSO code</td></tr>
+        <tr><td><code>fence iorw,iorw</code></td><td>Everything, including I/O</td><td>Linux <code>mb()</code>, device drivers</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="fence-builder">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Build a FENCE</h3></div>
+      <div class="sim-pad">
+        <div class="fence-bits">
+          <div><div class="group-title">Predecessor set pred (bits 27–24)</div><div class="bit-row" id="fence-predecessor-bits"></div></div>
+          <div><div class="group-title">Successor set succ (bits 23–20)</div><div class="bit-row" id="fence-successor-bits"></div></div>
+        </div>
+        <div style="margin-top:14px; display:flex; flex-wrap:wrap; gap:8px 22px; align-items:baseline">
+          <span class="fence-mnemonic" id="fence-mnemonic">fence rw,rw</span>
+          <span class="fence-word" id="fence-word">0x0330000f</span>
+        </div>
+        <div class="bitfield" id="fence-bitfield"></div>
+        <div class="fence-diagram"><svg viewBox="0 0 640 300" id="fence-diagram-svg" role="img" aria-label="The pairs of operations a FENCE orders"></svg></div>
+      </div>
+      <div class="step-description" id="fence-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>fm (bits 31–28)</span>
+          <div class="segmented" id="fence-mode"><button data-value="0" class="on">0000 normal</button><button data-value="8">1000 TSO</button></div>
+        </div>
+        <div class="control"><span>Presets</span>
+          <div class="button-row">
+            <button class="button" data-fence-preset="0|3|3">rw,rw</button>
+            <button class="button" data-fence-preset="0|2|3">r,rw</button>
+            <button class="button" data-fence-preset="0|3|1">rw,w</button>
+            <button class="button" data-fence-preset="8|3|3">fence.tso</button>
+            <button class="button" data-fence-preset="0|1|0">pause</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-note">Click the bits to change the sets, and the arrows in the diagram below (“this earlier operation is seen before this later operation”) change accordingly. Choose <b>fence.tso</b> and check that only the write→read arrow disappears. <b>pause</b> is a FENCE with pred = W and succ = 0: Zihintpause borrows this HINT encoding, which enforces no ordering at all.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="litmus">
+    <h2>Testing the Model with Litmus Tests</h2>
+    <p>Memory models are discussed through <span class="term">litmus tests</span>: very short multi-hart programs. Each test comes with a single question: “Can this outcome occur?” The specification's appendix (Explanatory Material) also uses dozens of litmus tests to explain the subtle corners of RVWMO. Let's look at the four most famous ones. All variables start at 0.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="The MP, SB, LB, and 2+2W litmus tests">
+        <defs>
+          <marker id="litmus-figure-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <marker id="litmus-figure-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <!-- MP -->
+        <g transform="translate(5,10)">
+          <rect width="205" height="280" rx="12" class="f-elev"/>
+          <text x="102" y="24" text-anchor="middle" class="t-accent">MP</text>
+          <text x="20" y="54" class="t-faint">Hart 0</text><text x="115" y="54" class="t-faint">Hart 1</text>
+          <text x="20" y="84" class="t-mono">x = 1</text><text x="115" y="84" class="t-mono">r1 = y</text>
+          <text x="20" y="154" class="t-mono">y = 1</text><text x="115" y="154" class="t-mono">r2 = x</text>
+          <path d="M40 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/><path d="M135 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/>
+          <path d="M66 150 L112 92" class="s-bad s-dashed" marker-end="url(#litmus-figure-arrow-red)"/>
+          <text x="102" y="196" text-anchor="middle" class="t-gold">r1 = 1, r2 = 0 ?</text>
+          <text x="102" y="222" text-anchor="middle" class="t-dim">Saw the flag, but</text>
+          <text x="102" y="240" class="t-dim" text-anchor="middle">the data is stale</text>
+          <text x="102" y="266" text-anchor="middle" class="t-faint">SC ✕ · TSO ✕ · RVWMO ✓</text>
+        </g>
+        <!-- SB -->
+        <g transform="translate(220,10)">
+          <rect width="205" height="280" rx="12" class="f-elev"/>
+          <text x="102" y="24" text-anchor="middle" class="t-accent">SB</text>
+          <text x="20" y="54" class="t-faint">Hart 0</text><text x="115" y="54" class="t-faint">Hart 1</text>
+          <text x="20" y="84" class="t-mono">x = 1</text><text x="115" y="84" class="t-mono">y = 1</text>
+          <text x="20" y="154" class="t-mono">r1 = y</text><text x="115" y="154" class="t-mono">r2 = x</text>
+          <path d="M40 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/><path d="M135 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/>
+          <text x="102" y="196" text-anchor="middle" class="t-gold">r1 = 0, r2 = 0 ?</text>
+          <text x="102" y="222" text-anchor="middle" class="t-dim">Neither sees the</text>
+          <text x="102" y="240" text-anchor="middle" class="t-dim">other's write</text>
+          <text x="102" y="266" text-anchor="middle" class="t-faint">SC ✕ · TSO ✓ · RVWMO ✓</text>
+        </g>
+        <!-- LB -->
+        <g transform="translate(435,10)">
+          <rect width="205" height="280" rx="12" class="f-elev"/>
+          <text x="102" y="24" text-anchor="middle" class="t-accent">LB</text>
+          <text x="20" y="54" class="t-faint">Hart 0</text><text x="115" y="54" class="t-faint">Hart 1</text>
+          <text x="20" y="84" class="t-mono">r1 = x</text><text x="115" y="84" class="t-mono">r2 = y</text>
+          <text x="20" y="154" class="t-mono">y = 1</text><text x="115" y="154" class="t-mono">x = 1</text>
+          <path d="M40 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/><path d="M135 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/>
+          <text x="102" y="196" text-anchor="middle" class="t-gold">r1 = 1, r2 = 1 ?</text>
+          <text x="102" y="222" text-anchor="middle" class="t-dim">Both read a “future”</text>
+          <text x="102" y="240" text-anchor="middle" class="t-dim">write</text>
+          <text x="102" y="266" text-anchor="middle" class="t-faint">SC ✕ · TSO ✕ · RVWMO ✓</text>
+        </g>
+        <!-- 2+2W -->
+        <g transform="translate(650,10)">
+          <rect width="205" height="280" rx="12" class="f-elev"/>
+          <text x="102" y="24" text-anchor="middle" class="t-accent">2+2W</text>
+          <text x="20" y="54" class="t-faint">Hart 0</text><text x="115" y="54" class="t-faint">Hart 1</text>
+          <text x="20" y="84" class="t-mono">x = 1</text><text x="115" y="84" class="t-mono">y = 1</text>
+          <text x="20" y="154" class="t-mono">y = 2</text><text x="115" y="154" class="t-mono">x = 2</text>
+          <path d="M40 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/><path d="M135 92 V138" class="s-line" marker-end="url(#litmus-figure-arrow)"/>
+          <text x="102" y="196" text-anchor="middle" class="t-gold">final x = 1, y = 1 ?</text>
+          <text x="102" y="222" text-anchor="middle" class="t-dim">Each hart's first write</text>
+          <text x="102" y="240" text-anchor="middle" class="t-dim">is the one left</text>
+          <text x="102" y="266" text-anchor="middle" class="t-faint">SC ✕ · TSO ✕ · RVWMO ✓</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 11-7.</b> Four classic litmus tests (no FENCEs). Vertical arrows show program order; the red dashed line in MP marks the problematic relationship, “read the new value of y but the old value of x.” The bottom row shows whether each outcome is allowed (✓) under each model.</figcaption>
+    </figure>
+
+    <div class="sim" id="litmus-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Litmus Test Explorer</h3></div>
+      <div class="sim-pad">
+        <div class="litmus-code">
+          <div class="codebox" id="litmus-code-0" data-title="Hart 0"></div>
+          <div class="codebox" id="litmus-code-1" data-title="Hart 1"></div>
+        </div>
+        <div class="litmus-controls">
+          <label class="control"><span>Between hart 0's two operations</span><select id="litmus-option-0"></select></label>
+          <label class="control"><span>Between hart 1's two operations</span><select id="litmus-option-1"></select></label>
+        </div>
+        <div class="table-wrap"><table class="outcome-table compact" id="litmus-table"></table></div>
+        <div class="control"><span id="litmus-witness-title">Witness execution</span></div>
+        <div class="witness" id="litmus-witness"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Test</span>
+          <div class="segmented" id="litmus-test">
+            <button data-value="mp" class="on">MP</button><button data-value="sb">SB</button><button data-value="lb">LB</button><button data-value="twoPlusTwoWrites">2+2W</button>
+          </div>
+        </div>
+        <div class="control"><span>Model to show a witness for</span>
+          <div class="segmented" id="litmus-model">
+            <button data-value="sc">SC</button><button data-value="tso">TSO</button><button data-value="rvwmo" class="on">RVWMO</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Outcome of interest</span><span class="value" id="litmus-interesting">—</span></div>
+        <div class="stat"><span class="key">SC</span><span class="value" id="litmus-verdict-sc">—</span></div>
+        <div class="stat"><span class="key">TSO</span><span class="value" id="litmus-verdict-tso">—</span></div>
+        <div class="stat"><span class="key">RVWMO</span><span class="value" id="litmus-verdict-rvwmo">—</span></div>
+      </div>
+      <div class="sim-note">In MP, adding only <b>fence w,w</b> to hart 0 still leaves the outcome allowed; you also need <b>fence r,r</b> on hart 1 to forbid it. An <b>address dependency</b> on hart 1 also blocks it, but a <b>control dependency</b> cannot hold loads in order. In SB, <b>fence.tso</b> is not enough; both harts need <b>fence rw,rw</b> (or fence w,r).</div>
+    </div>
+    <div class="callout warn"><strong>What this explorer does and does not do</strong><p>For SC it explores every interleaving; for TSO it explores the full operational model with a per-hart FIFO store buffer (including forwarding; only a FENCE with W in pred and R in succ drains the buffer). For RVWMO it decides whether each hart's two operations are bound by PPO rules 1, 4–6, or 9–11, then enumerates <b>every global memory order</b> that respects those constraints and determines the load values with the Load Value axiom. These four tests contain no same-address load pairs, AMOs, or LR/SC, so rules 2, 3, 7, 8, 12, 13 and the Atomicity axiom never come into play. For more complex programs, use the official tools introduced in the specification's appendix, such as herd and rmem.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="mapping">
+    <h2>Translating Language-Level Atomics, and Ztso</h2>
+    <p>Programmers rarely write FENCEs by hand. C/C++ <code>std::atomic</code> and the Linux kernel's synchronization functions wrap the memory model for them. The specification's appendix tabulates recommended mappings from these operations to RISC-V instructions. Below are the essentials of its C/C++ table (Table 16).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>C/C++ construct</th><th>RVWMO mapping</th></tr></thead>
+      <tbody>
+        <tr><td><code>atomic_load(relaxed)</code></td><td><code>l{b|h|w|d}</code></td></tr>
+        <tr><td><code>atomic_load(acquire)</code></td><td><code>l{b|h|w|d}; fence r,rw</code></td></tr>
+        <tr><td><code>atomic_load(seq_cst)</code></td><td><code>fence rw,rw; l{b|h|w|d}; fence r,rw</code></td></tr>
+        <tr><td><code>atomic_store(relaxed)</code></td><td><code>s{b|h|w|d}</code></td></tr>
+        <tr><td><code>atomic_store(release)</code></td><td><code>fence rw,w; s{b|h|w|d}</code></td></tr>
+        <tr><td><code>atomic_store(seq_cst)</code></td><td><code>fence rw,w; s{b|h|w|d}</code></td></tr>
+        <tr><td><code>atomic_thread_fence(acquire)</code></td><td><code>fence r,rw</code></td></tr>
+        <tr><td><code>atomic_thread_fence(release)</code></td><td><code>fence rw,w</code></td></tr>
+        <tr><td><code>atomic_thread_fence(acq_rel)</code></td><td><code>fence.tso</code></td></tr>
+        <tr><td><code>atomic_thread_fence(seq_cst)</code></td><td><code>fence rw,rw</code></td></tr>
+        <tr><td><code>atomic_&lt;op&gt;(acquire / release / acq_rel / seq_cst)</code></td><td><code>amo&lt;op&gt;.{w|d}.aq / .rl / .aqrl / .aqrl</code></td></tr>
+        <tr><td><code>atomic_&lt;op&gt;(seq_cst)</code>, via LR/SC</td><td><code>loop: lr.{w|d}.aqrl; &lt;op&gt;; sc.{w|d}.rl; bnez loop</code></td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 280" role="img" aria-label="An acquire load and a release store built from FENCEs">
+        <defs>
+          <marker id="mapping-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <g transform="translate(20,10)">
+          <text x="190" y="20" text-anchor="middle" class="t-accent">acquire load = lw; fence r,rw</text>
+          <rect x="60" y="40" width="260" height="38" rx="8" class="f-accent-soft"/><text x="190" y="64" text-anchor="middle" class="t-mono">lw  a0, 0(s1)   # flag</text>
+          <rect x="40" y="92" width="300" height="12" rx="4" class="f-gold"/>
+          <text x="350" y="103" class="t-gold" style="font-size:12px">fence r,rw</text>
+          <rect x="60" y="118" width="260" height="38" rx="8" class="f-surface"/><text x="190" y="142" text-anchor="middle" class="t-mono">lw  a1, 0(s0)   # data</text>
+          <rect x="60" y="166" width="260" height="38" rx="8" class="f-surface"/><text x="190" y="190" text-anchor="middle" class="t-mono">sw  a2, 0(s2)</text>
+          <path d="M300 150 C330 140 330 100 300 84" class="s-bad" marker-end="url(#mapping-arrow-bad)"/>
+          <text x="190" y="236" text-anchor="middle" class="t-dim">Later reads and writes cannot move</text>
+          <text x="190" y="256" text-anchor="middle" class="t-dim">above the flag read</text>
+        </g>
+        <g transform="translate(440,10)">
+          <text x="190" y="20" text-anchor="middle" class="t-accent">release store = fence rw,w; sw</text>
+          <rect x="60" y="40" width="260" height="38" rx="8" class="f-surface"/><text x="190" y="64" text-anchor="middle" class="t-mono">sw  t1, 0(s0)   # data</text>
+          <rect x="60" y="88" width="260" height="38" rx="8" class="f-surface"/><text x="190" y="112" text-anchor="middle" class="t-mono">lw  t2, 0(s3)</text>
+          <rect x="40" y="140" width="300" height="12" rx="4" class="f-gold"/>
+          <text x="350" y="151" class="t-gold" style="font-size:12px">fence rw,w</text>
+          <rect x="60" y="166" width="260" height="38" rx="8" class="f-accent-soft"/><text x="190" y="190" text-anchor="middle" class="t-mono">sw  t3, 0(s1)   # flag</text>
+          <path d="M300 74 C340 90 340 160 304 178" class="s-bad" marker-end="url(#mapping-arrow-bad)"/>
+          <text x="190" y="236" text-anchor="middle" class="t-dim">Earlier reads and writes cannot move</text>
+          <text x="190" y="256" text-anchor="middle" class="t-dim">below the flag write</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 11-8.</b> Acquire and release built from FENCEs. The red arrows show the blocked directions. With Zalasr, each of these pairs shrinks to a single <code>lw.aq</code> or a single <code>sw.rl</code> (Table 17 in the specification's appendix gives these “native load-acquire/store-release” mappings).</figcaption>
+    </figure>
+    <div class="callout tip"><strong>A pitfall when mixing mappings</strong><p>The appendix's LR/SC mapping table carries an asterisked footnote. In the mapping that uses load-acquire/store-release instructions (Table 17), <code>lr.aq</code> looks sufficient for the LR of a <code>seq_cst</code> RMW, but to interoperate with code compiled using the older FENCE-based mapping (Table 16), it must be <code>lr.{w|d}.aqrl</code>. A mapping is only safe when the whole program follows the same convention.</p></div>
+
+    <h3>Ztso: The Extension That Promises TSO</h3>
+    <p>Code written for x86 or SPARC often assumes TSO and contains no FENCEs. <b>Ztso</b> (v1.0) adds no new instructions; it adds only a promise: “this implementation follows RVTSO.” The specification defines it by how it differs from RVWMO:</p>
+    <ul>
+      <li>Every load behaves as if it had an acquire-RCpc annotation.</li>
+      <li>Every store behaves as if it had a release-RCpc annotation.</li>
+      <li>Every AMO behaves as if it had both acquire-RCsc and release-RCsc annotations.</li>
+    </ul>
+    <p>As a result, every PPO rule other than rules 4–7 becomes redundant, and so does any (memory) FENCE that does not have both PW and SR set. The only reordering left is store → later load. The V extension's vector memory instructions also follow RVTSO at the instruction level, but the ordering of element accesses within a single instruction does not become any stronger.</p>
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“In spite of the fact that Ztso adds no new instructions to the ISA, code written assuming RVTSO will not run correctly on implementations not supporting Ztso.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/ztso-st-ext.html" target="_blank" rel="noopener">"Ztso" Extension for Total Store Ordering, Version 1.0</a> — so binaries compiled specifically for Ztso must say so, allowing platforms without Ztso to refuse to run them.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>Because of store buffers, out-of-order execution, and caches, other harts can see my memory accesses in a different order. A memory model defines the set of allowed outcomes.</li>
+      <li>RISC-V's default model, <b>RVWMO</b> (v2.0), is a weak model that allows all four kinds of reordering (W→R, W→W, R→R, R→W) between different addresses, but it is multi-copy atomic: there is a single global memory order.</li>
+      <li>An execution is legal if there is a global memory order that <b>respects PPO</b> and satisfies the Load Value, Atomicity, and Progress axioms.</li>
+      <li>The 13 PPO rules fall into overlapping addresses (1–3), explicit synchronization (4–8: FENCE, acquire, release, RCsc, LR/SC pairing), syntactic dependencies (9–11: address, data, control to a store), and pipeline dependencies (12–13).</li>
+      <li>FENCE is encoded as <b>fm</b>[31:28], <b>pred</b>[27:24] = PI PO PR PW, <b>succ</b>[23:20] = SI SO SR SW. <code>fence.tso</code> (fm = 1000, RW,RW) orders everything except write→read.</li>
+      <li>The problematic outcomes of MP, LB, and 2+2W are allowed only under RVWMO, while SB's 0/0 is allowed under both TSO and RVWMO. MP is prevented with fence w,w + fence r,r, and SB with fence rw,rw on both sides.</li>
+      <li>A C/C++ acquire load translates to <code>l; fence r,rw</code> and a release store to <code>fence rw,w; s</code>. <b>Ztso</b> promises TSO by giving every load and store RCpc acquire/release semantics.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which reordering is allowed even under TSO?</p><div class="options">
+        <button class="option" data-correct>store → later load (different address)</button>
+        <button class="option">store → later store</button>
+        <button class="option">load → later load</button>
+        <button class="option">load → later store</button>
+      </div><div class="quiz-explanation">TSO's only relaxation is the store→load reordering caused by the store buffer. RVWMO allows all four.</div></div>
+      <div class="quiz-question"><p>In the MP test, what is the lightest combination that forbids r1 = 1, r2 = 0 under RVWMO?</p><div class="options">
+        <button class="option">fence rw,rw on hart 0 only</button>
+        <button class="option" data-correct>fence w,w on hart 0 and fence r,r on hart 1</button>
+        <button class="option">A control dependency on hart 1</button>
+        <button class="option">Even fence.tso on both sides cannot prevent it</button>
+      </div><div class="quiz-explanation">The writer must keep the data→flag write order, and the reader must keep the flag→data read order. A control dependency cannot hold loads in order. fence.tso orders both W→W and R→R, so putting it on both sides does prevent the outcome.</div></div>
+      <div class="quiz-question"><p>When does PPO rule 11 (control dependency) guarantee ordering?</p><div class="options">
+        <button class="option">When b is a load</button>
+        <button class="option" data-correct>When b is a store</button>
+        <button class="option">When a is a store</button>
+        <button class="option">Always</button>
+      </div><div class="quiz-explanation">Only stores that depend on a branch are guaranteed to be ordered. Speculatively executing loads beyond the branch ahead of time is allowed.</div></div>
+      <div class="quiz-question"><p>Which is the correct encoding of <code>fence.tso</code>?</p><div class="options">
+        <button class="option">0x0330000f</button>
+        <button class="option" data-correct>0x8330000f</button>
+        <button class="option">0x0100000f</button>
+        <button class="option">0x0ff0000f</button>
+      </div><div class="quiz-explanation">fm = 1000, pred = RW (0011), succ = RW (0011). 0x0330000f is fence rw,rw, 0x0100000f is pause, and 0x0ff0000f is fence iorw,iorw.</div></div>
+      <div class="quiz-question"><p>Which part of RVWMO allows a hart to read a value from its own store buffer early (forwarding)?</p><div class="options">
+        <button class="option">The Progress axiom</button>
+        <button class="option">The Atomicity axiom</button>
+        <button class="option" data-correct>The “store earlier in program order” clause of the Load Value axiom</button>
+        <button class="option">PPO rule 1</button>
+      </div><div class="quiz-explanation">The Load Value axiom considers not only stores earlier in the global order but also stores from the same hart that are earlier in program order. So a load can read its own hart's store even when the load comes before that store in the global order.</div></div>
+      <div class="quiz-question"><p>What is the recommended RVWMO mapping for C/C++ <code>atomic_store(memory_order_release)</code>?</p><div class="options">
+        <button class="option"><code>sw; fence rw,w</code></button>
+        <button class="option" data-correct><code>fence rw,w; sw</code></button>
+        <button class="option"><code>fence r,rw; sw</code></button>
+        <button class="option"><code>sw; fence r,rw</code></button>
+      </div><div class="quiz-explanation">A release must make “all earlier accesses visible before this store,” so the FENCE goes before the store, with pred = RW and succ = W.</div></div>
+      <div class="quiz-question"><p>Which statement about Ztso is correct?</p><div class="options">
+        <button class="option">It adds new load/store instructions</button>
+        <button class="option">It makes it safe to ignore every FENCE</button>
+        <button class="option" data-correct>Without adding instructions, it gives every load acquire-RCpc semantics and every store release-RCpc semantics</button>
+        <button class="option">Binaries built for Ztso behave identically on chips without Ztso</button>
+      </div><div class="quiz-explanation">Ztso adds no instructions. Instead, because code that assumes TSO may misbehave on implementations without Ztso, binaries must be marked accordingly. If you need write→read ordering, you still need a FENCE.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html" target="_blank" rel="noopener">RVWMO Memory Consistency Model, Version 2.0</a> (Unprivileged ISA v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html" target="_blank" rel="noopener">RVWMO Explanatory Material</a> — litmus tests, mapping tables (Tables 12–17), and design rationale</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/ztso-st-ext.html" target="_blank" rel="noopener">"Ztso" Extension for Total Store Ordering, Version 1.0</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">RV32I Base Integer Instruction Set — Memory Ordering Instructions (FENCE)</a></li>
+      <li>Sarita V. Adve, Kourosh Gharachorloo, “Shared Memory Consistency Models: A Tutorial” (IEEE Computer, 1996) — the classic introduction to SC, TSO, and weak models</li>
+      <li>Daniel Lustig et al., the axiomatic (Alloy/herd) model from the RISC-V Memory Model Task Group — the specification appendix “Formal Memory Model Specifications”</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Store-buffer animation: shows the SB litmus test one step at a time.
+   In each step a "token" flies from its source to its destination, and then the state changes.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const TRAVEL_SECONDS = 0.9;
+  const AUTOPLAY_PAUSE_SECONDS = 0.7;
+  const UNKNOWN_VALUE = "?";
+
+  const canvasElement = document.getElementById("store-buffer-canvas");
+  const descriptionElement = document.getElementById("store-buffer-description");
+  let isFenceInserted = false;
+  let steps = [];
+  let stepIndex = 0;
+  let state = null;
+  let movingToken = null;
+  let isAutoplay = false;
+  let autoplayTimer = 0;
+
+  function createState() {
+    return { registers: [UNKNOWN_VALUE, UNKNOWN_VALUE], buffers: [[], []], memory: { x: 0, y: 0 }, currentLine: [0, 0] };
+  }
+
+  function programFor(coreIndex) {
+    const storeAddress = coreIndex === 0 ? "x" : "y";
+    const loadAddress = coreIndex === 0 ? "y" : "x";
+    const registerName = coreIndex === 0 ? "r1" : "r2";
+    const lines = ["sw " + storeAddress + " ← 1"];
+    if (isFenceInserted) lines.push("fence rw,rw");
+    lines.push("lw " + registerName + " ← " + loadAddress);
+    return lines;
+  }
+
+  // Each step: which line runs, where the token travels from and to, and what changes when it arrives
+  function buildSteps() {
+    const storeStep = (coreIndex) => {
+      const address = coreIndex === 0 ? "x" : "y";
+      return {
+        core: coreIndex, line: 0, from: "core" + coreIndex, to: "buffer" + coreIndex, label: address + "=1",
+        text: "Hart " + coreIndex + " executes <code>sw " + address + " ← 1</code>. The value goes into <b>its own store buffer</b>, not memory, so other harts cannot see it yet.",
+        apply: () => { state.buffers[coreIndex].push({ address, value: 1 }); },
+      };
+    };
+    const loadStep = (coreIndex) => {
+      const address = coreIndex === 0 ? "y" : "x";
+      const registerName = coreIndex === 0 ? "r1" : "r2";
+      return {
+        core: coreIndex, line: isFenceInserted ? 2 : 1, from: "memory-" + address, to: "core" + coreIndex, labelFunction: () => address + "=" + state.memory[address],
+        textFunction: () => "Hart " + coreIndex + " executes <code>lw " + registerName + " ← " + address + "</code>. There is no " + address + " in its own buffer, so it reads memory: <b>" + registerName + " = " + state.memory[address] + "</b>" +
+          (state.memory[address] === 0 ? " (the other hart's store is still sitting in the other hart's buffer)" : ""),
+        apply: () => { state.registers[coreIndex] = state.memory[address]; },
+      };
+    };
+    const drainStep = (coreIndex, reason) => {
+      const address = coreIndex === 0 ? "x" : "y";
+      return {
+        core: coreIndex, line: reason === "fence" ? 1 : -1, from: "buffer" + coreIndex, to: "memory-" + address, label: address + "=1",
+        text: reason === "fence"
+          ? "Hart " + coreIndex + "'s <code>fence rw,rw</code>: the earlier store (W) must become visible before the later load (R), so the buffer must be <b>drained first</b> before the fence can be passed. " + address + " = 1 is written to memory."
+          : "Hart " + coreIndex + "'s store buffer finally drains, and " + address + " = 1 is written to memory.",
+        apply: () => { state.buffers[coreIndex].shift(); state.memory[address] = 1; },
+      };
+    };
+    if (isFenceInserted) return [storeStep(0), storeStep(1), drainStep(0, "fence"), drainStep(1, "fence"), loadStep(0), loadStep(1)];
+    return [storeStep(0), storeStep(1), loadStep(0), loadStep(1), drainStep(0, "later"), drainStep(1, "later")];
+  }
+
+  function reset() {
+    state = createState();
+    steps = buildSteps();
+    stepIndex = 0;
+    movingToken = null;
+    isAutoplay = false;
+    document.getElementById("store-buffer-play").textContent = "Auto play";
+    descriptionElement.innerHTML = "Initial state: x = y = 0, and both store buffers are empty. Press <b>Step</b> to begin.";
+    updateReadouts();
+    canvas.redraw();
+  }
+
+  function startStep() {
+    if (movingToken || stepIndex >= steps.length) return;
+    const step = steps[stepIndex];
+    if (step.line >= 0) state.currentLine[step.core] = step.line;
+    const label = step.labelFunction ? step.labelFunction() : step.label;
+    descriptionElement.innerHTML = step.textFunction ? step.textFunction() : step.text;
+    movingToken = { from: step.from, to: step.to, label, progress: 0, step };
+  }
+
+  function finishStep() {
+    movingToken.step.apply();
+    movingToken = null;
+    stepIndex += 1;
+    if (stepIndex >= steps.length) {
+      const resultText = "r1 = " + state.registers[0] + ", r2 = " + state.registers[1];
+      const isBothZero = state.registers[0] === 0 && state.registers[1] === 0;
+      descriptionElement.innerHTML += "<br><b>Done: " + resultText + "</b> — " + (isBothZero
+        ? "This outcome is impossible under sequential consistency (SC). TSO and RVWMO allow it."
+        : "The FENCE made each store visible before the load, so both harts saw the other's write.");
+      isAutoplay = false;
+      document.getElementById("store-buffer-play").textContent = "Auto play";
+    }
+    updateReadouts();
+  }
+
+  function updateReadouts() {
+    document.getElementById("store-buffer-step-count").textContent = stepIndex + " / " + steps.length;
+    document.getElementById("store-buffer-r1").textContent = state.registers[0];
+    document.getElementById("store-buffer-r2").textContent = state.registers[1];
+    document.getElementById("store-buffer-memory").textContent = state.memory.x + ", " + state.memory.y;
+  }
+
+  // Compute box positions to fit the screen size
+  function layout(width, height) {
+    const margin = 14;
+    const columnWidth = (width - margin * 3) / 2;
+    const coreHeight = 96;
+    const bufferHeight = 54;
+    const memoryWidth = Math.min(320, width - margin * 2);
+    const anchors = {};
+    const boxes = {};
+    for (let coreIndex = 0; coreIndex < 2; coreIndex += 1) {
+      const boxX = margin + coreIndex * (columnWidth + margin);
+      boxes["core" + coreIndex] = { x: boxX, y: margin, width: columnWidth, height: coreHeight };
+      boxes["buffer" + coreIndex] = { x: boxX + columnWidth * 0.12, y: margin + coreHeight + 26, width: columnWidth * 0.76, height: bufferHeight };
+      anchors["core" + coreIndex] = { x: boxX + columnWidth / 2, y: margin + coreHeight - 6 };
+      anchors["buffer" + coreIndex] = { x: boxX + columnWidth / 2, y: margin + coreHeight + 26 + bufferHeight / 2 };
+    }
+    const memoryY = height - 70;
+    boxes.memory = { x: width / 2 - memoryWidth / 2, y: memoryY, width: memoryWidth, height: 56 };
+    anchors["memory-x"] = { x: width / 2 - memoryWidth / 4, y: memoryY + 28 };
+    anchors["memory-y"] = { x: width / 2 + memoryWidth / 4, y: memoryY + 28 };
+    return { boxes, anchors };
+  }
+
+  function drawBox(context, box, fill, stroke) {
+    book.roundedRectangle(context, box.x, box.y, box.width, box.height, 10);
+    context.fillStyle = fill;
+    context.fill();
+    context.lineWidth = 1.3;
+    context.strokeStyle = stroke;
+    context.stroke();
+  }
+
+  function draw(context, width, height, colors) {
+    if (!state) return;
+    const { boxes, anchors } = layout(width, height);
+    const isNarrow = width < 480;
+    const smallSize = isNarrow ? 11 : 12.5;
+    for (let coreIndex = 0; coreIndex < 2; coreIndex += 1) {
+      const coreBox = boxes["core" + coreIndex];
+      drawBox(context, coreBox, coreIndex === 0 ? colors.accentSoft : colors.violetSoft, coreIndex === 0 ? colors.accent : colors.violet);
+      book.drawText(context, "Hart " + coreIndex, coreBox.x + 10, coreBox.y + 16, { size: 13, bold: true, color: colors.text });
+      book.drawText(context, (coreIndex === 0 ? "r1" : "r2") + " = " + state.registers[coreIndex], coreBox.x + coreBox.width - 10, coreBox.y + 16, { size: 13, bold: true, mono: true, color: colors.gold, align: "right" });
+      programFor(coreIndex).forEach((line, lineIndex) => {
+        const lineY = coreBox.y + 38 + lineIndex * 18;
+        const isCurrent = movingToken ? state.currentLine[coreIndex] === lineIndex && movingToken.step.core === coreIndex : false;
+        if (isCurrent) {
+          context.fillStyle = colors.goldSoft;
+          context.fillRect(coreBox.x + 4, lineY - 9, coreBox.width - 8, 18);
+        }
+        book.drawText(context, line, coreBox.x + 12, lineY, { size: smallSize, mono: true, color: isCurrent ? colors.text : colors.dim });
+      });
+      const bufferBox = boxes["buffer" + coreIndex];
+      drawBox(context, bufferBox, colors.goldSoft, colors.gold);
+      book.drawText(context, "Store buffer", bufferBox.x + bufferBox.width / 2, bufferBox.y - 9, { size: 11.5, color: colors.dim, align: "center" });
+      const entries = state.buffers[coreIndex];
+      if (entries.length === 0) book.drawText(context, "(empty)", bufferBox.x + bufferBox.width / 2, bufferBox.y + bufferBox.height / 2, { size: smallSize, color: colors.faint, align: "center" });
+      entries.forEach((entry, entryIndex) => {
+        book.drawText(context, entry.address + " = " + entry.value, bufferBox.x + bufferBox.width / 2, bufferBox.y + bufferBox.height / 2 + entryIndex * 16, { size: 14, bold: true, mono: true, color: colors.gold, align: "center" });
+      });
+      // Path from the buffer to memory
+      context.save();
+      context.setLineDash([4, 5]);
+      context.strokeStyle = colors.border;
+      context.beginPath();
+      context.moveTo(anchors["buffer" + coreIndex].x, bufferBox.y + bufferBox.height);
+      context.lineTo(anchors[coreIndex === 0 ? "memory-x" : "memory-y"].x, boxes.memory.y);
+      context.stroke();
+      context.restore();
+    }
+    drawBox(context, boxes.memory, colors.surface, colors.border);
+    book.drawText(context, "Shared memory", boxes.memory.x + boxes.memory.width / 2, boxes.memory.y - 9, { size: 11.5, color: colors.dim, align: "center" });
+    ["x", "y"].forEach((address) => {
+      const anchor = anchors["memory-" + address];
+      book.drawText(context, address + " = " + state.memory[address], anchor.x, anchor.y, { size: 17, bold: true, mono: true, color: state.memory[address] ? colors.ok : colors.text, align: "center" });
+    });
+    if (movingToken) {
+      const fraction = book.easeInOut(Math.min(1, movingToken.progress));
+      const from = anchors[movingToken.from];
+      const to = anchors[movingToken.to];
+      const tokenX = book.linearInterpolate(from.x, to.x, fraction);
+      const tokenY = book.linearInterpolate(from.y, to.y, fraction);
+      book.roundedRectangle(context, tokenX - 28, tokenY - 12, 56, 24, 7);
+      context.fillStyle = colors.gold;
+      context.fill();
+      book.drawText(context, movingToken.label, tokenX, tokenY + 1, { size: 12.5, bold: true, mono: true, color: colors.background, align: "center" });
+    }
+  }
+
+  const canvas = book.createCanvas(canvasElement, draw, { aspectRatio: 0.42, minimumHeight: 320, maximumHeight: 350 });
+  book.animationLoop(canvasElement, (deltaSeconds) => {
+    if (movingToken) {
+      movingToken.progress += deltaSeconds / TRAVEL_SECONDS;
+      if (movingToken.progress >= 1) finishStep();
+      canvas.redraw();
+    } else if (isAutoplay) {
+      autoplayTimer -= deltaSeconds;
+      if (autoplayTimer <= 0) {
+        autoplayTimer = AUTOPLAY_PAUSE_SECONDS;
+        startStep();
+      }
+    }
+  });
+  document.getElementById("store-buffer-step").addEventListener("click", () => {
+    // If a token is still moving, finish it right away and go on to the next step
+    if (movingToken) finishStep();
+    startStep();
+    canvas.redraw();
+  });
+  document.getElementById("store-buffer-play").addEventListener("click", (event) => {
+    if (stepIndex >= steps.length) reset();
+    isAutoplay = !isAutoplay;
+    autoplayTimer = 0;
+    event.currentTarget.textContent = isAutoplay ? "Pause" : "Auto play";
+  });
+  document.getElementById("store-buffer-reset").addEventListener("click", reset);
+  book.segmented("store-buffer-fence", (value) => { isFenceInserted = value === "fence"; reset(); });
+})();
+
+/* ---------------------------------------------------------------------------
+   Build a FENCE: produces the encoding and the ordering diagram from the pred/succ bits and fm.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const SET_LETTERS = ["I", "O", "R", "W"]; // order of bits 3..0 within the nibble
+  const SET_NAMES = { I: "device input", O: "device output", R: "memory read", W: "memory write" };
+  const MISC_MEM_OPCODE = 0b0001111;
+  const FM_SHIFT = 28;
+  const PREDECESSOR_SHIFT = 24;
+  const SUCCESSOR_SHIFT = 20;
+  const TSO_FENCE_MODE = 8;
+  const READ_WRITE_SET = 0b0011;
+  const WRITE_ONLY_SET = 0b0001;
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+  let fenceMode = 0;
+  let predecessorSet = READ_WRITE_SET;
+  let successorSet = READ_WRITE_SET;
+  const predecessorRow = document.getElementById("fence-predecessor-bits");
+  const successorRow = document.getElementById("fence-successor-bits");
+  const svg = document.getElementById("fence-diagram-svg");
+
+  function buildBitRow(rowElement, prefix, isPredecessor) {
+    SET_LETTERS.forEach((letter, index) => {
+      const bitElement = document.createElement("span");
+      bitElement.className = "bit";
+      bitElement.textContent = prefix + letter;
+      bitElement.setAttribute("role", "button");
+      bitElement.setAttribute("tabindex", "0");
+      const bitMask = 1 << (3 - index);
+      const toggle = () => {
+        if (isPredecessor) predecessorSet ^= bitMask;
+        else successorSet ^= bitMask;
+        render();
+      };
+      bitElement.addEventListener("click", toggle);
+      bitElement.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } });
+      bitElement.dataset.mask = bitMask;
+      rowElement.appendChild(bitElement);
+    });
+  }
+  buildBitRow(predecessorRow, "P", true);
+  buildBitRow(successorRow, "S", false);
+
+  const setText = (set) => SET_LETTERS.filter((letter, index) => set & (1 << (3 - index))).join("").toLowerCase();
+  const hasLetter = (set, letter) => Boolean(set & (1 << (3 - SET_LETTERS.indexOf(letter))));
+
+  function classify() {
+    const isTsoMode = fenceMode === TSO_FENCE_MODE;
+    if (isTsoMode && predecessorSet === READ_WRITE_SET && successorSet === READ_WRITE_SET) {
+      return { mnemonic: "fence.tso", kind: "tso", note: "<b>FENCE.TSO</b>: orders earlier loads → all later accesses, and earlier stores → later stores. Only the earlier-store-to-later-load pair is left unordered. Implementing it by ignoring fm and treating it as fence rw,rw is also correct (because that is stronger)." };
+    }
+    if (isTsoMode) {
+      return { mnemonic: "fence " + (setText(predecessorSet) || "0") + "," + (setText(successorSet) || "0") + " (fm=1000)", kind: "reserved", note: "fm = 1000 is defined only when pred and succ are both RW. All other combinations are <b>reserved</b>, and base implementations treat them as a normal FENCE with fm = 0000." };
+    }
+    if (predecessorSet === WRITE_ONLY_SET && successorSet === 0) {
+      return { mnemonic: "pause", kind: "pause", note: "<b>PAUSE</b> (Zihintpause): pred = W, succ = 0, fm = 0, rd = rs1 = 0. Because the successor set is empty, it is a HINT that enforces no ordering; it is used in spin loops as a signal to back off briefly." };
+    }
+    if (predecessorSet === 0 || successorSet === 0) {
+      return { mnemonic: "fence " + (setText(predecessorSet) || "0") + "," + (setText(successorSet) || "0"), kind: "hint", note: "If the predecessor or successor set is empty, there are no pairs to order. The specification designates such encodings as <b>HINTs</b> (no architectural effect)." };
+    }
+    let note = "Normal FENCE: operations in the predecessor set are seen by all harts and devices as happening before operations in the successor set.";
+    if (predecessorSet === 0b0010 && successorSet === READ_WRITE_SET) note += " This combination is used for <b>acquire</b> (placed after a load).";
+    if (predecessorSet === READ_WRITE_SET && successorSet === WRITE_ONLY_SET) note += " This combination is used for <b>release</b> (placed before a store).";
+    if (predecessorSet === READ_WRITE_SET && successorSet === READ_WRITE_SET) note += " It is a <b>full barrier</b> for memory.";
+    if ((predecessorSet | successorSet) & 0b1100) note += " I/O bits are set, so device register accesses are ordered as well.";
+    return { mnemonic: "fence " + setText(predecessorSet) + "," + setText(successorSet), kind: "normal", note };
+  }
+
+  // fence.tso drops only the W→R pair. Otherwise every pair in pred × succ is ordered.
+  function isPairOrdered(earlierLetter, laterLetter, classification) {
+    if (classification.kind === "hint" || classification.kind === "pause") return false;
+    if (!hasLetter(predecessorSet, earlierLetter) || !hasLetter(successorSet, laterLetter)) return false;
+    if (classification.kind === "tso" && earlierLetter === "W" && laterLetter === "R") return false;
+    return true;
+  }
+
+  function createSvgElement(name, attributes, text) {
+    const element = document.createElementNS(SVG_NAMESPACE, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
+  function drawDiagram(classification) {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const definitions = createSvgElement("defs", {});
+    const marker = createSvgElement("marker", { id: "fence-builder-arrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto" });
+    marker.appendChild(createSvgElement("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--accent)" }));
+    definitions.appendChild(marker);
+    svg.appendChild(definitions);
+    const columnX = (index) => 20 + index * 152;
+    const boxWidth = 140;
+    const topY = 18;
+    const bottomY = 222;
+    SET_LETTERS.forEach((letter, index) => {
+      const isEarlierActive = hasLetter(predecessorSet, letter);
+      const isLaterActive = hasLetter(successorSet, letter);
+      svg.appendChild(createSvgElement("rect", { x: columnX(index), y: topY, width: boxWidth, height: 56, rx: 9, class: isEarlierActive ? "f-gold-soft" : "f-surface" }));
+      svg.appendChild(createSvgElement("text", { x: columnX(index) + boxWidth / 2, y: topY + 24, "text-anchor": "middle", class: "t-faint" }, "before FENCE"));
+      svg.appendChild(createSvgElement("text", { x: columnX(index) + boxWidth / 2, y: topY + 44, "text-anchor": "middle", class: isEarlierActive ? "t t-bold" : "t-dim" }, letter + " · " + SET_NAMES[letter]));
+      svg.appendChild(createSvgElement("rect", { x: columnX(index), y: bottomY, width: boxWidth, height: 56, rx: 9, class: isLaterActive ? "f-teal-soft" : "f-surface" }));
+      svg.appendChild(createSvgElement("text", { x: columnX(index) + boxWidth / 2, y: bottomY + 24, "text-anchor": "middle", class: "t-faint" }, "after FENCE"));
+      svg.appendChild(createSvgElement("text", { x: columnX(index) + boxWidth / 2, y: bottomY + 44, "text-anchor": "middle", class: isLaterActive ? "t t-bold" : "t-dim" }, letter + " · " + SET_NAMES[letter]));
+    });
+    svg.appendChild(createSvgElement("rect", { x: 14, y: 138, width: 606, height: 14, rx: 5, class: "f-gold" }));
+    svg.appendChild(createSvgElement("text", { x: 316, y: 130, "text-anchor": "middle", class: "t-gold" }, classification.mnemonic));
+    let pairCount = 0;
+    SET_LETTERS.forEach((earlierLetter, earlierIndex) => {
+      SET_LETTERS.forEach((laterLetter, laterIndex) => {
+        if (!isPairOrdered(earlierLetter, laterLetter, classification)) return;
+        pairCount += 1;
+        const startX = columnX(earlierIndex) + boxWidth / 2 + (laterIndex - 1.5) * 10;
+        const endX = columnX(laterIndex) + boxWidth / 2 + (earlierIndex - 1.5) * 10;
+        svg.appendChild(createSvgElement("path", { d: "M" + startX + " " + (topY + 58) + " C" + startX + " 150 " + endX + " 140 " + endX + " " + (bottomY - 4), class: "s-accent flow-dash", "stroke-width": 1.6, "marker-end": "url(#fence-builder-arrow)" }));
+      });
+    });
+    if (pairCount === 0) svg.appendChild(createSvgElement("text", { x: 316, y: 186, "text-anchor": "middle", class: "t-faint" }, "No pairs are ordered"));
+  }
+
+  function render() {
+    [...predecessorRow.children].forEach((bitElement) => bitElement.classList.toggle("on", Boolean(predecessorSet & Number(bitElement.dataset.mask))));
+    [...successorRow.children].forEach((bitElement) => bitElement.classList.toggle("on", Boolean(successorSet & Number(bitElement.dataset.mask))));
+    const word = ((fenceMode << FM_SHIFT) | (predecessorSet << PREDECESSOR_SHIFT) | (successorSet << SUCCESSOR_SHIFT) | MISC_MEM_OPCODE) >>> 0;
+    const classification = classify();
+    document.getElementById("fence-mnemonic").textContent = classification.mnemonic;
+    document.getElementById("fence-word").textContent = book.toHex(word, 32);
+    document.getElementById("fence-description").innerHTML = classification.note;
+    const fields = [
+      { name: "fm", bits: 4, value: book.toBinary(fenceMode, 4), style: "function", range: [31, 28] },
+      { name: "pred", bits: 4, value: book.toBinary(predecessorSet, 4), style: "immediate", range: [27, 24] },
+      { name: "succ", bits: 4, value: book.toBinary(successorSet, 4), style: "register", range: [23, 20] },
+      { name: "rs1", bits: 5, value: "00000", style: "plain", range: [19, 15] },
+      { name: "f3", bits: 3, value: "000", style: "plain", range: [14, 12] },
+      { name: "rd", bits: 5, value: "00000", style: "plain", range: [11, 7] },
+      { name: "opcode", bits: 7, value: "0001111", style: "opcode", range: [6, 0] },
+    ];
+    document.getElementById("fence-bitfield").innerHTML = fields.map((field) =>
+      '<div class="field ' + field.style + '" style="flex-grow:' + field.bits + '"><div class="range"><span>' + field.range[0] + "</span><span>" + field.range[1] + '</span></div><div class="name">' + field.name + '</div><div class="value">' + field.value + "</div></div>").join("");
+    drawDiagram(classification);
+  }
+
+  const modeControl = book.segmented("fence-mode", (value) => { fenceMode = Number(value); render(); });
+  document.querySelectorAll("[data-fence-preset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const parts = button.dataset.fencePreset.split("|").map(Number);
+      predecessorSet = parts[1];
+      successorSet = parts[2];
+      modeControl.set(String(parts[0]));
+    });
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   Litmus test explorer
+   - SC: enumerates every interleaving.
+   - TSO: explores every state of an operational model with a FIFO store buffer per hart.
+   - RVWMO: decides whether the two operations within a hart are bound by PPO, enumerates every
+     global memory order that respects those constraints, and determines load values with the Load Value axiom.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+
+  const LITMUS_TESTS = {
+    mp: {
+      title: "MP",
+      harts: [
+        [{ kind: "store", address: "x", value: 1, label: "a" }, { kind: "store", address: "y", value: 1, label: "b" }],
+        [{ kind: "load", address: "y", register: "r1", label: "c" }, { kind: "load", address: "x", register: "r2", label: "d" }],
+      ],
+      observed: [{ name: "r1", domain: [0, 1] }, { name: "r2", domain: [0, 1] }],
+      interesting: { r1: 1, r2: 0 },
+      defaults: ["none", "none"],
+    },
+    sb: {
+      title: "SB",
+      harts: [
+        [{ kind: "store", address: "x", value: 1, label: "a" }, { kind: "load", address: "y", register: "r1", label: "b" }],
+        [{ kind: "store", address: "y", value: 1, label: "c" }, { kind: "load", address: "x", register: "r2", label: "d" }],
+      ],
+      observed: [{ name: "r1", domain: [0, 1] }, { name: "r2", domain: [0, 1] }],
+      interesting: { r1: 0, r2: 0 },
+      defaults: ["none", "none"],
+    },
+    lb: {
+      title: "LB",
+      harts: [
+        [{ kind: "load", address: "x", register: "r1", label: "a" }, { kind: "store", address: "y", value: 1, label: "b" }],
+        [{ kind: "load", address: "y", register: "r2", label: "c" }, { kind: "store", address: "x", value: 1, label: "d" }],
+      ],
+      observed: [{ name: "r1", domain: [0, 1] }, { name: "r2", domain: [0, 1] }],
+      interesting: { r1: 1, r2: 1 },
+      defaults: ["none", "none"],
+    },
+    twoPlusTwoWrites: {
+      title: "2+2W",
+      harts: [
+        [{ kind: "store", address: "x", value: 1, label: "a" }, { kind: "store", address: "y", value: 2, label: "b" }],
+        [{ kind: "store", address: "y", value: 1, label: "c" }, { kind: "store", address: "x", value: 2, label: "d" }],
+      ],
+      observed: [{ name: "x", domain: [1, 2] }, { name: "y", domain: [1, 2] }],
+      interesting: { x: 1, y: 1 },
+      defaults: ["none", "none"],
+    },
+  };
+
+  // What can be placed between each hart's two operations. pred/succ are combinations of "R"/"W".
+  const ORDERING_OPTIONS = {
+    none: { label: "nothing" },
+    fenceRwRw: { label: "fence rw,rw", pred: "RW", succ: "RW" },
+    fenceRRw: { label: "fence r,rw", pred: "R", succ: "RW" },
+    fenceRwW: { label: "fence rw,w", pred: "RW", succ: "W" },
+    fenceWW: { label: "fence w,w", pred: "W", succ: "W" },
+    fenceRR: { label: "fence r,r", pred: "R", succ: "R" },
+    fenceWR: { label: "fence w,r", pred: "W", succ: "R" },
+    fenceTso: { label: "fence.tso", isTso: true },
+    addressDependency: { label: "address dependency (addr)", needsFirstLoad: true },
+    dataDependency: { label: "data dependency (data)", needsFirstLoad: true, needsSecondStore: true },
+    controlDependency: { label: "control dependency (ctrl)", needsFirstLoad: true },
+    acquire: { label: ".aq on the first load (Zalasr)", needsFirstLoad: true },
+    release: { label: ".rl on the second store (Zalasr)", needsSecondStore: true },
+  };
+  const ADDRESS_REGISTERS = { x: "s0", y: "s1" };
+  const LOAD_DESTINATIONS = { r1: "a0", r2: "a1" };
+  const VALUE_REGISTERS = { 1: "t1", 2: "t3" };
+  const INITIAL_MEMORY = { x: 0, y: 0 };
+
+  const kindLetter = (operation) => (operation.kind === "load" ? "R" : "W");
+
+  function optionsForHart(hartOperations) {
+    const isFirstLoad = hartOperations[0].kind === "load";
+    const isSecondStore = hartOperations[1].kind === "store";
+    return Object.keys(ORDERING_OPTIONS).filter((key) => {
+      const option = ORDERING_OPTIONS[key];
+      if (option.needsFirstLoad && !isFirstLoad) return false;
+      if (option.needsSecondStore && !isSecondStore) return false;
+      return true;
+    });
+  }
+
+  /* RVWMO: is first → second bound by a PPO rule (1, 4, 5, 6, 9, 10, 11)? */
+  function isPreservedUnderRvwmo(first, second, optionKey) {
+    const option = ORDERING_OPTIONS[optionKey];
+    if (second.kind === "store" && first.address === second.address) return true; // rule 1
+    if (option.pred && option.pred.includes(kindLetter(first)) && option.succ.includes(kindLetter(second))) return true; // rule 4
+    if (option.isTso) {
+      if (first.kind === "load") return true;
+      if (first.kind === "store" && second.kind === "store") return true;
+    }
+    if (optionKey === "acquire" || optionKey === "release") return true; // rules 5 and 6
+    if (optionKey === "addressDependency" || optionKey === "dataDependency") return true; // rules 9 and 10
+    if (optionKey === "controlDependency" && second.kind === "store") return true; // rule 11
+    return false;
+  }
+
+  /* Under TSO, the only thing that prevents store → load is a FENCE with W in pred and R in succ */
+  function drainsStoreBufferUnderTso(optionKey) {
+    const option = ORDERING_OPTIONS[optionKey];
+    return Boolean(option.pred && option.pred.includes("W") && option.succ.includes("R"));
+  }
+
+  const outcomeKey = (test, values) => test.observed.map((variable) => variable.name + "=" + values[variable.name]).join(", ");
+  function recordOutcome(test, outcomes, values, trace) {
+    const key = outcomeKey(test, values);
+    if (!outcomes.has(key)) outcomes.set(key, trace);
+  }
+
+  function enumerateSequential(test) {
+    const outcomes = new Map();
+    function explore(positions, memory, registers, trace) {
+      let isFinished = true;
+      test.harts.forEach((operations, hartIndex) => {
+        const position = positions[hartIndex];
+        if (position >= operations.length) return;
+        isFinished = false;
+        const operation = operations[position];
+        const nextPositions = positions.slice();
+        nextPositions[hartIndex] += 1;
+        const nextMemory = Object.assign({}, memory);
+        const nextRegisters = Object.assign({}, registers);
+        let event;
+        if (operation.kind === "store") {
+          nextMemory[operation.address] = operation.value;
+          event = "hart " + hartIndex + "  (" + operation.label + ") " + operation.address + " = " + operation.value + "  → memory";
+        } else {
+          nextRegisters[operation.register] = memory[operation.address];
+          event = "hart " + hartIndex + "  (" + operation.label + ") " + operation.register + " = " + operation.address + "  → " + memory[operation.address];
+        }
+        explore(nextPositions, nextMemory, nextRegisters, trace.concat([event]));
+      });
+      if (isFinished) recordOutcome(test, outcomes, Object.assign({}, registers, memory), trace);
+    }
+    explore(test.harts.map(() => 0), Object.assign({}, INITIAL_MEMORY), {}, []);
+    return outcomes;
+  }
+
+  function cloneState(state) {
+    return {
+      positions: state.positions.slice(),
+      buffers: state.buffers.map((buffer) => buffer.map((entry) => Object.assign({}, entry))),
+      memory: Object.assign({}, state.memory),
+      registers: Object.assign({}, state.registers),
+    };
+  }
+  function newestBufferedValue(buffer, address) {
+    for (let index = buffer.length - 1; index >= 0; index -= 1) {
+      if (buffer[index].address === address) return buffer[index].value;
+    }
+    return null;
+  }
+
+  function enumerateTso(test, optionKeys) {
+    const outcomes = new Map();
+    const programs = test.harts.map((operations, hartIndex) => {
+      const program = [operations[0]];
+      if (drainsStoreBufferUnderTso(optionKeys[hartIndex])) program.push({ kind: "fence", label: ORDERING_OPTIONS[optionKeys[hartIndex]].label });
+      program.push(operations[1]);
+      return program;
+    });
+    function explore(state, trace) {
+      let isFinished = true;
+      programs.forEach((program, hartIndex) => {
+        const position = state.positions[hartIndex];
+        const buffer = state.buffers[hartIndex];
+        if (position < program.length) {
+          isFinished = false;
+          const operation = program[position];
+          // A FENCE (W→R) can only be passed once the hart's own store buffer is empty
+          const canExecute = operation.kind !== "fence" || buffer.length === 0;
+          if (canExecute) {
+            const next = cloneState(state);
+            next.positions[hartIndex] += 1;
+            let event;
+            if (operation.kind === "store") {
+              next.buffers[hartIndex].push({ address: operation.address, value: operation.value });
+              event = "hart " + hartIndex + "  (" + operation.label + ") " + operation.address + " = " + operation.value + "  → store buffer";
+            } else if (operation.kind === "load") {
+              const forwarded = newestBufferedValue(buffer, operation.address);
+              const value = forwarded !== null ? forwarded : state.memory[operation.address];
+              next.registers[operation.register] = value;
+              event = "hart " + hartIndex + "  (" + operation.label + ") " + operation.register + " = " + operation.address + "  → " + value + (forwarded !== null ? " (forwarded from buffer)" : "");
+            } else {
+              event = "hart " + hartIndex + "  " + operation.label + " passes (buffer empty)";
+            }
+            explore(next, trace.concat([event]));
+          }
+        }
+        if (buffer.length > 0) {
+          isFinished = false;
+          const next = cloneState(state);
+          const drained = next.buffers[hartIndex].shift();
+          next.memory[drained.address] = drained.value;
+          explore(next, trace.concat(["hart " + hartIndex + "  buffer → memory: " + drained.address + " = " + drained.value]));
+        }
+      });
+      if (isFinished) recordOutcome(test, outcomes, Object.assign({}, state.registers, state.memory), trace);
+    }
+    explore({ positions: test.harts.map(() => 0), buffers: test.harts.map(() => []), memory: Object.assign({}, INITIAL_MEMORY), registers: {} }, []);
+    return outcomes;
+  }
+
+  function enumerateRvwmo(test, optionKeys) {
+    const outcomes = new Map();
+    const operations = [];
+    test.harts.forEach((hartOperations, hartIndex) => {
+      hartOperations.forEach((operation, programIndex) => operations.push(Object.assign({ hart: hartIndex, programIndex }, operation)));
+    });
+    const mustPrecede = operations.map(() => []);
+    operations.forEach((first, firstIndex) => {
+      operations.forEach((second, secondIndex) => {
+        if (first.hart !== second.hart || first.programIndex >= second.programIndex) return;
+        if (isPreservedUnderRvwmo(first, second, optionKeys[first.hart])) mustPrecede[secondIndex].push(firstIndex);
+      });
+    });
+    function evaluate(order) {
+      const values = {};
+      const position = {};
+      order.forEach((operationIndex, orderIndex) => { position[operationIndex] = orderIndex; });
+      const trace = [];
+      order.forEach((operationIndex, orderIndex) => {
+        const operation = operations[operationIndex];
+        const prefix = (orderIndex + 1) + ". hart " + operation.hart + "  (" + operation.label + ") ";
+        if (operation.kind === "store") {
+          trace.push(prefix + operation.address + " = " + operation.value);
+          return;
+        }
+        // Load Value axiom: among stores earlier in the global order ∪ stores earlier in program order, pick the one latest in the global order
+        let chosenIndex = -1;
+        operations.forEach((candidate, candidateIndex) => {
+          if (candidate.kind !== "store" || candidate.address !== operation.address) return;
+          const isBeforeGlobally = position[candidateIndex] < position[operationIndex];
+          const isBeforeInProgram = candidate.hart === operation.hart && candidate.programIndex < operation.programIndex;
+          if (!isBeforeGlobally && !isBeforeInProgram) return;
+          if (chosenIndex < 0 || position[candidateIndex] > position[chosenIndex]) chosenIndex = candidateIndex;
+        });
+        const value = chosenIndex < 0 ? INITIAL_MEMORY[operation.address] : operations[chosenIndex].value;
+        values[operation.register] = value;
+        trace.push(prefix + operation.register + " = " + operation.address + "  → " + value);
+      });
+      Object.keys(INITIAL_MEMORY).forEach((address) => {
+        let finalValue = INITIAL_MEMORY[address];
+        order.forEach((operationIndex) => {
+          const operation = operations[operationIndex];
+          if (operation.kind === "store" && operation.address === address) finalValue = operation.value;
+        });
+        values[address] = finalValue;
+      });
+      recordOutcome(test, outcomes, values, trace);
+    }
+    function explore(order, used) {
+      if (order.length === operations.length) { evaluate(order); return; }
+      operations.forEach((operation, index) => {
+        if (used[index]) return;
+        if (!mustPrecede[index].every((required) => used[required])) return;
+        used[index] = true;
+        explore(order.concat([index]), used);
+        used[index] = false;
+      });
+    }
+    explore([], operations.map(() => false));
+    return outcomes;
+  }
+
+  function allOutcomeRows(test) {
+    let rows = [{}];
+    test.observed.forEach((variable) => {
+      const nextRows = [];
+      rows.forEach((row) => variable.domain.forEach((value) => nextRows.push(Object.assign({}, row, { [variable.name]: value }))));
+      rows = nextRows;
+    });
+    return rows;
+  }
+
+  /* ---------- Building the assembly code ---------- */
+  function operationAssembly(operation, optionKey, isSecond, dependencyRegister) {
+    const comment = "# (" + operation.label + ") ";
+    if (operation.kind === "store") {
+      const valueRegister = optionKey === "dataDependency" && isSecond ? "t2" : VALUE_REGISTERS[operation.value];
+      const mnemonic = optionKey === "release" && isSecond ? "sw.rl " + valueRegister + ", (" + ADDRESS_REGISTERS[operation.address] + ")" : "sw   " + valueRegister + ", 0(" + ADDRESS_REGISTERS[operation.address] + ")";
+      return mnemonic.padEnd(20, " ") + comment + operation.address + " = " + operation.value;
+    }
+    const destination = LOAD_DESTINATIONS[operation.register];
+    let mnemonic = "lw   " + destination + ", 0(" + ADDRESS_REGISTERS[operation.address] + ")";
+    if (optionKey === "acquire" && !isSecond) mnemonic = "lw.aq " + destination + ", (" + ADDRESS_REGISTERS[operation.address] + ")";
+    if (optionKey === "addressDependency" && isSecond) mnemonic = "lw   " + destination + ", 0(" + dependencyRegister + ")";
+    return mnemonic.padEnd(20, " ") + comment + operation.register + " = " + operation.address;
+  }
+
+  function hartAssembly(operations, optionKey) {
+    const lines = [];
+    const values = new Set(operations.filter((operation) => operation.kind === "store").map((operation) => operation.value));
+    values.forEach((value) => lines.push(("li   " + VALUE_REGISTERS[value] + ", " + value).padEnd(20, " ") + "# value to store"));
+    lines.push(operationAssembly(operations[0], optionKey, false));
+    const firstDestination = operations[0].kind === "load" ? LOAD_DESTINATIONS[operations[0].register] : null;
+    const option = ORDERING_OPTIONS[optionKey];
+    if (option.pred || option.isTso) lines.push(option.label);
+    if (optionKey === "addressDependency") {
+      lines.push(("xor  t2, " + firstDestination + ", " + firstDestination).padEnd(20, " ") + "# always 0, still a dependency");
+      lines.push(("add  t2, " + ADDRESS_REGISTERS[operations[1].address] + ", t2").padEnd(20, " ") + "# address = base + 0");
+    }
+    if (optionKey === "dataDependency") {
+      lines.push(("xor  t2, " + firstDestination + ", " + firstDestination).padEnd(20, " ") + "# always 0, still a dependency");
+      lines.push(("addi t2, t2, " + operations[1].value).padEnd(20, " ") + "# value = 0 + " + operations[1].value);
+    }
+    if (optionKey === "controlDependency") {
+      lines.push(("bnez " + firstDestination + ", next").padEnd(20, " ") + "# next either way");
+      lines.push("next:");
+    }
+    lines.push(operationAssembly(operations[1], optionKey, true, "t2"));
+    return lines.join("\n");
+  }
+
+  /* ---------- Screen ---------- */
+  let testKey = "mp";
+  let modelKey = "rvwmo";
+  let optionKeys = ["none", "none"];
+  const selects = [document.getElementById("litmus-option-0"), document.getElementById("litmus-option-1")];
+  const MODEL_NAMES = { sc: "SC", tso: "TSO", rvwmo: "RVWMO" };
+
+  function fillSelects() {
+    const test = LITMUS_TESTS[testKey];
+    selects.forEach((select, hartIndex) => {
+      select.innerHTML = optionsForHart(test.harts[hartIndex]).map((key) => '<option value="' + key + '">' + ORDERING_OPTIONS[key].label + "</option>").join("");
+      select.value = test.defaults[hartIndex];
+    });
+    optionKeys = test.defaults.slice();
+  }
+
+  function render() {
+    const test = LITMUS_TESTS[testKey];
+    test.harts.forEach((operations, hartIndex) => {
+      document.getElementById("litmus-code-" + hartIndex).innerHTML = Riscv.highlightAssembly(hartAssembly(operations, optionKeys[hartIndex]));
+    });
+    const results = {
+      sc: enumerateSequential(test),
+      tso: enumerateTso(test, optionKeys),
+      rvwmo: enumerateRvwmo(test, optionKeys),
+    };
+    const interestingKey = outcomeKey(test, test.interesting);
+    const rows = allOutcomeRows(test);
+    let tableHtml = "<thead><tr><th>Outcome</th>" + Object.keys(MODEL_NAMES).map((key) =>
+      '<th class="' + (key === modelKey ? "selected-model" : "") + '">' + MODEL_NAMES[key] + "</th>").join("") + "</tr></thead><tbody>";
+    rows.forEach((row) => {
+      const key = outcomeKey(test, row);
+      tableHtml += '<tr class="' + (key === interestingKey ? "interesting" : "") + '"><td>' + key + (key === interestingKey ? " ★" : "") + "</td>";
+      Object.keys(MODEL_NAMES).forEach((model) => {
+        const isAllowed = results[model].has(key);
+        tableHtml += '<td class="' + (isAllowed ? "allowed" : "forbidden") + (model === modelKey ? " selected-model" : "") + '">' + (isAllowed ? "✓ allowed" : "✕") + "</td>";
+      });
+      tableHtml += "</tr>";
+    });
+    document.getElementById("litmus-table").innerHTML = tableHtml + "</tbody>";
+    document.getElementById("litmus-interesting").textContent = interestingKey;
+    Object.keys(MODEL_NAMES).forEach((model) => {
+      document.getElementById("litmus-verdict-" + model).textContent = results[model].has(interestingKey) ? "✓ allowed" : "✕ forbidden";
+    });
+    const witness = results[modelKey].get(interestingKey);
+    const witnessTitle = document.getElementById("litmus-witness-title");
+    const witnessBox = document.getElementById("litmus-witness");
+    if (witness) {
+      witnessTitle.textContent = "An execution under " + MODEL_NAMES[modelKey] + " that produces the ★ outcome (" + interestingKey + ")" + (modelKey === "rvwmo" ? " — global memory order" : " — order of events");
+      witnessBox.textContent = witness.join("\n");
+    } else {
+      witnessTitle.textContent = "Under " + MODEL_NAMES[modelKey] + ", the ★ outcome (" + interestingKey + ") is impossible";
+      let reason = "Every possible execution was enumerated, and none produces this outcome.";
+      if (modelKey === "rvwmo") reason += "\nPairs bound by PPO in each hart:";
+      if (modelKey === "rvwmo") {
+        test.harts.forEach((operations, hartIndex) => {
+          const isOrdered = isPreservedUnderRvwmo(operations[0], operations[1], optionKeys[hartIndex]);
+          reason += "\n  hart " + hartIndex + ": (" + operations[0].label + ") → (" + operations[1].label + ") " + (isOrdered ? "ordered" : "not ordered");
+        });
+      }
+      witnessBox.textContent = reason;
+    }
+  }
+
+  selects.forEach((select, hartIndex) => select.addEventListener("change", () => { optionKeys[hartIndex] = select.value; render(); }));
+  book.segmented("litmus-test", (value) => { testKey = value; fillSelects(); render(); });
+  book.segmented("litmus-model", (value) => { modelKey = value; render(); });
+})();
+</script>
+</body>
+</html>

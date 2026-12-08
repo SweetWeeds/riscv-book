@@ -10,6 +10,14 @@
 (function () {
   "use strict";
 
+  /*
+   * 영문판(en/) 페이지는 <html lang="en"> 이다. 화면에 보이는 설명과 오류 문구만 언어를 바꾸고,
+   * 명령어 이름·인코딩 같은 동작은 두 언어가 완전히 같다.
+   */
+  const IS_ENGLISH = (typeof document !== "undefined" && (document.documentElement.lang || "").toLowerCase().startsWith("en"));
+  /** 페이지 언어에 맞는 문구를 고른다 */
+  const localize = (koreanText, englishText) => (IS_ENGLISH ? englishText : koreanText);
+
   /* ------------------------------------------------------------ 레지스터 이름 */
   const ABI_NAMES = [
     "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2",
@@ -17,7 +25,7 @@
     "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7",
     "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
   ];
-  const REGISTER_DESCRIPTIONS = [
+  const REGISTER_DESCRIPTIONS_KOREAN = [
     "항상 0 (쓰기는 무시됨)", "복귀 주소 (return address)", "스택 포인터", "전역 포인터", "스레드 포인터",
     "임시 / 대체 링크 레지스터", "임시", "임시",
     "저장 레지스터 / 프레임 포인터", "저장 레지스터", "함수 인자 / 반환값", "함수 인자 / 반환값",
@@ -25,6 +33,15 @@
     "저장 레지스터", "저장 레지스터", "저장 레지스터", "저장 레지스터", "저장 레지스터", "저장 레지스터",
     "저장 레지스터", "저장 레지스터", "저장 레지스터", "저장 레지스터", "임시", "임시", "임시", "임시",
   ];
+  const REGISTER_DESCRIPTIONS_ENGLISH = [
+    "Hard-wired zero (writes ignored)", "Return address", "Stack pointer", "Global pointer", "Thread pointer",
+    "Temporary / alternate link register", "Temporary", "Temporary",
+    "Saved register / frame pointer", "Saved register", "Function argument / return value", "Function argument / return value",
+    "Function argument", "Function argument", "Function argument", "Function argument", "Function argument", "Function argument / system call number",
+    "Saved register", "Saved register", "Saved register", "Saved register", "Saved register", "Saved register",
+    "Saved register", "Saved register", "Saved register", "Saved register", "Temporary", "Temporary", "Temporary", "Temporary",
+  ];
+  const REGISTER_DESCRIPTIONS = IS_ENGLISH ? REGISTER_DESCRIPTIONS_ENGLISH : REGISTER_DESCRIPTIONS_KOREAN;
   // 함수 호출을 건너서도 값이 보존되어야 하는(피호출자가 책임지는) 레지스터
   const CALLEE_SAVED = new Set([2, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
 
@@ -34,7 +51,7 @@
     if (text === "fp") return 8;
     const index = ABI_NAMES.indexOf(text);
     if (index >= 0) return index;
-    throw new Error("알 수 없는 레지스터: " + name);
+    throw new Error(localize("알 수 없는 레지스터: ", "Unknown register: ") + name);
   }
 
   /* ------------------------------------------------------------ 주요 opcode (명령어 하위 7비트) */
@@ -131,6 +148,83 @@
   ];
   const INSTRUCTIONS_BY_NAME = Object.fromEntries(INSTRUCTIONS.map((instruction) => [instruction.name, instruction]));
 
+  /** 영문판에서 명령어 표의 description(과 한국어가 섞인 meaning)을 바꿔 끼울 문구 */
+  const INSTRUCTION_TEXT_ENGLISH = {
+    lui: { description: "Load a 20-bit upper immediate into a register" },
+    auipc: { description: "Build a pc-relative upper address" },
+    jal: { description: "Jump and leave a return address" },
+    jalr: { description: "Jump to the address held in a register" },
+    beq: { description: "Branch if equal" },
+    bne: { description: "Branch if not equal" },
+    blt: { description: "Branch if less than", meaning: "if rs1 < rs2 (signed): pc ← pc + imm" },
+    bge: { description: "Branch if greater than or equal", meaning: "if rs1 ≥ rs2 (signed): pc ← pc + imm" },
+    bltu: { description: "Branch if less than (unsigned)", meaning: "if rs1 < rs2 (unsigned): pc ← pc + imm" },
+    bgeu: { description: "Branch if greater than or equal (unsigned)", meaning: "if rs1 ≥ rs2 (unsigned): pc ← pc + imm" },
+    lb: { description: "Load byte, sign-extend" },
+    lh: { description: "Load halfword, sign-extend" },
+    lw: { description: "Load word" },
+    ld: { description: "Load doubleword (RV64)" },
+    lbu: { description: "Load byte, zero-extend" },
+    lhu: { description: "Load halfword, zero-extend" },
+    lwu: { description: "Load word, zero-extend (RV64)" },
+    sb: { description: "Store byte" },
+    sh: { description: "Store halfword" },
+    sw: { description: "Store word" },
+    sd: { description: "Store doubleword (RV64)" },
+    addi: { description: "Add immediate" },
+    slti: { description: "Set if less than immediate (signed)" },
+    sltiu: { description: "Set if less than immediate (unsigned)" },
+    xori: { description: "XOR immediate" },
+    ori: { description: "OR immediate" },
+    andi: { description: "AND immediate" },
+    slli: { description: "Shift left logical" },
+    srli: { description: "Shift right logical" },
+    srai: { description: "Shift right arithmetic" },
+    add: { description: "Add" },
+    sub: { description: "Subtract" },
+    sll: { description: "Shift left logical" },
+    slt: { description: "Set if less than (signed)" },
+    sltu: { description: "Set if less than (unsigned)" },
+    xor: { description: "XOR" },
+    srl: { description: "Shift right logical" },
+    sra: { description: "Shift right arithmetic" },
+    or: { description: "OR" },
+    and: { description: "AND" },
+    addiw: { description: "32-bit add, then sign-extend" },
+    slliw: { description: "32-bit shift left" },
+    srliw: { description: "32-bit shift right logical" },
+    sraiw: { description: "32-bit shift right arithmetic" },
+    addw: { description: "32-bit add" },
+    subw: { description: "32-bit subtract" },
+    sllw: { description: "32-bit shift left" },
+    srlw: { description: "32-bit shift right logical" },
+    sraw: { description: "32-bit shift right arithmetic" },
+    fence: { meaning: "Order memory accesses", description: "Orders the memory accesses before and after it" },
+    "fence.i": { meaning: "Synchronize the instruction cache", description: "Instruction fence for self-modifying code" },
+    ecall: { meaning: "Environment call (trap)", description: "Request a service from the OS or firmware" },
+    ebreak: { meaning: "Transfer control to a debugger (trap)", description: "Breakpoint" },
+    csrrw: { description: "Read and write a CSR" },
+    csrrs: { description: "Read a CSR and set bits" },
+    csrrc: { description: "Read a CSR and clear bits" },
+    csrrwi: { description: "Read a CSR and write an immediate" },
+    csrrsi: { description: "Read a CSR and set bits from an immediate" },
+    csrrci: { description: "Read a CSR and clear bits from an immediate" },
+    mul: { description: "Lower half of the product" },
+    mulh: { description: "Upper half of the product (signed × signed)" },
+    mulhsu: { description: "Upper half of the product (signed × unsigned)" },
+    mulhu: { description: "Upper half of the product (unsigned × unsigned)" },
+    div: { description: "Divide (signed, rounds toward zero)" },
+    divu: { description: "Divide (unsigned)" },
+    rem: { description: "Remainder (signed)" },
+    remu: { description: "Remainder (unsigned)" },
+  };
+  if (IS_ENGLISH) {
+    INSTRUCTIONS.forEach((instruction) => {
+      const englishText = INSTRUCTION_TEXT_ENGLISH[instruction.name];
+      if (englishText) Object.assign(instruction, englishText);
+    });
+  }
+
   /* ------------------------------------------------------------ 비트 도우미 */
   const bits = (value, high, low) => (value >>> low) & ((high - low === 31) ? 0xffffffff : ((1 << (high - low + 1)) - 1));
   const signExtend = (value, bitWidth) => {
@@ -203,7 +297,7 @@
    */
   function encode(name, operands) {
     const instruction = INSTRUCTIONS_BY_NAME[name];
-    if (!instruction) throw new Error("지원하지 않는 명령: " + name);
+    if (!instruction) throw new Error(localize("지원하지 않는 명령: ", "Unsupported instruction: ") + name);
     const values = Object.assign({ rd: 0, rs1: 0, rs2: 0, immediate: 0, csr: 0 }, operands || {});
     const format = instruction.format;
     let word = instruction.opcode;
@@ -230,11 +324,11 @@
   }
   function checkImmediateRange(name, value, minimum, maximum) {
     if (!Number.isInteger(value) || value < minimum || value > maximum) {
-      throw new Error(name + "의 즉시값 " + value + "이(가) 범위 [" + minimum + ", " + maximum + "]를 벗어났습니다");
+      throw new Error(localize(name + "의 즉시값 " + value + "이(가) 범위 [" + minimum + ", " + maximum + "]를 벗어났습니다", "Immediate " + value + " for " + name + " is out of range [" + minimum + ", " + maximum + "]"));
     }
   }
   function checkEven(name, value) {
-    if (value % 2 !== 0) throw new Error(name + "의 오프셋은 2의 배수여야 합니다 (" + value + ")");
+    if (value % 2 !== 0) throw new Error(localize(name + "의 오프셋은 2의 배수여야 합니다 (" + value + ")", "The offset for " + name + " must be a multiple of 2 (" + value + ")"));
   }
 
   /* ------------------------------------------------------------ 디코더 */
@@ -284,7 +378,7 @@
     const settings = Object.assign({ useAbiNames: true, address: null }, options || {});
     const decoded = decode(word);
     const registerName = (number) => (settings.useAbiNames ? ABI_NAMES[number] : "x" + number);
-    if (!decoded.name) return "(알 수 없음 " + "0x" + (word >>> 0).toString(16).padStart(8, "0") + ")";
+    if (!decoded.name) return localize("(알 수 없음 ", "(unknown ") + "0x" + (word >>> 0).toString(16).padStart(8, "0") + ")";
     const { name, rd, rs1, rs2, immediate } = decoded;
     const format = decoded.format;
     if (name === "ecall" || name === "ebreak" || name === "fence.i") return name;
@@ -381,7 +475,7 @@
       case "la": return [{ name: "auipc", operands: [operand(0), "%pcrel_hi(" + operand(1) + ")"] }, { name: "addi", operands: [operand(0), operand(0), "%pcrel_lo(" + operand(1) + ")"] }];
       case "li": {
         const value = parseInteger(operand(1));
-        if (value === null) throw new Error("li 에는 숫자 상수가 와야 합니다: " + operand(1));
+        if (value === null) throw new Error(localize("li 에는 숫자 상수가 와야 합니다: ", "li needs a numeric constant: ") + operand(1));
         const wrapped = value | 0;
         if (wrapped >= -2048 && wrapped <= 2047) return [{ name: "addi", operands: [operand(0), "zero", String(wrapped)] }];
         const { upper, lower } = splitUpperLower(wrapped);
@@ -431,7 +525,7 @@
       let parsed;
       try { parsed = splitLine(rawLine); } catch (error) { errors.push({ line: lineNumber, message: error.message }); return; }
       parsed.labels.forEach((label) => {
-        if (labels[label] !== undefined) errors.push({ line: lineNumber, message: "라벨 중복: " + label });
+        if (labels[label] !== undefined) errors.push({ line: lineNumber, message: localize("라벨 중복: ", "Duplicate label: ") + label });
         labels[label] = section === "text" ? textAddress : dataAddress;
       });
       const { mnemonic, operands } = parsed;
@@ -440,7 +534,7 @@
       if (mnemonic === ".data") { section = "data"; return; }
       if (mnemonic === ".globl" || mnemonic === ".global" || mnemonic === ".section") return;
       if (mnemonic.startsWith(".")) {
-        if (section !== "data") { errors.push({ line: lineNumber, message: "데이터 지시어는 .data 구역에서만 씁니다: " + mnemonic }); return; }
+        if (section !== "data") { errors.push({ line: lineNumber, message: localize("데이터 지시어는 .data 구역에서만 씁니다: ", "Data directives belong in the .data section: ") + mnemonic }); return; }
         try {
           const bytes = directiveBytes(mnemonic, operands, rawLine, dataAddress);
           dataBytes.push({ address: dataAddress, bytes, line: lineNumber });
@@ -448,11 +542,11 @@
         } catch (error) { errors.push({ line: lineNumber, message: error.message }); }
         return;
       }
-      if (section === "data") { errors.push({ line: lineNumber, message: "명령어는 .text 구역에 써야 합니다" }); return; }
+      if (section === "data") { errors.push({ line: lineNumber, message: localize("명령어는 .text 구역에 써야 합니다", "Instructions belong in the .text section") }); return; }
       let expansion;
       try { expansion = expandPseudoInstruction(mnemonic, operands); } catch (error) { errors.push({ line: lineNumber, message: error.message }); return; }
       if (!expansion) {
-        if (!INSTRUCTIONS_BY_NAME[mnemonic]) { errors.push({ line: lineNumber, message: "모르는 명령: " + mnemonic }); return; }
+        if (!INSTRUCTIONS_BY_NAME[mnemonic]) { errors.push({ line: lineNumber, message: localize("모르는 명령: ", "Unknown instruction: ") + mnemonic }); return; }
         expansion = [{ name: mnemonic, operands }];
       }
       expansion.forEach((part, partIndex) => {
@@ -477,7 +571,7 @@
 
   function directiveBytes(mnemonic, operands, rawLine, address) {
     const littleEndian = (value, byteCount) => Array.from({ length: byteCount }, (_, index) => (value >>> (8 * index)) & 0xff);
-    const numbers = () => operands.map((operand) => { const value = parseInteger(operand); if (value === null) throw new Error("숫자가 아닙니다: " + operand); return value; });
+    const numbers = () => operands.map((operand) => { const value = parseInteger(operand); if (value === null) throw new Error(localize("숫자가 아닙니다: ", "Not a number: ") + operand); return value; });
     switch (mnemonic) {
       case ".word": return numbers().flatMap((value) => littleEndian(value, 4));
       case ".half": return numbers().flatMap((value) => littleEndian(value, 2));
@@ -486,13 +580,13 @@
       case ".align": { const alignment = 1 << numbers()[0]; const padding = (alignment - (address % alignment)) % alignment; return new Array(padding).fill(0); }
       case ".string": case ".asciz": case ".ascii": {
         const match = rawLine.match(/"((?:[^"\\]|\\.)*)"/);
-        if (!match) throw new Error("문자열이 필요합니다");
+        if (!match) throw new Error(localize("문자열이 필요합니다", "A string is required"));
         const text = match[1].replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
         const bytes = [...new TextEncoder().encode(text)];
         if (mnemonic !== ".ascii") bytes.push(0);
         return bytes;
       }
-      default: throw new Error("지원하지 않는 지시어: " + mnemonic);
+      default: throw new Error(localize("지원하지 않는 지시어: ", "Unsupported directive: ") + mnemonic);
     }
   }
 
@@ -512,17 +606,17 @@
     if (number !== null) return number;
     if (labels[text] !== undefined) return labels[text];
     if (CSR_NAMES[text.toLowerCase()] !== undefined) return CSR_NAMES[text.toLowerCase()];
-    throw new Error("알 수 없는 값 또는 라벨: " + text);
+    throw new Error(localize("알 수 없는 값 또는 라벨: ", "Unknown value or label: ") + text);
   }
 
   function resolveOperands(item, labels) {
     const instruction = INSTRUCTIONS_BY_NAME[item.name];
     const operands = item.operands;
     const format = instruction.format;
-    const expectCount = (count) => { if (operands.length !== count) throw new Error(item.name + " 에는 피연산자 " + count + "개가 필요합니다 (" + operands.length + "개 받음)"); };
+    const expectCount = (count) => { if (operands.length !== count) throw new Error(localize(item.name + " 에는 피연산자 " + count + "개가 필요합니다 (" + operands.length + "개 받음)", item.name + " needs " + count + " operand(s) (got " + operands.length + ")")); };
     const memoryOperand = (text) => {
       const match = text.match(/^(.*)\(\s*([\w]+)\s*\)$/);
-      if (!match) throw new Error("메모리 피연산자는 offset(레지스터) 꼴이어야 합니다: " + text);
+      if (!match) throw new Error(localize("메모리 피연산자는 offset(레지스터) 꼴이어야 합니다: ", "A memory operand must look like offset(register): ") + text);
       return { offset: match[1].trim() ? resolveValue(match[1].trim(), labels, item) : 0, base: registerNumber(match[2]) };
     };
     const relativeTarget = (text) => {
@@ -552,7 +646,7 @@
     if (format === "B") { expectCount(3); return { rs1: registerNumber(operands[0]), rs2: registerNumber(operands[1]), immediate: relativeTarget(operands[2]) }; }
     if (format === "U") { expectCount(2); return { rd: registerNumber(operands[0]), immediate: resolveValue(operands[1], labels, item) & 0xfffff }; }
     if (format === "J") { expectCount(2); return { rd: registerNumber(operands[0]), immediate: relativeTarget(operands[1]) }; }
-    throw new Error("처리할 수 없는 형식: " + format);
+    throw new Error(localize("처리할 수 없는 형식: ", "Unhandled format: ") + format);
   }
 
   /* ------------------------------------------------------------ 에뮬레이터 */
@@ -592,7 +686,7 @@
     }
 
     checkAddress(address, byteCount) {
-      if (address < 0 || address + byteCount > this.memory.length) throw new MachineError("메모리 범위 밖 접근: 0x" + (address >>> 0).toString(16), "access-fault");
+      if (address < 0 || address + byteCount > this.memory.length) throw new MachineError(localize("메모리 범위 밖 접근: 0x", "Access outside memory: 0x") + (address >>> 0).toString(16), "access-fault");
     }
     readMemory(address, byteCount, isSigned) {
       const unsignedAddress = address >>> 0;
@@ -621,14 +715,14 @@
       if (this.isHalted) return { isHalted: true };
       const record = { pc: this.pc, registerWrite: null, memoryRead: null, memoryWrite: null, isBranch: false, isBranchTaken: false, error: null };
       try {
-        if (this.pc % 4 !== 0) throw new MachineError("명령어 주소가 4의 배수가 아님: 0x" + this.pc.toString(16), "misaligned-fetch");
+        if (this.pc % 4 !== 0) throw new MachineError(localize("명령어 주소가 4의 배수가 아님: 0x", "Instruction address is not a multiple of 4: 0x") + this.pc.toString(16), "misaligned-fetch");
         const word = this.readMemory(this.pc, 4, false);
         const decoded = decode(word);
         record.word = word;
         record.decoded = decoded;
         record.text = disassemble(word, { address: this.pc });
-        if (!decoded.name) throw new MachineError("알 수 없는 명령 0x" + word.toString(16).padStart(8, "0"), "illegal-instruction");
-        if (decoded.instruction.isRv64Only) throw new MachineError(decoded.name + " 은(는) RV64 전용 명령입니다", "illegal-instruction");
+        if (!decoded.name) throw new MachineError(localize("알 수 없는 명령 0x", "Unknown instruction 0x") + word.toString(16).padStart(8, "0"), "illegal-instruction");
+        if (decoded.instruction.isRv64Only) throw new MachineError(decoded.name + localize(" 은(는) RV64 전용 명령입니다", " is an RV64-only instruction"), "illegal-instruction");
         const nextPc = this.execute(decoded, record);
         this.pc = nextPc >>> 0;
         record.nextPc = this.pc;
@@ -657,7 +751,7 @@
       const INSTRUCTION_ALIGNMENT = 4;
       // 규격상 정렬되지 않은 점프 목적지는 다음 명령을 가져올 때가 아니라 점프 명령 자체의 예외다
       const checkTarget = (target) => {
-        if ((target >>> 0) % INSTRUCTION_ALIGNMENT !== 0) throw new MachineError("점프 목적지가 4의 배수가 아님: 0x" + (target >>> 0).toString(16) + " (instruction address misaligned)", "misaligned-fetch");
+        if ((target >>> 0) % INSTRUCTION_ALIGNMENT !== 0) throw new MachineError(localize("점프 목적지가 4의 배수가 아님: 0x", "Jump target is not a multiple of 4: 0x") + (target >>> 0).toString(16) + " (instruction address misaligned)", "misaligned-fetch");
         return target;
       };
       const branch = (condition) => {
@@ -738,7 +832,7 @@
           writeRegister(before);
           return nextPc;
         }
-        default: throw new MachineError("이 에뮬레이터가 실행하지 않는 명령: " + name, "illegal-instruction");
+        default: throw new MachineError(localize("이 에뮬레이터가 실행하지 않는 명령: ", "This emulator does not execute: ") + name, "illegal-instruction");
       }
     }
 
@@ -756,7 +850,7 @@
         this.isHalted = true;
         this.exitCode = callNumber === SYSTEM_CALL.EXIT ? 0 : argument;
       } else {
-        throw new MachineError("모르는 시스템 호출 번호 a7=" + callNumber, "ecall");
+        throw new MachineError(localize("모르는 시스템 호출 번호 a7=", "Unknown system call number a7=") + callNumber, "ecall");
       }
       return nextPc;
     }

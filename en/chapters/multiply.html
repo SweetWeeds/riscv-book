@@ -1,0 +1,1500 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09 The M Extension: Multiply and Divide · RISC-V Book</title>
+<meta name="description" content="Learn the RISC-V M extension (v2.0) through figures and simulators: the MUL, MULH, MULHSU, MULHU, DIV, DIVU, REM, and REMU instructions and their encodings, building a 2×XLEN-bit product, the divide-by-zero and overflow rules, Zmmul, and multiplier and divider hardware.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .operand-input { width: 190px; max-width: 100%; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-row .button { font-size: 13px; padding: 5px 10px; }
+  .result-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+  .result-cell .cell-value { font-size: 15px; }
+  .result-cell .detail { font-size: 11.5px; color: var(--text-dim); line-height: 1.5; overflow-wrap: anywhere; }
+  .result-cell .tag { display: inline-block; margin-top: 4px; font-family: var(--font); font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); }
+  .result-cell.is-multiply { border-left: 3px solid var(--teal); }
+  .result-cell.is-divide { border-left: 3px solid var(--violet); }
+  .result-cell.is-special { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  .operand-summary { font-family: var(--mono); font-size: 13px; color: var(--text-dim); margin-bottom: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+  .operand-summary b { color: var(--text); }
+  .instruction-pair { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin-bottom: 14px; }
+  .instruction-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; background: var(--canvas-bg); font-family: var(--mono); font-size: 13.5px; min-width: 0; }
+  .instruction-card .order { font-family: var(--font); font-size: 11.5px; font-weight: 700; color: var(--text-faint); }
+  .instruction-card .result { font-size: 17px; font-weight: 700; overflow-wrap: anywhere; }
+  .instruction-card.high { border-left: 4px solid var(--violet); }
+  .instruction-card.low { border-left: 4px solid var(--teal); }
+  .product-label { font-size: 12.5px; font-weight: 700; color: var(--text-faint); margin: 4px 0 6px; }
+  .product-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-radius: 10px; overflow: hidden; border: 1px solid var(--border); font-family: var(--mono); }
+  .product-half { padding: 10px 10px 12px; text-align: center; min-width: 0; transition: background 0.3s; }
+  .product-half.high { background: var(--violet-soft); border-right: 1px dashed var(--border); }
+  .product-half.low { background: var(--teal-soft); }
+  .product-half.is-wrong { background: var(--bad-soft); }
+  .product-half .half-name { font-family: var(--font); font-size: 11.5px; color: var(--text-dim); font-weight: 700; }
+  .product-half .half-value { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+  .product-half .bits { font-size: 10.5px; color: var(--text-dim); word-break: break-all; line-height: 1.5; margin-top: 4px; }
+  .product-total { margin-top: 10px; font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
+  .verdict-ok { color: var(--ok); font-weight: 700; }
+  .verdict-bad { color: var(--bad); font-weight: 700; }
+</style>
+</head>
+<body data-chapter="multiply">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 09</div>
+    <h1>The M Extension: Multiply and Divide</h1>
+    <p class="lead">RV32I has no multiply instruction, because multiplication can be emulated with additions and shifts alone. Yet in real programs, multiplication and division show up everywhere: array address calculations, hashing, fixed-point arithmetic, and more. <strong>The M extension fills this gap with just eight instructions: four integer multiplies and four divide/remainder operations.</strong> The instruction count is small, but there are plenty of rules to think through, such as “how do you get the upper half of a product?” and “what happens when you divide by zero?” In this chapter you will learn those rules and the reasons behind them, and then run the circuits that actually compute these instructions.</p>
+    <ul class="objectives">
+      <li>Know the encodings and meanings of the eight M-extension instructions (plus the five W instructions in RV64).</li>
+      <li>Pair MULH, MULHU, or MULHSU with MUL to build a 2×XLEN-bit product, and explain why there is a recommended ordering.</li>
+      <li>Apply the rules that division rounds toward zero and that the sign of the remainder follows the dividend.</li>
+      <li>Memorize the results of division by zero and signed overflow, and explain why they do not trap.</li>
+      <li>Know what Zmmul is and which cores use it.</li>
+      <li>Step through a shift-add multiplier and a restoring divider to understand the latency-versus-area trade-off.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html" target="_blank" rel="noopener">Unprivileged ISA · "M" Extension v2.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html#11-1-3-zmmul-extension-version-1-0" target="_blank" rel="noopener">Zmmul v1.0</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html#28-1-8-zcb" target="_blank" rel="noopener">Zcb · c.mul</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="why-extension">
+    <h2>Why Is Multiplication an Extension Rather Than Part of the Base?</h2>
+    <p>As we saw in Chapter 2, RISC-V puts only what is strictly necessary into the base and moves everything else into extensions. Multiplication and division are the first candidates. An adder takes a few hundred gates, but a multiplier that computes a 32×32-bit product in one cycle is dozens of times larger, and a divider is slow on top of that. Forcing these circuits into a tiny microcontroller that merely reads and forwards sensor values wastes chip area and power.</p>
+    <p>So RISC-V split multiplication and division off into the <span class="term">M extension</span><span class="english">(Integer Multiplication and Division, v2.0)</span>. On a core without M, the compiler turns a multiplication into a call to a library function built from additions and shifts. For example, with <code>-march=rv32i</code>, GCC turns a multiplication into a call to libgcc's <code>__mulsi3</code> and a division into a call to <code>__divsi3</code>. On a core with M, the same program needs just one instruction.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 310" role="img" aria-label="Structure of the M extension: a multiply part (Zmmul) and a divide part sit on top of the base integer ISA">
+        <rect x="20" y="16" width="780" height="206" rx="14" class="f-gold-soft"/>
+        <text x="40" y="44" class="t-gold">M extension v2.0 — 8 instructions (RV64 adds 5 W instructions)</text>
+        <g transform="translate(40,62)">
+          <rect width="360" height="142" rx="12" class="f-teal-soft"/>
+          <text x="180" y="30" text-anchor="middle" class="t t-bold">Multiply = same as Zmmul v1.0</text>
+          <text x="180" y="66" text-anchor="middle" class="t-mono">mul · mulh · mulhsu · mulhu</text>
+          <text x="180" y="94" text-anchor="middle" class="t-dim">RV64 adds: mulw</text>
+          <text x="180" y="124" text-anchor="middle" class="t-faint">Affordable even for small cores</text>
+        </g>
+        <g transform="translate(420,62)">
+          <rect width="360" height="142" rx="12" class="f-violet-soft"/>
+          <text x="180" y="30" text-anchor="middle" class="t t-bold">Divide · Remainder</text>
+          <text x="180" y="66" text-anchor="middle" class="t-mono">div · divu · rem · remu</text>
+          <text x="180" y="94" text-anchor="middle" class="t-dim">RV64 adds: divw · divuw · remw · remuw</text>
+          <text x="180" y="124" text-anchor="middle" class="t-faint">Iterative circuit · tens of cycles is common</text>
+        </g>
+        <rect x="20" y="240" width="780" height="58" rx="12" class="f-accent-soft"/>
+        <text x="410" y="264" text-anchor="middle" class="t t-bold">Base integer ISA (RV32I · RV64I)</text>
+        <text x="410" y="286" text-anchor="middle" class="t-dim">Add, shift, and branch alone can emulate multiply and divide in software</text>
+        <rect x="236" y="225" width="18" height="10" rx="2" class="f-gold pulse"/>
+        <rect x="400" y="225" width="18" height="10" rx="2" class="f-gold pulse" style="animation-delay:.4s"/>
+        <rect x="566" y="225" width="18" height="10" rx="2" class="f-gold pulse" style="animation-delay:.8s"/>
+      </svg></div>
+      <figcaption><b>Figure 9-1.</b> Structure of the M extension. The multiply part on the left, taken on its own, is <b>Zmmul</b>. Implementing M automatically includes Zmmul (“M implies Zmmul”). Both parts use the base ISA's integer registers as is, so there are no new registers and no new state.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“We separate integer multiply and divide out from the base to simplify low-end implementations, or for applications where integer multiply and divide operations are either infrequent or better handled in attached accelerators.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html" target="_blank" rel="noopener">Volume I, “M” Extension v2.0</a> — multiply and divide were removed from the base to keep low-end implementations simple, and for applications where they are rare or better left to a separate accelerator.</p>
+    </div>
+
+    <div class="callout history"><strong>How did other ISAs do it?</strong><p>Classic MIPS left multiply and divide results not in general-purpose registers but in special registers called <code>HI</code>/<code>LO</code>, which had to be read out with <code>mfhi</code>/<code>mflo</code>. That amounts to one more piece of hidden state. RISC-V writes every result directly to a general-purpose integer register <code>rd</code>. Instead, it provides two separate instructions to obtain the upper and lower halves. This choice leads to the “instruction fusion” recommendation we will see below.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="encoding">
+    <h2>Encoding: The OP Opcode and funct7 = 0000001</h2>
+    <p>All M-extension instructions use the <b>R-type</b> format from Chapter 4. They use the same <code>OP</code> opcode (<code>0110011</code>) as <code>add</code> and <code>sub</code>, and put <code>0000001</code> in the <code>funct7</code> field to mark them as “the multiply/divide group.” The base integer instructions only use <code>0000000</code> (most of them) and <code>0100000</code> (<code>sub</code>, <code>sra</code>) for <code>funct7</code>, so M fits neatly into the unused space. The 3-bit <code>funct3</code> then selects one of the eight instructions.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="R-type bit layout of the M-extension instructions and their funct3 values">
+        <!-- 32-bit fields: one bit = 24px, left edge x=26 -->
+        <text x="30" y="32" class="t-faint">31</text><text x="190" y="32" text-anchor="end" class="t-faint">25</text>
+        <text x="198" y="32" class="t-faint">24</text><text x="310" y="32" text-anchor="end" class="t-faint">20</text>
+        <text x="318" y="32" class="t-faint">19</text><text x="430" y="32" text-anchor="end" class="t-faint">15</text>
+        <text x="438" y="32" class="t-faint">14</text><text x="502" y="32" text-anchor="end" class="t-faint">12</text>
+        <text x="510" y="32" class="t-faint">11</text><text x="622" y="32" text-anchor="end" class="t-faint">7</text>
+        <text x="630" y="32" class="t-faint">6</text><text x="790" y="32" text-anchor="end" class="t-faint">0</text>
+        <rect x="26" y="40" width="168" height="60" rx="6" class="f-violet-soft"/>
+        <text x="110" y="66" text-anchor="middle" class="t-mono t-bold">0000001</text>
+        <text x="110" y="88" text-anchor="middle" class="t-faint">funct7 = MULDIV</text>
+        <rect x="194" y="40" width="120" height="60" rx="6" class="f-teal-soft"/>
+        <text x="254" y="66" text-anchor="middle" class="t-mono">rs2</text>
+        <text x="254" y="88" text-anchor="middle" class="t-faint">2nd operand</text>
+        <rect x="314" y="40" width="120" height="60" rx="6" class="f-teal-soft"/>
+        <text x="374" y="66" text-anchor="middle" class="t-mono">rs1</text>
+        <text x="374" y="88" text-anchor="middle" class="t-faint">1st operand</text>
+        <rect x="434" y="40" width="72" height="60" rx="6" class="f-gold-soft"/>
+        <text x="470" y="66" text-anchor="middle" class="t-mono t-bold">funct3</text>
+        <text x="470" y="88" text-anchor="middle" class="t-faint">operation</text>
+        <rect x="506" y="40" width="120" height="60" rx="6" class="f-teal-soft"/>
+        <text x="566" y="66" text-anchor="middle" class="t-mono">rd</text>
+        <text x="566" y="88" text-anchor="middle" class="t-faint">result</text>
+        <rect x="626" y="40" width="168" height="60" rx="6" class="f-accent-soft"/>
+        <text x="710" y="66" text-anchor="middle" class="t-mono t-bold">0110011</text>
+        <text x="710" y="88" text-anchor="middle" class="t-faint">OP (W: 0111011)</text>
+        <!-- funct3 table -->
+        <text x="26" y="132" class="t-dim">Instruction selected by funct3 (bits 14–12)</text>
+        <g class="t-mono">
+          <rect x="26" y="142" width="90" height="62" rx="8" class="f-teal-soft"/><text x="71" y="164" text-anchor="middle" class="t-faint">000</text><text x="71" y="190" text-anchor="middle" class="t-mono t-bold">mul</text>
+          <rect x="122" y="142" width="90" height="62" rx="8" class="f-teal-soft"/><text x="167" y="164" text-anchor="middle" class="t-faint">001</text><text x="167" y="190" text-anchor="middle" class="t-mono t-bold">mulh</text>
+          <rect x="218" y="142" width="90" height="62" rx="8" class="f-teal-soft"/><text x="263" y="164" text-anchor="middle" class="t-faint">010</text><text x="263" y="190" text-anchor="middle" class="t-mono t-bold">mulhsu</text>
+          <rect x="314" y="142" width="90" height="62" rx="8" class="f-teal-soft"/><text x="359" y="164" text-anchor="middle" class="t-faint">011</text><text x="359" y="190" text-anchor="middle" class="t-mono t-bold">mulhu</text>
+          <rect x="410" y="142" width="90" height="62" rx="8" class="f-violet-soft"/><text x="455" y="164" text-anchor="middle" class="t-faint">100</text><text x="455" y="190" text-anchor="middle" class="t-mono t-bold">div</text>
+          <rect x="506" y="142" width="90" height="62" rx="8" class="f-violet-soft"/><text x="551" y="164" text-anchor="middle" class="t-faint">101</text><text x="551" y="190" text-anchor="middle" class="t-mono t-bold">divu</text>
+          <rect x="602" y="142" width="90" height="62" rx="8" class="f-violet-soft"/><text x="647" y="164" text-anchor="middle" class="t-faint">110</text><text x="647" y="190" text-anchor="middle" class="t-mono t-bold">rem</text>
+          <rect x="698" y="142" width="90" height="62" rx="8" class="f-violet-soft"/><text x="743" y="164" text-anchor="middle" class="t-faint">111</text><text x="743" y="190" text-anchor="middle" class="t-mono t-bold">remu</text>
+        </g>
+        <path d="M30 214 V222 H400 V214" class="s-line"/>
+        <path d="M414 214 V222 H784 V214" class="s-line"/>
+        <text x="215" y="242" text-anchor="middle" class="t-teal">funct3[2] = 0 → multiply</text>
+        <text x="599" y="242" text-anchor="middle" class="t-violet">funct3[2] = 1 → divide · remainder</text>
+        <text x="410" y="282" text-anchor="middle" class="t-mono">mul a0, a1, a2 = 0000001 01100 01011 000 01010 0110011 = 0x02c58533</text>
+      </svg></div>
+      <figcaption><b>Figure 9-2.</b> Bit layout of the M-extension instructions. The register fields sit in exactly the same positions as in other R-type instructions; only funct7 and funct3 differ. On the divide side you can also see a pattern: funct3[0] = 1 means unsigned, and funct3[1] = 1 means remainder. The example encoding at the bottom was checked against LLVM assembler output.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="instruction-table">
+      <thead><tr><th>Instruction</th><th>Opcode</th><th>funct3</th><th>Operation</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>mul</td><td><code>OP</code></td><td><code>000</code></td><td>rd ← low XLEN bits of (rs1 × rs2)</td><td>Same for signed and unsigned</td></tr>
+        <tr><td>mulh</td><td><code>OP</code></td><td><code>001</code></td><td>rd ← high XLEN bits of (rs1 ×<sub>s</sub> rs2)</td><td>signed × signed</td></tr>
+        <tr><td>mulhsu</td><td><code>OP</code></td><td><code>010</code></td><td>rd ← high XLEN bits of (rs1 ×<sub>s</sub> rs2 <sub>u</sub>)</td><td>rs1 signed, rs2 unsigned</td></tr>
+        <tr><td>mulhu</td><td><code>OP</code></td><td><code>011</code></td><td>rd ← high XLEN bits of (rs1 ×<sub>u</sub> rs2)</td><td>unsigned × unsigned</td></tr>
+        <tr><td>div</td><td><code>OP</code></td><td><code>100</code></td><td>rd ← rs1 ÷ rs2 (signed, rounds toward zero)</td><td></td></tr>
+        <tr><td>divu</td><td><code>OP</code></td><td><code>101</code></td><td>rd ← rs1 ÷ rs2 (unsigned)</td><td></td></tr>
+        <tr><td>rem</td><td><code>OP</code></td><td><code>110</code></td><td>rd ← remainder of div</td><td>Sign follows the dividend</td></tr>
+        <tr><td>remu</td><td><code>OP</code></td><td><code>111</code></td><td>rd ← remainder of divu</td><td></td></tr>
+        <tr><td>mulw</td><td><code>OP-32</code></td><td><code>000</code></td><td>Multiplies the low 32 bits; sign-extends the low 32 bits of the result</td><td>RV64 only</td></tr>
+        <tr><td>divw · divuw</td><td><code>OP-32</code></td><td><code>100</code> · <code>101</code></td><td>Divides the low 32 bits; sign-extends the 32-bit quotient</td><td>RV64 only</td></tr>
+        <tr><td>remw · remuw</td><td><code>OP-32</code></td><td><code>110</code> · <code>111</code></td><td>Sign-extends the 32-bit remainder</td><td>RV64 only</td></tr>
+      </tbody>
+    </table></div>
+    <p>The RV64 W instructions use the same funct7 and funct3 values under the <code>OP-32</code> (<code>0111011</code>) opcode. There is no instruction such as <code>mulhw</code> that returns the upper half of a 32-bit product, because on RV64 a single 64-bit <code>mul</code> already yields the entire 32×32-bit product (64 bits).</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="multiplication">
+    <h2>Multiplication: The Upper and Lower Halves of a 2×XLEN-Bit Product</h2>
+    <p>Multiplying two 32-bit numbers produces a result of up to 64 bits. Registers are 32 bits wide, so the result cannot fit in one. RISC-V splits the product in two: <b>the lower half comes from <code>mul</code></b>, and <b>the upper half from <code>mulh</code>, <code>mulhu</code>, or <code>mulhsu</code></b>. Most code, like C <code>int</code> multiplication, assumes the result fits in the original width, so <code>mul</code> alone is enough.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 350" role="img" aria-label="Two XLEN-bit numbers are multiplied into a 2×XLEN-bit product, and the upper and lower halves are obtained by different instructions">
+        <defs>
+          <marker id="product-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="product-path-left-in" d="M230 78 C230 110 330 104 360 128"/>
+          <path id="product-path-right-in" d="M590 78 C590 110 490 104 460 128"/>
+          <path id="product-path-high" d="M370 182 C370 214 235 212 235 240"/>
+          <path id="product-path-low" d="M450 182 C450 214 585 212 585 240"/>
+        </defs>
+        <rect x="110" y="20" width="240" height="58" rx="10" class="f-elev"/>
+        <text x="230" y="44" text-anchor="middle" class="t t-bold">rs1</text>
+        <text x="230" y="66" text-anchor="middle" class="t-faint">XLEN bits</text>
+        <text x="410" y="58" text-anchor="middle" class="t-gold" style="font-size:26px">×</text>
+        <rect x="470" y="20" width="240" height="58" rx="10" class="f-elev"/>
+        <text x="590" y="44" text-anchor="middle" class="t t-bold">rs2</text>
+        <text x="590" y="66" text-anchor="middle" class="t-faint">XLEN bits</text>
+        <use href="#product-path-left-in" class="s-accent flow-dash"/>
+        <use href="#product-path-right-in" class="s-accent flow-dash"/>
+        <rect x="280" y="128" width="260" height="54" rx="12" class="f-gold-soft"/>
+        <text x="410" y="152" text-anchor="middle" class="t t-bold">Multiplier</text>
+        <text x="410" y="172" text-anchor="middle" class="t-faint">Result is 2×XLEN bits</text>
+        <use href="#product-path-high" class="s-gold flow-dash"/>
+        <use href="#product-path-low" class="s-gold flow-dash"/>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.2s" begin="-0.4s" repeatCount="indefinite"><mpath href="#product-path-high"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="2.2s" begin="-1.5s" repeatCount="indefinite"><mpath href="#product-path-low"/></animateMotion></circle>
+        <circle r="4" fill="var(--accent)"><animateMotion dur="2.2s" begin="-1.1s" repeatCount="indefinite"><mpath href="#product-path-left-in"/></animateMotion></circle>
+        <circle r="4" fill="var(--accent)"><animateMotion dur="2.2s" begin="-0.2s" repeatCount="indefinite"><mpath href="#product-path-right-in"/></animateMotion></circle>
+        <rect x="60" y="240" width="350" height="52" rx="8" class="f-violet-soft"/>
+        <text x="235" y="262" text-anchor="middle" class="t t-bold">Upper XLEN bits</text>
+        <text x="235" y="282" text-anchor="middle" class="t-faint">product[2·XLEN−1 : XLEN]</text>
+        <rect x="410" y="240" width="350" height="52" rx="8" class="f-teal-soft"/>
+        <text x="585" y="262" text-anchor="middle" class="t t-bold">Lower XLEN bits</text>
+        <text x="585" y="282" text-anchor="middle" class="t-faint">product[XLEN−1 : 0]</text>
+        <text x="235" y="316" text-anchor="middle" class="t-violet" style="font-size:13px">mulh (signed×signed) · mulhu (unsigned×unsigned)</text>
+        <text x="235" y="336" text-anchor="middle" class="t-violet" style="font-size:13px">mulhsu (rs1 signed × rs2 unsigned)</text>
+        <text x="585" y="316" text-anchor="middle" class="t-teal" style="font-size:13px">mul</text>
+        <text x="585" y="336" text-anchor="middle" class="t-dim">Same value regardless of signedness</text>
+      </svg></div>
+      <figcaption><b>Figure 9-3.</b> The two halves of a product. The lower half has the same bits whether the operands are treated as signed or unsigned. That is why there is only one <code>mul</code>, and only the upper half, whose value depends on the interpretation, is split into three instructions.</figcaption>
+    </figure>
+
+    <div class="callout tip"><strong>Why doesn't the lower half depend on signedness?</strong><p>In two's complement, a signed number <i>a</i> and its unsigned reading <i>a</i>′ differ by a multiple of 2<sup>32</sup>. After multiplication, that difference remains a multiple of 2<sup>32</sup>, so it cannot affect the low 32 bits; only the high 32 bits change. It is the same reason addition and subtraction do not need separate signed and unsigned versions.</p></div>
+
+    <h3>What Is MULHSU For?</h3>
+    <p>Signed × unsigned looks like an odd combination, but it is essential for multiplying large signed numbers that span several words (for example, 128-bit integers). The most significant word holds the sign bit, while the lower words are unsigned digit chunks. The spec explains it the same way: MULHSU is used in multi-word signed multiplication to multiply the most-significant word, which contains the sign bit, by the less-significant unsigned words.</p>
+
+    <h3>Recommended Ordering When Computing Both Halves</h3>
+    <p>When you need the full 64-bit product, use the two instructions back to back. The spec even recommends an ordering: <b>the high-half instruction first, with the same source registers in the same order, and the high-result register (rdh) must differ from rs1 and rs2.</b></p>
+    <div class="codebox assembly" data-title="64-bit product — unsigned a0 × a1 → t1:t0">mulhu t1, a0, a1    # upper 32 bits (rdh = t1 differs from a0, a1)
+mul   t0, a0, a1    # lower 32 bits (same source order a0, a1)</div>
+    <p>If you follow this pattern, the microarchitecture can recognize the two instructions and use <span class="term">instruction fusion</span><span class="english">(macro-op fusion)</span> to <b>perform the multiplication only once</b>. If rdh were the same as rs1, the first instruction would overwrite a0 and the second <code>mul</code> would multiply the wrong value, so this condition is a matter of correctness even before fusion comes into play.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 250" role="img" aria-label="The decoder fuses the two instructions mulhu and mul into a single multiplication">
+        <defs>
+          <marker id="fusion-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="fusion-path" d="M262 90 H568"/>
+        </defs>
+        <rect x="20" y="30" width="240" height="120" rx="12" class="f-elev"/>
+        <text x="140" y="54" text-anchor="middle" class="t-dim">Instruction stream</text>
+        <rect x="34" y="66" width="212" height="62" rx="8" class="f-gold-soft"/>
+        <text x="50" y="92" class="t-mono">mulhu t1, a0, a1</text>
+        <text x="50" y="116" class="t-mono">mul   t0, a0, a1</text>
+        <path d="M262 90 H314" class="s-accent flow-dash" marker-end="url(#fusion-arrow)"/>
+        <rect x="318" y="50" width="200" height="80" rx="12" class="f-accent-soft"/>
+        <text x="418" y="84" text-anchor="middle" class="t t-bold">Decoder</text>
+        <text x="418" y="108" text-anchor="middle" class="t-faint">Merges two into one</text>
+        <path d="M520 90 H566" class="s-accent flow-dash" marker-end="url(#fusion-arrow)"/>
+        <rect x="570" y="30" width="230" height="120" rx="12" class="f-teal-soft"/>
+        <text x="685" y="60" text-anchor="middle" class="t t-bold">One multiply</text>
+        <text x="685" y="90" text-anchor="middle" class="t-mono">high → t1</text>
+        <text x="685" y="116" text-anchor="middle" class="t-mono">low → t0</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-0.3s" repeatCount="indefinite"><mpath href="#fusion-path"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-1.2s" repeatCount="indefinite"><mpath href="#fusion-path"/></animateMotion></circle>
+        <text x="410" y="186" text-anchor="middle" class="t-dim">Fusion conditions: ① same rs1 · rs2 in the same order ② rdh (t1) ≠ rs1 · rs2 ③ adjacent</text>
+        <text x="410" y="212" text-anchor="middle" class="t-faint">If only the source order differs, the result is correct but not fused.</text>
+        <text x="410" y="234" text-anchor="middle" class="t-faint">If rdh equals rs1 or rs2, the second mul reads an overwritten value and the result is wrong.</text>
+      </svg></div>
+      <figcaption><b>Figure 9-4.</b> Instruction fusion. A simple core may execute the two instructions separately, while a performance-oriented core handles them with a single multiplication. This is an example of giving implementations an opportunity purely through a software convention, without changing the ISA. Division follows the same pattern: the spec recommends <code>div[u] rdq, rs1, rs2</code> followed by <code>rem[u] rdr, rs1, rs2</code> (rdq ≠ rs1, rs2).</figcaption>
+    </figure>
+
+    <div class="sim" id="product-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Assembling a 64-Bit Product from Two Instructions</h3></div>
+      <div class="sim-pad">
+        <div class="instruction-pair">
+          <div class="instruction-card high"><div class="order">① Upper half</div><div id="product-high-instruction">mulhu t1, a0, a1</div><div class="result" id="product-high-result">—</div></div>
+          <div class="instruction-card low"><div class="order">② Lower half</div><div id="product-low-instruction">mul t0, a0, a1</div><div class="result" id="product-low-result">—</div></div>
+        </div>
+        <div class="product-label">Combined 64-bit product (high register : low register)</div>
+        <div class="product-bar">
+          <div class="product-half high" id="product-high-half"><div class="half-name" id="product-high-name">t1 · [63:32]</div><div class="half-value" id="product-high-value">—</div><div class="bits" id="product-high-bits"></div></div>
+          <div class="product-half low" id="product-low-half"><div class="half-name">t0 · [31:0]</div><div class="half-value" id="product-low-value">—</div><div class="bits" id="product-low-bits"></div></div>
+        </div>
+        <div class="product-total" id="product-total"></div>
+      </div>
+      <div class="step-description" id="product-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>a0 (rs1)</span><input type="text" class="operand-input" id="product-first" value="0x89abcdef" spellcheck="false"></label>
+        <label class="control"><span>a1 (rs2)</span><input type="text" class="operand-input" id="product-second" value="-3" spellcheck="false"></label>
+        <div class="control"><span>Interpretation</span><div class="segmented" id="product-mode"><button data-value="mulhu" class="on">Unsigned (mulhu)</button><button data-value="mulh">Signed (mulh)</button><button data-value="mulhsu">Signed×unsigned (mulhsu)</button></div></div>
+        <div class="control"><span>High result register rdh</span><div class="segmented" id="product-destination"><button data-value="t1" class="on">t1 (recommended)</button><button data-value="a0">a0 (= rs1)</button></div></div>
+        <div class="control"><span>View</span><div class="button-row"><button class="button primary" id="product-assemble">Animate assembly</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Expected product (decimal)</span><span class="value" id="product-expected">—</span></div>
+        <div class="stat"><span class="key">Emulator result</span><span class="value" id="product-verdict">—</span></div>
+      </div>
+      <div class="sim-note">Change the interpretation and confirm that <b>the lower half stays the same and only the upper half</b> changes. Then switch rdh to <code>a0</code>. Because the first instruction overwrites rs1, the second <code>mul</code> multiplies the wrong number, and the lower half turns red. These results come from actually running the two instructions on the riscv.js emulator.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="division">
+    <h2>Division: Round Toward Zero, Remainder Takes the Dividend's Sign</h2>
+    <p><code>div</code> and <code>divu</code> divide an XLEN-bit value by an XLEN-bit value and <b>round toward zero</b>. <code>rem</code> and <code>remu</code> give the remainder of that division. Except for division by zero and overflow, the following identity always holds.</p>
+    <p style="text-align:center;font-family:var(--mono);font-size:16px"><b>dividend = divisor × quotient + remainder</b>,&nbsp; and the sign of a nonzero <code>rem</code> = the sign of the dividend</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 262" role="img" aria-label="On a number line, comparing the quotient of −7 divided by 2 when rounding toward zero versus rounding down">
+        <defs>
+          <marker id="number-line-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+          <marker id="number-line-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <line x1="60" y1="100" x2="760" y2="100" class="s-line"/>
+        <g class="t-faint">
+          <line x1="80" y1="94" x2="80" y2="106" class="s-line"/><text x="80" y="124" text-anchor="middle" class="t-faint">−5</text>
+          <line x1="146" y1="94" x2="146" y2="106" class="s-line"/><text x="146" y="124" text-anchor="middle" class="t-faint">−4</text>
+          <line x1="212" y1="94" x2="212" y2="106" class="s-line"/><text x="212" y="124" text-anchor="middle" class="t-faint">−3</text>
+          <line x1="278" y1="94" x2="278" y2="106" class="s-line"/><text x="278" y="124" text-anchor="middle" class="t-faint">−2</text>
+          <line x1="344" y1="94" x2="344" y2="106" class="s-line"/><text x="344" y="124" text-anchor="middle" class="t-faint">−1</text>
+          <line x1="410" y1="88" x2="410" y2="112" class="s-accent"/><text x="410" y="124" text-anchor="middle" class="t-accent">0</text>
+          <line x1="476" y1="94" x2="476" y2="106" class="s-line"/><text x="476" y="124" text-anchor="middle" class="t-faint">1</text>
+          <line x1="542" y1="94" x2="542" y2="106" class="s-line"/><text x="542" y="124" text-anchor="middle" class="t-faint">2</text>
+          <line x1="608" y1="94" x2="608" y2="106" class="s-line"/><text x="608" y="124" text-anchor="middle" class="t-faint">3</text>
+          <line x1="674" y1="94" x2="674" y2="106" class="s-line"/><text x="674" y="124" text-anchor="middle" class="t-faint">4</text>
+          <line x1="740" y1="94" x2="740" y2="106" class="s-line"/><text x="740" y="124" text-anchor="middle" class="t-faint">5</text>
+        </g>
+        <circle cx="179" cy="100" r="7" class="f-gold pulse"/>
+        <text x="179" y="150" text-anchor="middle" class="t-gold">−7 ÷ 2 = −3.5</text>
+        <path d="M179 108 V132" class="s-gold s-dashed"/>
+        <path d="M188 90 Q200 58 210 88" class="s-ok" marker-end="url(#number-line-arrow-ok)"/>
+        <path d="M170 90 Q158 58 148 88" class="s-bad s-dashed" marker-end="url(#number-line-arrow-bad)"/>
+        <text x="420" y="40" class="t-ok">RISC-V div: −3 (round toward zero, as in C)</text>
+        <path d="M416 36 H250 L214 62" class="s-line s-dashed"/>
+        <text x="40" y="30" class="t-bad">Floor: −4</text>
+        <path d="M100 36 L142 62" class="s-line s-dashed"/>
+        <rect x="60" y="182" width="340" height="62" rx="10" class="f-ok-soft"/>
+        <text x="230" y="208" text-anchor="middle" class="t t-bold">rem: −7 − 2 × (−3) = −1</text>
+        <text x="230" y="230" text-anchor="middle" class="t-dim">Remainder sign = sign of dividend (−7)</text>
+        <rect x="420" y="182" width="340" height="62" rx="10" class="f-surface"/>
+        <text x="590" y="208" text-anchor="middle" class="t">Floor: −7 − 2 × (−4) = 1</text>
+        <text x="590" y="230" text-anchor="middle" class="t-dim">Python's // and % work this way</text>
+      </svg></div>
+      <figcaption><b>Figure 9-5.</b> Even for the same −7 ÷ 2, the quotient and remainder differ depending on which way the quotient is rounded. RISC-V <code>div</code>/<code>rem</code> follow the same rule as <code>/</code> and <code>%</code> in C (since C99) and C++, so a compiler can translate them into a single instruction.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Expression</th><th class="number">div quotient</th><th class="number">rem remainder</th><th>Check: divisor × quotient + remainder</th></tr></thead>
+      <tbody>
+        <tr><td><code>7 ÷ 2</code></td><td class="number">3</td><td class="number">1</td><td>2 × 3 + 1 = 7</td></tr>
+        <tr><td><code>−7 ÷ 2</code></td><td class="number">−3</td><td class="number">−1</td><td>2 × (−3) + (−1) = −7</td></tr>
+        <tr><td><code>7 ÷ −2</code></td><td class="number">−3</td><td class="number">1</td><td>(−2) × (−3) + 1 = 7</td></tr>
+        <tr><td><code>−7 ÷ −2</code></td><td class="number">3</td><td class="number">−1</td><td>(−2) × 3 + (−1) = −7</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>Careful when checking with Python</strong><p>In Python, <code>-7 // 2</code> is −4 and <code>-7 % 2</code> is 1. That differs from the RISC-V (and C) results of −3 and −1. Division rules vary between languages, so a compiler that targets RISC-V from a language with floor division inserts extra code to correct the quotient and remainder once.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="special-cases">
+    <h2>Division by Zero and Overflow: Defined Values, No Trap</h2>
+    <p>There are two cases in division where there is no mathematical answer or the answer does not fit in a register. Many ISAs raise an exception here (x86 <code>DIV</code> raises a #DE exception on division by zero), but RISC-V <b>does not trap; it returns defined values instead.</b></p>
+    <ul>
+      <li><b>Division by zero</b>: the quotient has <b>all bits set</b> (the unsigned maximum 2<sup>L</sup>−1, or −1 when read as signed), and the remainder is <b>the dividend unchanged</b>.</li>
+      <li><b>Signed overflow</b>: dividing the most negative number −2<sup>L−1</sup> by −1 gives a true result of 2<sup>L−1</sup>, which exceeds the L-bit signed range. In this case the quotient is <b>the dividend unchanged</b> and the remainder is <b>0</b>. Unsigned division cannot overflow.</li>
+    </ul>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Condition</th><th>Dividend</th><th>Divisor</th><th>DIVU[W]</th><th>REMU[W]</th><th>DIV[W]</th><th>REM[W]</th></tr></thead>
+      <tbody>
+        <tr><td><b>Division by zero</b></td><td><i>x</i></td><td>0</td><td>2<sup>L</sup>−1</td><td><i>x</i></td><td>−1</td><td><i>x</i></td></tr>
+        <tr><td><b>Overflow</b> (signed only)</td><td>−2<sup>L−1</sup></td><td>−1</td><td>–</td><td>–</td><td>−2<sup>L−1</sup></td><td>0</td></tr>
+      </tbody>
+    </table></div>
+    <p>L is the operation width: XLEN for <code>div[u]</code> and <code>rem[u]</code>, and 32 for the RV64 W instructions. With concrete values on RV32, <code>divu x, 0</code> = <code>0xffffffff</code> and <code>div 0x80000000, -1</code> = <code>0x80000000</code>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 300" role="img" aria-label="Flowchart of how a divide instruction determines its result">
+        <defs>
+          <marker id="special-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <rect x="290" y="14" width="240" height="40" rx="10" class="f-elev"/>
+        <text x="410" y="39" text-anchor="middle" class="t t-bold">div · divu · rem · remu</text>
+        <path d="M410 56 V78" class="s-line flow-dash" marker-end="url(#special-arrow)"/>
+        <rect x="290" y="80" width="240" height="50" rx="10" class="f-gold-soft"/>
+        <text x="410" y="110" text-anchor="middle" class="t t-bold">Divisor = 0 ?</text>
+        <path d="M532 105 H606" class="s-bad flow-dash" marker-end="url(#special-arrow)"/>
+        <text x="568" y="98" text-anchor="middle" class="t-ok">Yes</text>
+        <rect x="610" y="72" width="190" height="66" rx="10" class="f-bad-soft"/>
+        <text x="705" y="98" text-anchor="middle" class="t">Quotient = all 1s</text>
+        <text x="705" y="122" text-anchor="middle" class="t">Remainder = dividend</text>
+        <path d="M410 132 V158" class="s-line flow-dash" marker-end="url(#special-arrow)"/>
+        <text x="428" y="150" class="t-faint">No</text>
+        <rect x="220" y="160" width="380" height="54" rx="10" class="f-gold-soft"/>
+        <text x="410" y="184" text-anchor="middle" class="t t-bold">Signed, dividend = −2<tspan dy="-6" style="font-size:10px">L−1</tspan><tspan dy="6">, divisor = −1 ?</tspan></text>
+        <text x="410" y="204" text-anchor="middle" class="t-faint">Checked only for div · rem</text>
+        <path d="M602 187 H646" class="s-bad flow-dash" marker-end="url(#special-arrow)"/>
+        <text x="624" y="180" text-anchor="middle" class="t-ok">Yes</text>
+        <rect x="650" y="160" width="150" height="66" rx="10" class="f-violet-soft"/>
+        <text x="725" y="186" text-anchor="middle" class="t">Quot. = dividend</text>
+        <text x="725" y="210" text-anchor="middle" class="t">Remainder = 0</text>
+        <path d="M410 216 V240" class="s-ok flow-dash" marker-end="url(#special-arrow)"/>
+        <rect x="270" y="242" width="280" height="46" rx="10" class="f-ok-soft"/>
+        <text x="410" y="270" text-anchor="middle" class="t t-bold">Normal division (toward zero)</text>
+        <text x="30" y="110" class="t-dim">Whichever path,</text>
+        <text x="30" y="132" class="t-dim">no trap occurs and</text>
+        <text x="30" y="154" class="t-dim">a value is written to rd</text>
+        <text x="30" y="270" class="t-faint">L = XLEN (32 for W)</text>
+      </svg></div>
+      <figcaption><b>Figure 9-6.</b> The order in which a divide result is determined. In every case a value is written to rd and execution moves on to the next instruction. From the pipeline's point of view, this also means there is not a single “arithmetic instruction that can raise an exception” (see precise exceptions in <a href="pipeline.html">Chapter 8</a>).</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the specification</strong>
+      <blockquote>“We considered raising exceptions on integer divide by zero, with these exceptions causing a trap in most execution environments. However, this would be the only arithmetic trap in the standard ISA … The value of all bits set is returned for both unsigned and signed divide by zero to simplify the divider circuitry.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html#divby0" target="_blank" rel="noopener">Volume I, “M” Extension · Division Operations</a> — the designers avoided making this the only arithmetic trap in the standard ISA, and chose “all bits set” because it is the value a simple unsigned divider circuit produces naturally, which keeps the circuit simple.</p>
+    </div>
+
+    <p>What if a language requires “an immediate exception on division by zero”? The spec's answer is simple: add a single branch after the division. This branch is almost never taken, so the branch predictor gets it right easily and the cost is very small.</p>
+    <div class="codebox assembly" data-title="Checking for division by zero in software">div   a0, a1, a2          # divide first (no trap even if a2 = 0)
+beqz  a2, divide_by_zero  # branch that is almost never taken</div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>ISA</th><th>Integer division by zero</th><th>Most negative ÷ −1</th></tr></thead>
+      <tbody>
+        <tr><td>x86-64 (<code>DIV</code>/<code>IDIV</code>)</td><td>#DE exception (trap)</td><td>#DE exception (trap)</td></tr>
+        <tr><td>Arm A64 (<code>SDIV</code>/<code>UDIV</code>)</td><td>Result 0, no trap</td><td>Result = dividend</td></tr>
+        <tr><td>RISC-V (<code>DIV</code>/<code>DIVU</code>)</td><td>Quotient all bits set, remainder = dividend, no trap</td><td>Quotient = dividend, remainder 0</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="sim" id="calculator-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>RV32 M-Instruction Calculator</h3></div>
+      <div class="sim-pad">
+        <div class="operand-summary" id="calculator-operands"></div>
+        <div class="result-grid" id="calculator-results"></div>
+      </div>
+      <div class="step-description" id="calculator-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>rs1 (decimal · 0x hex · 0b binary)</span><input type="text" class="operand-input" id="calculator-first" value="-7" spellcheck="false"></label>
+        <label class="control"><span>rs2</span><input type="text" class="operand-input" id="calculator-second" value="2" spellcheck="false"></label>
+        <div class="control wide"><span>Examples</span><div class="preset-row" id="calculator-presets">
+          <button class="button" data-first="7" data-second="2">7, 2</button>
+          <button class="button" data-first="-7" data-second="2">−7, 2</button>
+          <button class="button" data-first="7" data-second="-2">7, −2</button>
+          <button class="button" data-first="1234" data-second="0">Divide by zero</button>
+          <button class="button" data-first="0x80000000" data-second="-1">Overflow</button>
+          <button class="button" data-first="0xffffffff" data-second="0xffffffff">−1 × −1</button>
+          <button class="button" data-first="100000" data-second="100000">Large product</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Special case</span><span class="value" id="calculator-special">—</span></div>
+        <div class="stat"><span class="key">Compared with riscv.js emulator</span><span class="value" id="calculator-verdict">—</span></div>
+      </div>
+      <div class="sim-note">Press “Divide by zero” and confirm that <code>div</code> gives −1 and <code>divu</code> gives <code>0xffffffff</code>, the same bits, and that both remainders equal the dividend. With “Overflow,” <code>divu</code> produces an ordinary result, and only <code>div</code> hits the special case. With “−1 × −1,” <code>mul</code> is the same but <code>mulh</code> (0) and <code>mulhu</code> (<code>0xfffffffe</code>) differ. Each result is also cross-checked against running the same inputs on the riscv.js emulator.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="rv64-zmmul">
+    <h2>RV64 W Instructions and Zmmul</h2>
+    <h3>W Instructions: Sign-Extending a 32-Bit Result</h3>
+    <p>On the same principle as <code>addw</code> from <a href="rv64.html">Chapter 6</a>, the RV64 instructions <code>mulw</code>, <code>divw</code>, <code>divuw</code>, <code>remw</code>, and <code>remuw</code> read <b>only the low 32 bits</b> of the 64-bit registers, compute, and write the 32-bit result <b>sign-extended</b> to 64 bits. This lets <code>int</code> operations be handled in a single instruction in the LP64 environment, where C's <code>int</code> is 32 bits. Remember that even unsigned operations such as <code>divuw</code> sign-extend their result, and that <code>remw</code> and <code>remuw</code> also sign-extend on division by zero (remainder = low 32 bits of the dividend).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 280" role="img" aria-label="RV64 mulw multiplies only the low 32 bits and sign-extends the result">
+        <defs>
+          <marker id="word-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <marker id="word-arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+        </defs>
+        <text x="40" y="24" class="t-dim">rs1 (64 bits)</text>
+        <rect x="40" y="32" width="370" height="40" rx="6" class="f-surface"/>
+        <text x="225" y="57" text-anchor="middle" class="t-faint">rs1[63:32] — not read</text>
+        <rect x="410" y="32" width="370" height="40" rx="6" class="f-teal-soft"/>
+        <text x="595" y="57" text-anchor="middle" class="t-mono">rs1[31:0]</text>
+        <text x="40" y="94" class="t-dim">rs2 (64 bits)</text>
+        <rect x="40" y="102" width="370" height="40" rx="6" class="f-surface"/>
+        <text x="225" y="127" text-anchor="middle" class="t-faint">rs2[63:32] — not read</text>
+        <rect x="410" y="102" width="370" height="40" rx="6" class="f-teal-soft"/>
+        <text x="595" y="127" text-anchor="middle" class="t-mono">rs2[31:0]</text>
+        <path d="M782 52 H800 V170 H736" class="s-accent flow-dash" marker-end="url(#word-arrow)"/>
+        <path d="M782 122 H800" class="s-accent flow-dash"/>
+        <rect x="480" y="154" width="252" height="36" rx="8" class="f-gold-soft"/>
+        <text x="606" y="177" text-anchor="middle" class="t">Low 32 bits of 32 × 32 product</text>
+        <path d="M606 192 V212" class="s-accent" marker-end="url(#word-arrow)"/>
+        <text x="40" y="208" class="t-dim">rd (64 bits)</text>
+        <rect x="40" y="216" width="370" height="44" rx="6" class="f-gold-soft"/>
+        <text x="225" y="243" text-anchor="middle" class="t">product[31] copied 32× (sign-ext.)</text>
+        <rect x="410" y="216" width="370" height="44" rx="6" class="f-ok-soft"/>
+        <text x="595" y="243" text-anchor="middle" class="t-mono">product[31:0]</text>
+        <path d="M420 214 Q330 168 236 212" class="s-gold flow-dash" marker-end="url(#word-arrow-gold)"/>
+        <text x="330" y="176" text-anchor="middle" class="t-gold">copy bit 31</text>
+      </svg></div>
+      <figcaption><b>Figure 9-7.</b> RV64 <code>mulw</code>. Whatever is in the upper 32 bits has no effect on the result. The result always has the form “a 32-bit value sign-extended to 64 bits,” so the next W instruction can consume it directly.</figcaption>
+    </figure>
+
+    <h3>Zmmul: M with Multiplication Only</h3>
+    <p><span class="term">Zmmul</span><span class="english">(v1.0)</span> is an extension that takes only the multiply instructions from M (<code>mul</code>, <code>mulh</code>, <code>mulhu</code>, <code>mulhsu</code>, and <code>mulw</code> on RV64). Its encodings are exactly the same as M's. In microcontroller programs, multiplication is common but division is rare, so Zmmul suits cores that want to save the area of a divider. FPGAs in particular have dedicated multiply blocks (DSP slices) built into the chip, so a multiplier is practically free, whereas a divider must be built from general-purpose logic and is expensive.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Configuration</th><th>Multiply instructions</th><th>Divide instructions</th><th>How is division done?</th></tr></thead>
+      <tbody>
+        <tr><td>No M (RV32I)</td><td>None → call <code>__mulsi3</code></td><td>None → call <code>__divsi3</code> etc.</td><td>Software</td></tr>
+        <tr><td>Zmmul</td><td>Yes</td><td>None (using one is an illegal instruction)</td><td>Software</td></tr>
+        <tr><td>M</td><td>Yes</td><td>Yes</td><td>Hardware</td></tr>
+      </tbody>
+    </table></div>
+    <p>The Zcb extension from <a href="compressed.html">Chapter 13</a>, which saves code size, also includes a 16-bit <code>c.mul</code>. <code>c.mul</code> requires either M or Zmmul.</p>
+
+    <div class="callout deep"><strong>Division by a constant becomes multiplication</strong><p>Division is several times slower than multiplication. So when the divisor is a constant, compilers generate code that “multiplies by an approximation of the reciprocal and then shifts” instead of dividing (Granlund and Montgomery, 1994). For example, for a 32-bit unsigned <code>x / 10</code>, taking the upper half of the product with <code>0xCCCCCCCD</code> via <code>mulhu</code> and shifting it right by 3 bits gives the same value for every x. This is one of the big reasons <code>mulhu</code> exists.</p></div>
+    <div class="codebox assembly" data-title="Unsigned a0 / 10 — without a divide instruction">lui   t0, 0xccccd
+addi  t0, t0, -819    # t0 = 0xcccccccd
+mulhu a0, a0, t0      # upper 32 bits of (a0 × 0xcccccccd)
+srli  a0, a0, 3       # 2^35 / 0xcccccccd ≈ 10, so the result is a0 / 10</div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="multiplier-hardware">
+    <h2>Multiplier Hardware: From Shift-Add to the Wallace Tree</h2>
+    <p>Long multiplication by hand is very simple in binary. For each bit of the multiplier that is 1, add the multiplicand shifted left by that bit position; for each 0, skip it. Doing this one bit per cycle gives an <span class="term">iterative shift-add multiplier</span>, built from just one adder and a few registers. The catch is that an XLEN-bit product takes about XLEN cycles.</p>
+
+    <div class="sim" id="shift-add-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>8-Bit Shift-Add Multiplier</h3></div>
+      <div class="sim-view"><canvas id="shift-add-canvas"></canvas></div>
+      <div class="step-description" id="shift-add-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Multiplicand M <output id="shift-add-multiplicand-output"></output></span><input type="range" id="shift-add-multiplicand" min="0" max="255" value="13"></label>
+        <label class="control"><span>Multiplier Q <output id="shift-add-multiplier-output"></output></span><input type="range" id="shift-add-multiplier" min="0" max="255" value="11"></label>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="shift-add-step">Step</button><button class="button" id="shift-add-play">Auto play</button><button class="button" id="shift-add-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Iteration</span><span class="value" id="shift-add-iteration">0 / 8</span></div>
+        <div class="stat"><span class="key">Product P</span><span class="value" id="shift-add-product">0</span></div>
+        <div class="stat"><span class="key">Additions</span><span class="value" id="shift-add-additions">0</span></div>
+      </div>
+      <div class="sim-note">The multiplicand M is added to P only when the least significant bit of the multiplier Q (gold outline) is 1. Each step, M shifts one place left and Q shifts one place right. Set the multiplier to 255 (all eight bits 1) and you get 8 additions; set it to 128 and you get only 1. The number of iterations is always 8.</div>
+    </div>
+
+    <p>Written with RV32I instructions, the same algorithm looks like this. This is exactly what the library function does when the M extension is missing. Each trip around the loop executes 6–7 instructions, which shows why a hardware multiplier is so welcome.</p>
+    <div class="codebox assembly" data-title="Multiplying without M — a0 = a0 × a1 (lower 32 bits)">        li   t0, 0          # accumulates the product
+loop:   andi t1, a1, 1      # least significant bit of the multiplier
+        beqz t1, skip
+        add  t0, t0, a0     # if the bit is 1, add the multiplicand
+skip:   slli a0, a0, 1      # multiplicand shifts left
+        srli a1, a1, 1      # multiplier shifts right
+        bnez a1, loop       # done when no 1 bits remain
+        mv   a0, t0</div>
+
+    <h3>Going Faster: Arrays, Booth, and Wallace Trees</h3>
+    <p>High-performance cores do not wait one bit at a time. They generate all XLEN partial products at once and add them up, and how they add them determines speed and area.</p>
+    <ul>
+      <li><b>Array multiplier</b>: stacks XLEN rows of adders like a staircase and adds the partial products one after another. It is regular and easy to build, but its delay is proportional to XLEN.</li>
+      <li><b>Booth encoding</b>: groups the multiplier two bits at a time (radix 4) so each partial product is one of −2M, −M, 0, M, or 2M. This halves the number of partial products, and it handles signed multiplication naturally.</li>
+      <li><b>Wallace tree</b>: wires up <b>carry-save adders</b> (3 inputs → 2 outputs), which do not propagate carries immediately, into a tree that reduces the pile of partial products to two rows in a logarithmic number of stages, then uses a fast adder just once at the end.</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 840 300" role="img" aria-label="Comparison of iterative, array, and Wallace-tree multiplier structures">
+        <defs>
+          <marker id="structure-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <!-- (a) iterative -->
+        <g transform="translate(10,10)">
+          <rect width="260" height="280" rx="12" class="f-elev"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">(a) Iterative shift-add</text>
+          <rect x="30" y="50" width="90" height="34" rx="6" class="f-teal-soft"/><text x="75" y="72" text-anchor="middle" class="t-mono">M ≪</text>
+          <rect x="140" y="50" width="90" height="34" rx="6" class="f-teal-soft"/><text x="185" y="72" text-anchor="middle" class="t-mono">Q ≫</text>
+          <circle cx="75" cy="130" r="20" class="f-gold-soft"/><text x="75" y="136" text-anchor="middle" class="t t-bold">+</text>
+          <path d="M75 86 V108" class="s-line" marker-end="url(#structure-arrow)"/>
+          <path d="M185 86 V130 H98" class="s-line s-dashed" marker-end="url(#structure-arrow)"/>
+          <path d="M30 187 H16 V130 H52" class="s-accent flow-dash" marker-end="url(#structure-arrow)"/>
+          <text x="150" y="122" class="t-faint">LSB</text>
+          <rect x="30" y="170" width="200" height="34" rx="6" class="f-accent-soft"/><text x="130" y="192" text-anchor="middle" class="t-mono">P (accumulator)</text>
+          <path d="M75 152 V168" class="s-line" marker-end="url(#structure-arrow)"/>
+          <text x="130" y="234" text-anchor="middle" class="t-dim">One adder</text>
+          <text x="130" y="256" text-anchor="middle" class="t-dim">About XLEN cycles</text>
+        </g>
+        <!-- (b) array -->
+        <g transform="translate(290,10)">
+          <rect width="260" height="280" rx="12" class="f-elev"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">(b) Array multiplier</text>
+          <g>
+            <rect x="40" y="48" width="36" height="22" rx="4" class="f-violet-soft"/><rect x="80" y="48" width="36" height="22" rx="4" class="f-violet-soft"/><rect x="120" y="48" width="36" height="22" rx="4" class="f-violet-soft"/><rect x="160" y="48" width="36" height="22" rx="4" class="f-violet-soft"/>
+            <rect x="56" y="82" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="96" y="82" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="136" y="82" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="176" y="82" width="36" height="22" rx="4" class="f-gold-soft"/>
+            <rect x="72" y="116" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="112" y="116" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="152" y="116" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="192" y="116" width="36" height="22" rx="4" class="f-gold-soft"/>
+            <rect x="88" y="150" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="128" y="150" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="168" y="150" width="36" height="22" rx="4" class="f-gold-soft"/><rect x="208" y="150" width="36" height="22" rx="4" class="f-gold-soft"/>
+          </g>
+          <path d="M58 60 L226 172" class="s-gold flow-dash"/>
+          <text x="130" y="200" text-anchor="middle" class="t-faint">One adder row per partial product</text>
+          <text x="130" y="234" text-anchor="middle" class="t-dim">~XLEN² adder cells</text>
+          <text x="130" y="256" text-anchor="middle" class="t-dim">Delay ∝ XLEN</text>
+        </g>
+        <!-- (c) Wallace tree -->
+        <g transform="translate(570,10)">
+          <rect width="260" height="280" rx="12" class="f-elev"/>
+          <text x="130" y="28" text-anchor="middle" class="t t-bold">(c) Booth + Wallace tree</text>
+          <g>
+            <rect x="24" y="46" width="32" height="18" rx="3" class="f-violet-soft"/><rect x="60" y="46" width="32" height="18" rx="3" class="f-violet-soft"/><rect x="96" y="46" width="32" height="18" rx="3" class="f-violet-soft"/><rect x="132" y="46" width="32" height="18" rx="3" class="f-violet-soft"/><rect x="168" y="46" width="32" height="18" rx="3" class="f-violet-soft"/><rect x="204" y="46" width="32" height="18" rx="3" class="f-violet-soft"/>
+            <rect x="40" y="88" width="76" height="22" rx="4" class="f-gold-soft"/><text x="78" y="104" text-anchor="middle" class="t-faint">CSA</text>
+            <rect x="144" y="88" width="76" height="22" rx="4" class="f-gold-soft"/><text x="182" y="104" text-anchor="middle" class="t-faint">CSA</text>
+            <rect x="92" y="134" width="76" height="22" rx="4" class="f-gold-soft"/><text x="130" y="150" text-anchor="middle" class="t-faint">CSA</text>
+            <rect x="70" y="178" width="120" height="24" rx="4" class="f-accent-soft"/><text x="130" y="195" text-anchor="middle" class="t-faint">Fast adder</text>
+          </g>
+          <path d="M40 66 L78 86 M76 66 L78 86 M112 66 L78 86 M148 66 L182 86 M184 66 L182 86 M220 66 L182 86" class="s-line"/>
+          <path d="M78 112 L130 132 M182 112 L130 132 M130 158 V176" class="s-line"/>
+          <text x="130" y="234" text-anchor="middle" class="t-dim">Half the partial products</text>
+          <text x="130" y="256" text-anchor="middle" class="t-dim">Delay ∝ log XLEN · large area</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 9-8.</b> Three multiplier structures. (a) spends a lot of time, and (c) spends a lot of area. Application processors usually pipeline a design from the (c) family so that each multiply has a latency of a few cycles but a new one can start every cycle, while very small microcontrollers use (a) or even leave out Zmmul entirely.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Implementation</th><th>Area</th><th>Latency (XLEN bits)</th><th>Good fit for</th></tr></thead>
+      <tbody>
+        <tr><td>Iterative shift-add (1 bit/cycle)</td><td>One adder + registers</td><td>About XLEN cycles</td><td>Tiny microcontrollers</td></tr>
+        <tr><td>Iterative radix-4 Booth (2 bits/cycle)</td><td>Slightly larger</td><td>About XLEN/2 cycles</td><td>Small cores</td></tr>
+        <tr><td>Array multiplier</td><td>On the order of XLEN² adder cells</td><td>One cycle (long path), or split into pipeline stages</td><td>Mid-range performance</td></tr>
+        <tr><td>Booth + Wallace tree, pipelined</td><td>Large</td><td>Latency of a few cycles, new multiply every cycle</td><td>Application and server processors</td></tr>
+        <tr><td>FPGA DSP blocks</td><td>Already on the chip</td><td>1 to a few cycles</td><td>FPGA soft cores (Zmmul fits well)</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="divider-hardware">
+    <h2>Divider Hardware: Restoring Division</h2>
+    <p>Division is hard to unroll in parallel the way multiplication is, because determining the next quotient bit requires the remainder from the previous step. That is why most cores use iterative dividers, and division takes much longer than multiplication. The most basic method is <span class="term">restoring division</span>, which is just long division as done by hand.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 230" role="img" aria-label="Flowchart of one step of restoring division">
+        <defs>
+          <marker id="restoring-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+          <path id="restoring-loop-path" d="M722 142 V200 H120 V124"/>
+        </defs>
+        <rect x="20" y="40" width="200" height="80" rx="12" class="f-teal-soft"/>
+        <text x="120" y="72" text-anchor="middle" class="t t-bold">① Shift R:Q</text>
+        <text x="120" y="96" text-anchor="middle" class="t">left by 1 bit</text>
+        <path d="M222 80 H262" class="s-line" marker-end="url(#restoring-arrow)"/>
+        <rect x="266" y="40" width="160" height="80" rx="12" class="f-gold-soft"/>
+        <text x="346" y="72" text-anchor="middle" class="t t-bold">② Try subtract</text>
+        <text x="346" y="96" text-anchor="middle" class="t-mono">R ← R − D</text>
+        <path d="M428 80 H468" class="s-line" marker-end="url(#restoring-arrow)"/>
+        <rect x="472" y="54" width="110" height="52" rx="12" class="f-elev"/>
+        <text x="527" y="86" text-anchor="middle" class="t t-bold">R &lt; 0 ?</text>
+        <path d="M584 70 H618 V42 H630" class="s-line" marker-end="url(#restoring-arrow)"/>
+        <text x="600" y="60" text-anchor="middle" class="t-bad">Yes</text>
+        <rect x="634" y="18" width="176" height="52" rx="10" class="f-bad-soft"/>
+        <text x="722" y="40" text-anchor="middle" class="t">③ Restore: R ← R + D</text>
+        <text x="722" y="60" text-anchor="middle" class="t-mono">q = 0</text>
+        <path d="M584 92 H618 V118 H630" class="s-line" marker-end="url(#restoring-arrow)"/>
+        <text x="560" y="128" text-anchor="middle" class="t-ok">No</text>
+        <rect x="634" y="96" width="176" height="44" rx="10" class="f-ok-soft"/>
+        <text x="722" y="124" text-anchor="middle" class="t-mono">q = 1 (keep result)</text>
+        <path d="M722 142 V200 H120 V126" class="s-accent flow-dash" marker-end="url(#restoring-arrow)"/>
+        <path d="M810 44 H816 V200 H722" class="s-accent flow-dash"/>
+        <text x="410" y="222" text-anchor="middle" class="t-accent">Repeat XLEN times → Q = quotient, R = remainder</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="3.4s" begin="-1.2s" repeatCount="indefinite"><mpath href="#restoring-loop-path"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 9-9.</b> One step of restoring division. Shift the remainder R and the dividend Q left together as one unit, then try subtracting the divisor D. If the result is negative, the subtraction “should not have happened,” so add D back to undo it (restore) and set the quotient bit to 0; otherwise set it to 1. Non-restoring division, which eliminates the restore step, and SRT division, which determines several bits at once, are refinements of this method.</figcaption>
+    </figure>
+
+    <div class="sim" id="restoring-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>8-Bit Restoring Divider</h3></div>
+      <div class="sim-view"><canvas id="restoring-canvas"></canvas></div>
+      <div class="step-description" id="restoring-description"></div>
+      <div class="sim-controls">
+        <label class="control"><span>Dividend <output id="restoring-dividend-output"></output></span><input type="range" id="restoring-dividend" min="0" max="255" value="100"></label>
+        <label class="control"><span>Divisor D <output id="restoring-divisor-output"></output></span><input type="range" id="restoring-divisor" min="0" max="255" value="7"></label>
+        <div class="control"><span>Run</span><div class="button-row"><button class="button primary" id="restoring-step">Step</button><button class="button" id="restoring-play">Auto play</button><button class="button" id="restoring-reset">Reset</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Iteration</span><span class="value" id="restoring-iteration">0 / 8</span></div>
+        <div class="stat"><span class="key">Quotient Q</span><span class="value" id="restoring-quotient">—</span></div>
+        <div class="stat"><span class="key">Remainder R</span><span class="value" id="restoring-remainder">—</span></div>
+      </div>
+      <div class="sim-note">Set the divisor to <b>0</b> and run it to the end. Subtracting 0 never yields a negative number, so every quotient bit becomes 1, giving <b>quotient = 255 (all bits set)</b> and remainder = dividend. This is exactly why the spec defines the result of division by zero as “all bits set, with the remainder equal to the dividend”: it simply adopts the value that a plain divider circuit produces without any checks.</div>
+    </div>
+
+    <div class="callout tip"><strong>What about signed division?</strong><p>Signed division is commonly done by performing unsigned division on the absolute values of the operands and then fixing the sign of the result. If the signed quotient for division by zero is also defined as “all bits set (−1),” the result of this unsigned circuit can be used as is. The spec likewise states that it chose these results to keep the hardware simple. Dividers typically take anywhere from a few to several dozen cycles, and many implementations finish early when the operands are small.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>The M extension (v2.0) consists of eight R-type instructions that use the <code>OP</code> opcode with <code>funct7 = 0000001</code>. funct3 selects from <code>mul</code> (000) through <code>remu</code> (111). RV64 adds five W instructions under <code>OP-32</code>.</li>
+      <li><code>mul</code> gives the lower XLEN bits of the product (independent of signedness), and <code>mulh</code>, <code>mulhu</code>, and <code>mulhsu</code> give the upper XLEN bits. The full product is obtained with the sequence <code>mulh[[s]u] rdh, rs1, rs2</code> → <code>mul rdl, rs1, rs2</code> (same source order, rdh ≠ rs1, rs2), which an implementation can fuse into a single multiplication.</li>
+      <li>Division rounds toward zero, and the sign of a nonzero remainder follows the dividend (the same as C).</li>
+      <li>Dividing by zero gives a quotient with all bits set and a remainder equal to the dividend. −2<sup>L−1</sup> ÷ −1 gives quotient = dividend and remainder 0. <b>Neither case traps.</b></li>
+      <li>Why no trap: it avoids creating the only arithmetic trap in the standard ISA, a single branch can check for it when needed, and “all bits set” is the value a simple divider circuit produces naturally.</li>
+      <li>Zmmul (v1.0) is the multiply-only subset of M, suited to small cores and FPGAs for which a divider is a burden.</li>
+      <li>Multipliers trade latency against area, from iterative shift-add to Booth and Wallace trees; division is inherently sequential, so iterative designs (restoring, non-restoring, SRT) are common.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>On RV32, what value does <code>mulhu a0, a1, a2</code> write to a0?</p><div class="options">
+        <button class="option">The lower 32 bits of a1 × a2</button>
+        <button class="option" data-correct>The upper 32 bits of the 64-bit product of a1 and a2 treated as unsigned</button>
+        <button class="option">The upper 32 bits of the 64-bit product of a1 and a2 treated as signed</button>
+        <button class="option">1 if the product exceeds 32 bits, otherwise 0</button>
+      </div><div class="quiz-explanation">mulhu gives the upper half of an unsigned × unsigned product. Signed × signed is mulh, and signed × unsigned is mulhsu.</div></div>
+      <div class="quiz-question"><p>Which field value distinguishes M-extension instructions from the other R-type integer instructions?</p><div class="options">
+        <button class="option">opcode = 0010011</button>
+        <button class="option">funct3 = 111</button>
+        <button class="option" data-correct>funct7 = 0000001</button>
+        <button class="option">funct7 = 0100000</button>
+      </div><div class="quiz-explanation">The opcode is OP (0110011), the same as add, and funct7 = 0000001 marks the multiply/divide group. 0100000 is the value used by sub and sra.</div></div>
+      <div class="quiz-question"><p>On RV32, what is the remainder when <code>rem</code> divides −7 by 2?</p><div class="options">
+        <button class="option" data-correct>−1</button>
+        <button class="option">1</button>
+        <button class="option">−3</button>
+        <button class="option">3</button>
+      </div><div class="quiz-explanation">The quotient rounds toward zero to −3, so the remainder is −7 − 2 × (−3) = −1. The sign of the remainder follows the dividend (−7).</div></div>
+      <div class="quiz-question"><p>On RV32, with a2 = 0, what are the results of <code>div a0, a1, a2</code> and <code>rem a3, a1, a2</code>?</p><div class="options">
+        <button class="option">An illegal-instruction exception is raised</button>
+        <button class="option">a0 = 0, a3 = 0</button>
+        <button class="option" data-correct>a0 = −1 (0xffffffff), a3 = a1</button>
+        <button class="option">a0 = a1, a3 = 0</button>
+      </div><div class="quiz-explanation">Division by zero does not trap: the quotient has all bits set and the remainder is the dividend. “a0 = a1, a3 = 0” is the result for signed overflow.</div></div>
+      <div class="quiz-question"><p>On RV32, what is the quotient when <code>div</code> divides 0x80000000 by −1?</p><div class="options">
+        <button class="option">0x7fffffff</button>
+        <button class="option" data-correct>0x80000000 (the dividend unchanged)</button>
+        <button class="option">0xffffffff</button>
+        <button class="option">An overflow exception</button>
+      </div><div class="quiz-explanation">The true result 2<sup>31</sup> exceeds the 32-bit signed range. The spec defines the quotient as the dividend and the remainder as 0 in this case, with no trap.</div></div>
+      <div class="quiz-question"><p>When computing both the upper and lower halves, which sequence violates the spec's recommended ordering?</p><div class="options">
+        <button class="option"><code>mulh t1, a0, a1</code> followed by <code>mul t0, a0, a1</code></button>
+        <button class="option"><code>mulhu a2, a0, a1</code> followed by <code>mul a3, a0, a1</code></button>
+        <button class="option" data-correct><code>mulh a0, a0, a1</code> followed by <code>mul t0, a0, a1</code></button>
+        <button class="option"><code>mulhsu t2, a0, a1</code> followed by <code>mul t3, a0, a1</code></button>
+      </div><div class="quiz-explanation">rdh (a0) is the same as rs1 (a0). The first instruction overwrites a0, so the second mul multiplies the wrong value, and the pair cannot be fused either.</div></div>
+      <div class="quiz-question"><p>Which statement about a core that implements only Zmmul is correct?</p><div class="options">
+        <button class="option">It has only mul, not the mulh family</button>
+        <button class="option" data-correct>It has mul, mulh, mulhsu, and mulhu (plus mulw on RV64), but no divide or remainder instructions</button>
+        <button class="option">Its encodings differ from M, so it needs separate compiler support</button>
+        <button class="option">It has division but no multiplication</button>
+      </div><div class="quiz-explanation">Zmmul is the multiply part of M, with the same encodings. Implementing M automatically includes Zmmul.</div></div>
+      <div class="quiz-question"><p>What reason does the spec give for defining the quotient of division by zero as “all bits set”?</p><div class="options">
+        <button class="option">To match the bit pattern of floating-point infinity</button>
+        <button class="option">To make it easy for the operating system to detect errors</button>
+        <button class="option" data-correct>It is the value a simple unsigned divider circuit produces naturally, which keeps the circuit simple</button>
+        <button class="option">Because the C standard specifies it</button>
+      </div><div class="quiz-explanation">In a restoring divider, subtracting 0 always succeeds, so every quotient bit becomes 1. You can confirm this yourself in the simulator with a divisor of 0. In C, division by zero is undefined behavior.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — “M” Extension for Integer Multiplication and Division, Version 2.0 · Zmmul v1.0</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zc.html" target="_blank" rel="noopener">Volume I — “Zc*” Extension for Code Size Reduction (c.mul in Zcb)</a></li>
+      <li>David Patterson, John Hennessy, <i>Computer Organization and Design RISC-V Edition</i> — the multiplier and divider discussion in Chapter 3, “Arithmetic for Computers”</li>
+      <li>A. D. Booth, “A Signed Binary Multiplication Technique”, <i>Quarterly Journal of Mechanics and Applied Mathematics</i> (1951)</li>
+      <li>C. S. Wallace, “A Suggestion for a Fast Multiplier”, <i>IEEE Transactions on Electronic Computers</i> (1964)</li>
+      <li>Torbjörn Granlund, Peter L. Montgomery, “Division by Invariant Integers using Multiplication”, PLDI (1994)</li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture”, PhD dissertation, UC Berkeley (2016)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Code boxes: add syntax coloring to assembly text.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  document.querySelectorAll(".codebox.assembly").forEach((box) => {
+    box.innerHTML = window.Riscv.highlightAssembly(box.textContent);
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   RV32 M-instruction calculator
+   Results are computed with BigInt straight from the spec's definitions, and the same inputs are also
+   run on the riscv.js emulator to show that both agree. In effect, the definition is checked twice.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+
+  // ---- Pure computation functions begin (node tests extract and verify this section) ----
+  const WORD_BITS = 32n;
+  const WORD_MASK = (1n << 32n) - 1n;
+  const MOST_NEGATIVE_WORD = -2147483648;
+  const MAXIMUM_UNSIGNED_WORD = 4294967295;
+  const SPECIAL_DIVIDE_BY_ZERO = "divide-by-zero";
+  const SPECIAL_OVERFLOW = "overflow";
+
+  /** 32-bit value as an unsigned BigInt */
+  function unsignedBig(value) { return BigInt(value >>> 0); }
+  /** 32-bit value as a signed BigInt */
+  function signedBig(value) { return BigInt(value | 0); }
+  /** Low 32 bits of a BigInt result as an unsigned Number (negative values fold into two's complement) */
+  function lowWord(bigValue) { return Number(bigValue & WORD_MASK); }
+
+  /**
+   * Computes the results of the eight M instructions exactly as the spec defines them.
+   * Returns: [{ name, funct3, value (unsigned 32-bit), special }]
+   */
+  function computeMultiplyDivideResults(firstOperand, secondOperand) {
+    const signedFirst = signedBig(firstOperand);
+    const signedSecond = signedBig(secondOperand);
+    const unsignedFirst = unsignedBig(firstOperand);
+    const unsignedSecond = unsignedBig(secondOperand);
+    const isDivisorZero = (secondOperand | 0) === 0;
+    // Signed overflow happens in only one case: "most negative number ÷ −1"
+    const isSignedOverflow = (firstOperand | 0) === MOST_NEGATIVE_WORD && (secondOperand | 0) === -1;
+
+    const results = [];
+    results.push({ name: "mul", funct3: "000", value: lowWord(signedFirst * signedSecond), special: null });
+    results.push({ name: "mulh", funct3: "001", value: lowWord((signedFirst * signedSecond) >> WORD_BITS), special: null });
+    results.push({ name: "mulhsu", funct3: "010", value: lowWord((signedFirst * unsignedSecond) >> WORD_BITS), special: null });
+    results.push({ name: "mulhu", funct3: "011", value: lowWord((unsignedFirst * unsignedSecond) >> WORD_BITS), special: null });
+
+    // BigInt division rounds toward zero, and the sign of % follows the dividend. Same rule as RISC-V.
+    let signedQuotient;
+    let signedRemainder;
+    let signedSpecial = null;
+    if (isDivisorZero) {
+      signedQuotient = WORD_MASK;
+      signedRemainder = unsignedFirst;
+      signedSpecial = SPECIAL_DIVIDE_BY_ZERO;
+    } else if (isSignedOverflow) {
+      signedQuotient = unsignedFirst;
+      signedRemainder = 0n;
+      signedSpecial = SPECIAL_OVERFLOW;
+    } else {
+      signedQuotient = signedFirst / signedSecond;
+      signedRemainder = signedFirst % signedSecond;
+    }
+    let unsignedQuotient;
+    let unsignedRemainder;
+    let unsignedSpecial = null;
+    if (isDivisorZero) {
+      unsignedQuotient = WORD_MASK;
+      unsignedRemainder = unsignedFirst;
+      unsignedSpecial = SPECIAL_DIVIDE_BY_ZERO;
+    } else {
+      unsignedQuotient = unsignedFirst / unsignedSecond;
+      unsignedRemainder = unsignedFirst % unsignedSecond;
+    }
+    results.push({ name: "div", funct3: "100", value: lowWord(signedQuotient), special: signedSpecial });
+    results.push({ name: "divu", funct3: "101", value: lowWord(unsignedQuotient), special: unsignedSpecial });
+    results.push({ name: "rem", funct3: "110", value: lowWord(signedRemainder), special: signedSpecial });
+    results.push({ name: "remu", funct3: "111", value: lowWord(unsignedRemainder), special: unsignedSpecial });
+    return results;
+  }
+  // ---- Pure computation functions end ----
+
+  const VERIFY_SOURCE = [
+    "mul    s2, a0, a1",
+    "mulh   s3, a0, a1",
+    "mulhsu s4, a0, a1",
+    "mulhu  s5, a0, a1",
+    "div    s6, a0, a1",
+    "divu   s7, a0, a1",
+    "rem    s8, a0, a1",
+    "remu   s9, a0, a1",
+    "ebreak",
+  ].join("\n");
+  const FIRST_RESULT_REGISTER = 18; // results go into s2 through s9 in order
+  const ARGUMENT_REGISTER_FIRST = 10;
+  const ARGUMENT_REGISTER_SECOND = 11;
+  const VERIFY_STEP_LIMIT = 20;
+  const RESULT_COUNT = 8;
+  const MULTIPLY_INSTRUCTION_COUNT = 4; // first four are multiplies, last four are divide/remainder
+  const SIGNED_QUOTIENT_INDEX = 4;
+  const SIGNED_REMAINDER_INDEX = 6;
+  const verifyProgram = Riscv.assemble(VERIFY_SOURCE);
+  const machine = new Riscv.Machine();
+
+  const SPECIAL_LABELS = { "divide-by-zero": "Division by zero", "overflow": "Signed overflow" };
+  const firstInput = document.getElementById("calculator-first");
+  const secondInput = document.getElementById("calculator-second");
+  const resultGrid = document.getElementById("calculator-results");
+  const operandSummary = document.getElementById("calculator-operands");
+  const description = document.getElementById("calculator-description");
+
+  /** Decimal, hex, or binary text to a 32-bit value. Returns null if out of range */
+  function parseOperand(text) {
+    const parsed = Riscv.parseInteger(text);
+    if (parsed === null || parsed < MOST_NEGATIVE_WORD || parsed > MAXIMUM_UNSIGNED_WORD) return null;
+    return parsed | 0;
+  }
+  function describeValue(value) {
+    return book.toHex(value >>> 0, 32) + " · signed " + (value | 0) + " · unsigned " + (value >>> 0);
+  }
+  function runOnEmulator(firstOperand, secondOperand) {
+    machine.load(verifyProgram);
+    machine.registers[ARGUMENT_REGISTER_FIRST] = firstOperand;
+    machine.registers[ARGUMENT_REGISTER_SECOND] = secondOperand;
+    machine.run(VERIFY_STEP_LIMIT);
+    const values = [];
+    for (let offset = 0; offset < RESULT_COUNT; offset += 1) values.push(machine.registers[FIRST_RESULT_REGISTER + offset] >>> 0);
+    return values;
+  }
+
+  function update() {
+    const firstOperand = parseOperand(firstInput.value);
+    const secondOperand = parseOperand(secondInput.value);
+    if (firstOperand === null || secondOperand === null) {
+      description.innerHTML = "⚠️ Input must be an integer between −2147483648 and 4294967295 (e.g., <code>-7</code>, <code>0x80000000</code>, <code>0b1010</code>).";
+      document.getElementById("calculator-verdict").textContent = "—";
+      return;
+    }
+    operandSummary.innerHTML = "rs1 = <b>" + describeValue(firstOperand) + "</b><br>rs2 = <b>" + describeValue(secondOperand) + "</b>";
+    const results = computeMultiplyDivideResults(firstOperand, secondOperand);
+    const emulatorValues = runOnEmulator(firstOperand, secondOperand);
+    const isEverythingMatching = results.every((result, index) => emulatorValues[index] === result.value);
+    resultGrid.innerHTML = results.map((result, index) => {
+      const isMultiply = index < MULTIPLY_INSTRUCTION_COUNT;
+      const classNames = ["cell", "result-cell", isMultiply ? "is-multiply" : "is-divide"];
+      if (result.special) classNames.push("is-special");
+      const tag = result.special ? '<div class="tag">' + SPECIAL_LABELS[result.special] + "</div>" : "";
+      return '<div class="' + classNames.join(" ") + '"><div class="cell-name"><span>' + result.name + "</span><span>funct3 " + result.funct3 + "</span></div>" +
+        '<div class="cell-value">' + book.toHex(result.value, 32) + "</div>" +
+        '<div class="detail">signed ' + (result.value | 0) + "<br>unsigned " + result.value + "</div>" + tag + "</div>";
+    }).join("");
+
+    const specialNames = [...new Set(results.filter((result) => result.special).map((result) => SPECIAL_LABELS[result.special]))];
+    document.getElementById("calculator-special").textContent = specialNames.length ? specialNames.join(" · ") : "None";
+    const verdict = document.getElementById("calculator-verdict");
+    verdict.textContent = isEverythingMatching ? "All 8 match ✓" : "Mismatch!";
+    verdict.className = "value " + (isEverythingMatching ? "verdict-ok" : "verdict-bad");
+
+    if ((secondOperand | 0) === 0) {
+      description.innerHTML = "The divisor is 0. Without trapping, <code>div</code> and <code>divu</code> return a value with all bits set, and <code>rem</code> and <code>remu</code> return the dividend unchanged.";
+    } else if ((firstOperand | 0) === MOST_NEGATIVE_WORD && (secondOperand | 0) === -1) {
+      description.innerHTML = "−2<sup>31</sup> ÷ −1 = 2<sup>31</sup> does not fit in a signed 32-bit value. <code>div</code> returns the dividend and <code>rem</code> returns 0. <code>divu</code>, which reads the same bits as unsigned (2147483648 ÷ 4294967295), simply gives 0.";
+    } else {
+      const quotient = results[SIGNED_QUOTIENT_INDEX].value | 0;
+      const remainder = results[SIGNED_REMAINDER_INDEX].value | 0;
+      description.innerHTML = "Signed interpretation: " + (firstOperand | 0) + " = " + (secondOperand | 0) + " × (" + quotient + ") + (" + remainder + "). The quotient rounds toward zero, and the sign of the remainder follows the dividend.";
+    }
+  }
+
+  firstInput.addEventListener("input", update);
+  secondInput.addEventListener("input", update);
+  document.querySelectorAll("#calculator-presets button").forEach((button) => {
+    button.addEventListener("click", () => {
+      firstInput.value = button.dataset.first;
+      secondInput.value = button.dataset.second;
+      update();
+    });
+  });
+  update();
+})();
+
+/* ---------------------------------------------------------------------------
+   Assembling a 64-bit product from two instructions
+   Actually runs the high-half instruction and mul on the riscv.js emulator.
+   If rdh is chosen equal to rs1, the first instruction overwrites rs1 and the second mul goes wrong, and that shows up as is.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const MOST_NEGATIVE_WORD = -2147483648;
+  const MAXIMUM_UNSIGNED_WORD = 4294967295;
+  const WORD_BITS = 32n;
+  const WORD_MASK = (1n << 32n) - 1n;
+  const DOUBLE_WORD_BITS = 64;
+  const ARGUMENT_REGISTER_FIRST = 10;
+  const ARGUMENT_REGISTER_SECOND = 11;
+  const LOW_RESULT_REGISTER = 5; // t0
+  const STEP_LIMIT = 10;
+  const ANIMATION_MILLISECONDS = 650;
+  const ANIMATION_DELAY_MILLISECONDS = 350;
+  const BINARY_GROUP_SIZE = 4;
+
+  const firstInput = document.getElementById("product-first");
+  const secondInput = document.getElementById("product-second");
+  const description = document.getElementById("product-description");
+  const machine = new Riscv.Machine();
+  let highInstructionName = "mulhu";
+  let highDestinationName = "t1";
+
+  function parseOperand(text) {
+    const parsed = Riscv.parseInteger(text);
+    if (parsed === null || parsed < MOST_NEGATIVE_WORD || parsed > MAXIMUM_UNSIGNED_WORD) return null;
+    return parsed | 0;
+  }
+  /** The exact product after converting both operands to BigInt according to the chosen interpretation */
+  function exactProduct(firstOperand, secondOperand) {
+    const signedFirst = BigInt(firstOperand | 0);
+    const unsignedFirst = BigInt(firstOperand >>> 0);
+    const signedSecond = BigInt(secondOperand | 0);
+    const unsignedSecond = BigInt(secondOperand >>> 0);
+    if (highInstructionName === "mulh") return signedFirst * signedSecond;
+    if (highInstructionName === "mulhsu") return signedFirst * unsignedSecond;
+    return unsignedFirst * unsignedSecond;
+  }
+
+  function update() {
+    const firstOperand = parseOperand(firstInput.value);
+    const secondOperand = parseOperand(secondInput.value);
+    if (firstOperand === null || secondOperand === null) {
+      description.innerHTML = "⚠️ Input must be an integer between −2147483648 and 4294967295.";
+      return;
+    }
+    const highText = highInstructionName + " " + highDestinationName + ", a0, a1";
+    const lowText = "mul t0, a0, a1";
+    const program = Riscv.assemble(highText + "\n" + lowText + "\nebreak");
+    machine.load(program);
+    machine.registers[ARGUMENT_REGISTER_FIRST] = firstOperand;
+    machine.registers[ARGUMENT_REGISTER_SECOND] = secondOperand;
+    machine.run(STEP_LIMIT);
+    const highRegister = Riscv.registerNumber(highDestinationName);
+    const highValue = machine.registers[highRegister] >>> 0;
+    const lowValue = machine.registers[LOW_RESULT_REGISTER] >>> 0;
+
+    const product = exactProduct(firstOperand, secondOperand);
+    const expectedHigh = Number((product >> WORD_BITS) & WORD_MASK);
+    const expectedLow = Number(product & WORD_MASK);
+    const isHighCorrect = expectedHigh === highValue;
+    const isLowCorrect = expectedLow === lowValue;
+
+    document.getElementById("product-high-instruction").textContent = highText;
+    document.getElementById("product-low-instruction").textContent = lowText;
+    document.getElementById("product-high-result").textContent = highDestinationName + " = " + book.toHex(highValue, 32);
+    document.getElementById("product-low-result").textContent = "t0 = " + book.toHex(lowValue, 32);
+    document.getElementById("product-high-name").textContent = highDestinationName + " · [63:32]";
+    document.getElementById("product-high-value").textContent = book.toHex(highValue, 32);
+    document.getElementById("product-low-value").textContent = book.toHex(lowValue, 32);
+    document.getElementById("product-high-bits").textContent = book.toBinary(highValue, 32, BINARY_GROUP_SIZE);
+    document.getElementById("product-low-bits").textContent = book.toBinary(lowValue, 32, BINARY_GROUP_SIZE);
+    document.getElementById("product-high-half").classList.toggle("is-wrong", !isHighCorrect);
+    document.getElementById("product-low-half").classList.toggle("is-wrong", !isLowCorrect);
+
+    // Show the combined 64-bit value in decimal according to the chosen interpretation
+    const combined = (BigInt(highValue) << WORD_BITS) | BigInt(lowValue);
+    const isSignedView = highInstructionName !== "mulhu";
+    const combinedValue = isSignedView ? BigInt.asIntN(DOUBLE_WORD_BITS, combined) : combined;
+    document.getElementById("product-total").innerHTML = highDestinationName + ":t0 = 0x" + highValue.toString(16).padStart(8, "0") + "_" + lowValue.toString(16).padStart(8, "0") + " = <b>" + combinedValue.toString() + "</b>";
+    document.getElementById("product-expected").textContent = product.toString();
+    const verdict = document.getElementById("product-verdict");
+    const isCorrect = isHighCorrect && isLowCorrect;
+    verdict.textContent = isCorrect ? "Matches exact value ✓" : "Lower half is wrong ✗";
+    verdict.className = "value " + (isCorrect ? "verdict-ok" : "verdict-bad");
+
+    if (isCorrect) {
+      const kind = { mulhu: "unsigned × unsigned", mulh: "signed × signed", mulhsu: "signed (a0) × unsigned (a1)" }[highInstructionName];
+      description.innerHTML = "Interpreted as <b>" + kind + "</b>. The first instruction produces the upper 32 bits and the second the lower 32 bits; concatenated, they give the exact 64-bit value " + product.toString() + ".";
+    } else {
+      description.innerHTML = "The first instruction wrote its result to <b>a0</b> (= rs1). So the second <code>mul t0, a0, a1</code> multiplied the high-half value, not the original operand, by a1, and the lower half came out wrong. This is why the spec requires “rdh ≠ rs1, rs2.”";
+    }
+  }
+
+  function playAssembly() {
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion) return;
+    const highHalf = document.getElementById("product-high-half");
+    const lowHalf = document.getElementById("product-low-half");
+    const keyframes = [{ transform: "translateY(-46px)", opacity: 0 }, { transform: "translateY(0)", opacity: 1 }];
+    highHalf.animate(keyframes, { duration: ANIMATION_MILLISECONDS, easing: "ease-out" });
+    lowHalf.animate(keyframes, { duration: ANIMATION_MILLISECONDS, delay: ANIMATION_DELAY_MILLISECONDS, easing: "ease-out", fill: "backwards" });
+  }
+
+  firstInput.addEventListener("input", update);
+  secondInput.addEventListener("input", update);
+  book.segmented("product-mode", (value) => { highInstructionName = value; update(); });
+  book.segmented("product-destination", (value) => { highDestinationName = value; update(); });
+  document.getElementById("product-assemble").addEventListener("click", () => { update(); playAssembly(); });
+  update();
+})();
+
+/* ---------------------------------------------------------------------------
+   Common framework for step-based canvas animations.
+   Builds a steps array (snapshots) up front, then moves displayIndex gradually toward targetIndex
+   and draws by interpolating between two snapshots. That way "Step" and "Auto play" share the same drawing code.
+--------------------------------------------------------------------------- */
+window.MultiplyChapterStepper = (function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const STEPS_PER_SECOND = 1.5;
+
+  function createStepper(options) {
+    const state = { steps: [], displayIndex: 0, targetIndex: 0, isPlaying: false, lastShownIndex: -1 };
+    const canvasHandle = book.createCanvas(options.canvas, (context, width, height, colors) => {
+      if (!state.steps.length) return;
+      const baseIndex = Math.floor(state.displayIndex);
+      const fraction = state.displayIndex - baseIndex;
+      const current = state.steps[baseIndex];
+      const next = state.steps[Math.min(baseIndex + 1, state.steps.length - 1)];
+      options.draw(context, width, height, colors, current, next, book.easeInOut(fraction));
+    }, options.canvasOptions);
+
+    function refreshText() {
+      // Change the text only after the drawing has fully moved to the next state, so the picture and description stay in sync
+      const shownIndex = Math.floor(state.displayIndex);
+      if (shownIndex === state.lastShownIndex) return;
+      state.lastShownIndex = shownIndex;
+      options.describe(state.steps[shownIndex]);
+    }
+    function setPlayLabel() {
+      options.playButton.textContent = state.isPlaying ? "Pause" : "Auto play";
+    }
+    book.animationLoop(options.canvas, (deltaSeconds) => {
+      let hasChanged = false;
+      if (state.displayIndex < state.targetIndex) {
+        state.displayIndex = Math.min(state.targetIndex, state.displayIndex + deltaSeconds * STEPS_PER_SECOND);
+        hasChanged = true;
+      } else if (state.isPlaying) {
+        if (state.targetIndex < state.steps.length - 1) {
+          state.targetIndex += 1;
+        } else {
+          state.isPlaying = false;
+          setPlayLabel();
+        }
+      }
+      if (hasChanged) {
+        canvasHandle.redraw();
+        refreshText();
+      }
+    });
+
+    function reset() {
+      state.steps = options.buildSteps();
+      state.displayIndex = 0;
+      state.targetIndex = 0;
+      state.isPlaying = false;
+      state.lastShownIndex = -1;
+      setPlayLabel();
+      canvasHandle.redraw();
+      refreshText();
+    }
+    options.stepButton.addEventListener("click", () => {
+      state.isPlaying = false;
+      setPlayLabel();
+      // If pressed mid-animation, finish that step immediately and start moving to the next one
+      if (state.displayIndex < state.targetIndex) {
+        state.displayIndex = state.targetIndex;
+        canvasHandle.redraw();
+        refreshText();
+      }
+      state.targetIndex = Math.min(state.targetIndex + 1, state.steps.length - 1);
+    });
+    options.playButton.addEventListener("click", () => {
+      if (!state.isPlaying && state.targetIndex >= state.steps.length - 1) reset();
+      state.isPlaying = !state.isPlaying;
+      setPlayLabel();
+    });
+    options.resetButton.addEventListener("click", reset);
+    return { reset };
+  }
+
+  /** Draws a single bit cell. The fill and outline change with the emphasis type. */
+  function drawBitCell(context, x, y, size, bit, colors, emphasis) {
+    book.roundedRectangle(context, x + 1, y + 1, size - 2, size - 2, 4);
+    let fillColor = colors.surface;
+    if (bit) {
+      fillColor = colors.accent;
+      if (emphasis === "bad") fillColor = colors.bad;
+      if (emphasis === "ok") fillColor = colors.ok;
+    }
+    context.fillStyle = fillColor;
+    context.fill();
+    context.lineWidth = emphasis === "ring" ? 3 : 1;
+    context.strokeStyle = emphasis === "ring" ? colors.gold : colors.border;
+    context.stroke();
+    book.drawText(context, String(bit), x + size / 2, y + size / 2 + 1, { size: Math.round(size * 0.55), bold: true, mono: true, align: "center", color: bit ? colors.onAccent : colors.dim });
+  }
+
+  return { createStepper, drawBitCell };
+})();
+
+/* ---------------------------------------------------------------------------
+   8-bit shift-add multiplier animation
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const stepper = window.MultiplyChapterStepper;
+
+  // ---- Pure computation functions begin (node tests extract and verify this section) ----
+  const OPERAND_BITS = 8;
+  const PRODUCT_MASK = 0xffff;
+
+  /** Builds every intermediate state of the iterative shift-add multiplication, in order */
+  function buildShiftAddSteps(multiplicand, multiplier) {
+    const steps = [];
+    let shiftedMultiplicand = multiplicand;
+    let remainingMultiplier = multiplier;
+    let product = 0;
+    let additionCount = 0;
+    const snapshot = (kind, iteration, extra) => Object.assign({
+      kind, iteration, multiplicandRegister: shiftedMultiplicand, multiplierRegister: remainingMultiplier, product, additionCount,
+    }, extra || {});
+    steps.push(snapshot("start", 0));
+    for (let iteration = 1; iteration <= OPERAND_BITS; iteration += 1) {
+      const lowestBit = remainingMultiplier & 1;
+      steps.push(snapshot("check", iteration, { lowestBit }));
+      if (lowestBit) {
+        product = (product + shiftedMultiplicand) & PRODUCT_MASK;
+        additionCount += 1;
+        steps.push(snapshot("add", iteration, { lowestBit }));
+      } else {
+        steps.push(snapshot("skip", iteration, { lowestBit }));
+      }
+      shiftedMultiplicand = (shiftedMultiplicand << 1) & PRODUCT_MASK;
+      remainingMultiplier >>= 1;
+      steps.push(snapshot("shift", iteration));
+    }
+    steps.push(snapshot("done", OPERAND_BITS));
+    return steps;
+  }
+  // ---- Pure computation functions end ----
+
+  const PRODUCT_BITS = 16;
+  const MARGIN = 16;
+  const MINIMUM_CELL = 14;
+  const MAXIMUM_CELL = 30;
+  const multiplicandRange = document.getElementById("shift-add-multiplicand");
+  const multiplierRange = document.getElementById("shift-add-multiplier");
+  const description = document.getElementById("shift-add-description");
+  let controller = null;
+
+  function layout(width) {
+    const cell = book.clamp(Math.floor((width - 2 * MARGIN) / PRODUCT_BITS), MINIMUM_CELL, MAXIMUM_CELL);
+    const rowWidth = cell * PRODUCT_BITS;
+    const left = Math.round((width - rowWidth) / 2);
+    // bitIndex 0 is the rightmost cell
+    const columnX = (bitIndex) => left + (PRODUCT_BITS - 1 - bitIndex) * cell;
+    return { cell, rowWidth, left, columnX };
+  }
+
+  function drawRow(context, geometry, y, value, bitCount, colors, options) {
+    const settings = Object.assign({ offsetCells: 0, highlightBit: -1, emphasis: null }, options || {});
+    context.save();
+    context.beginPath();
+    context.rect(geometry.columnX(bitCount - 1) - 1, y - 2, bitCount * geometry.cell + 2, geometry.cell + 4);
+    context.clip();
+    // While shifting, slide the whole row sideways by offsetCells (negative = left).
+    // Only then draw one extra cell past each end, so the incoming 0 slides into view.
+    const isSliding = settings.offsetCells !== 0;
+    const firstBit = isSliding ? -1 : 0;
+    const lastBit = isSliding ? bitCount : bitCount - 1;
+    for (let bitIndex = firstBit; bitIndex <= lastBit; bitIndex += 1) {
+      const bit = bitIndex >= 0 && bitIndex < bitCount ? (value >> bitIndex) & 1 : 0;
+      const x = geometry.columnX(bitIndex) + settings.offsetCells * geometry.cell;
+      let emphasis = settings.emphasis;
+      if (bitIndex === settings.highlightBit) emphasis = "ring";
+      stepper.drawBitCell(context, x, y, geometry.cell, bit, colors, emphasis);
+    }
+    context.restore();
+  }
+
+  function draw(context, width, height, colors, current, next, fraction) {
+    const geometry = layout(width);
+    const labelSize = width < 520 ? 12 : 13;
+    const rowGap = geometry.cell + 34;
+    const multiplicandY = 30;
+    const multiplierY = multiplicandY + rowGap;
+    const productY = multiplierY + rowGap;
+    const rightEdge = geometry.left + geometry.rowWidth;
+    const isShifting = next.kind === "shift" && current !== next;
+    const isAdding = next.kind === "add" && current !== next;
+
+    book.drawText(context, "M multiplicand (shifts left)", geometry.left, multiplicandY - 10, { size: labelSize, bold: true, color: colors.teal });
+    book.drawText(context, "= " + current.multiplicandRegister, rightEdge, multiplicandY - 10, { size: labelSize, mono: true, align: "right", color: colors.dim });
+    drawRow(context, geometry, multiplicandY, current.multiplicandRegister, PRODUCT_BITS, colors, { offsetCells: isShifting ? -fraction : 0 });
+
+    book.drawText(context, "Q multiplier (shifts right)", geometry.left, multiplierY - 10, { size: labelSize, bold: true, color: colors.violet });
+    book.drawText(context, "= " + current.multiplierRegister, rightEdge, multiplierY - 10, { size: labelSize, mono: true, align: "right", color: colors.dim });
+    const shouldRingLowest = current.kind === "check" || current.kind === "add" || current.kind === "skip" || next.kind === "check";
+    drawRow(context, geometry, multiplierY, current.multiplierRegister, OPERAND_BITS, colors, { offsetCells: isShifting ? fraction : 0, highlightBit: shouldRingLowest && !isShifting ? 0 : -1 });
+
+    book.drawText(context, "P product (accumulator)", geometry.left, productY - 10, { size: labelSize, bold: true, color: colors.accent });
+    book.drawText(context, "= " + current.product, rightEdge, productY - 10, { size: labelSize, mono: true, align: "right", color: colors.dim });
+    const productEmphasis = current.kind === "add" ? "ok" : null;
+    drawRow(context, geometry, productY, current.product, PRODUCT_BITS, colors, { emphasis: productEmphasis });
+
+    // While adding: a copy of M moves down toward P
+    if (isAdding) {
+      context.save();
+      context.globalAlpha = 0.75 * (1 - fraction * 0.4);
+      const travelY = book.linearInterpolate(multiplicandY, productY, fraction);
+      drawRow(context, geometry, travelY, current.multiplicandRegister, PRODUCT_BITS, colors, { emphasis: "ok" });
+      context.restore();
+      book.drawText(context, "+", geometry.left - 4, travelY + geometry.cell / 2, { size: 18, bold: true, align: "right", color: colors.ok });
+    }
+    const footerY = productY + geometry.cell + 22;
+    if (current.kind === "done") {
+      book.drawText(context, "Done: P = " + current.product + " (" + current.additionCount + " additions)", width / 2, footerY, { size: 14, bold: true, align: "center", color: colors.ok });
+    } else if (current.iteration > 0) {
+      book.drawText(context, "Iteration " + current.iteration + " / " + OPERAND_BITS, width / 2, footerY, { size: 13, align: "center", color: colors.dim });
+    }
+  }
+
+  function describe(step) {
+    document.getElementById("shift-add-iteration").textContent = step.iteration + " / " + OPERAND_BITS;
+    document.getElementById("shift-add-product").textContent = step.product;
+    document.getElementById("shift-add-additions").textContent = step.additionCount;
+    const texts = {
+      start: "Start. P = 0, M = multiplicand, Q = multiplier. Repeat 8 times.",
+      check: "Iteration " + step.iteration + ": look at the least significant bit of Q → <b>" + step.lowestBit + "</b>",
+      add: "The bit is 1, so <b>P ← P + M</b>. M now holds the multiplicand shifted left by " + (step.iteration - 1) + " places (" + step.multiplicandRegister + "). P = " + step.product,
+      skip: "The bit is 0, so nothing is added this time.",
+      shift: "Shift M left by one place (×2) and Q right by one place. The next bit moves to the rightmost position of Q.",
+      done: "Done. P = " + step.product + " is the multiplicand × multiplier. Additions happened once per 1 bit in the multiplier: " + step.additionCount + " times.",
+    };
+    description.innerHTML = texts[step.kind];
+  }
+
+  controller = stepper.createStepper({
+    canvas: document.getElementById("shift-add-canvas"),
+    canvasOptions: { aspectRatio: 0.3, minimumHeight: 236, maximumHeight: 240 },
+    draw,
+    describe,
+    buildSteps: () => buildShiftAddSteps(Number(multiplicandRange.value), Number(multiplierRange.value)),
+    stepButton: document.getElementById("shift-add-step"),
+    playButton: document.getElementById("shift-add-play"),
+    resetButton: document.getElementById("shift-add-reset"),
+  });
+  book.range("shift-add-multiplicand", () => { if (controller) controller.reset(); }, (value) => value + " (" + book.toBinary(value, OPERAND_BITS) + ")");
+  book.range("shift-add-multiplier", () => { if (controller) controller.reset(); }, (value) => value + " (" + book.toBinary(value, OPERAND_BITS) + ")");
+  controller.reset();
+})();
+
+/* ---------------------------------------------------------------------------
+   8-bit restoring division animation
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const stepper = window.MultiplyChapterStepper;
+
+  // ---- Pure computation functions begin (node tests extract and verify this section) ----
+  const DIVISION_BITS = 8;
+  const QUOTIENT_MASK = 0xff;
+  const QUOTIENT_TOP_BIT = 7;
+
+  /** Every intermediate state of restoring division. remainder may be negative right after the subtraction. */
+  function buildRestoringSteps(dividend, divisor) {
+    const steps = [];
+    let remainder = 0;
+    let quotientRegister = dividend;
+    const snapshot = (kind, iteration, extra) => Object.assign({ kind, iteration, remainder, quotientRegister, divisor, dividend }, extra || {});
+    steps.push(snapshot("start", 0));
+    for (let iteration = 1; iteration <= DIVISION_BITS; iteration += 1) {
+      // Shift R:Q left as one unit. The top bit of Q moves into R.
+      remainder = (remainder << 1) | ((quotientRegister >> QUOTIENT_TOP_BIT) & 1);
+      quotientRegister = (quotientRegister << 1) & QUOTIENT_MASK;
+      steps.push(snapshot("shift", iteration));
+      remainder -= divisor;
+      steps.push(snapshot("subtract", iteration, { isNegative: remainder < 0 }));
+      if (remainder < 0) {
+        remainder += divisor;
+        steps.push(snapshot("restore", iteration, { quotientBit: 0 }));
+      } else {
+        quotientRegister |= 1;
+        steps.push(snapshot("keep", iteration, { quotientBit: 1 }));
+      }
+    }
+    steps.push(snapshot("done", DIVISION_BITS));
+    return steps;
+  }
+  // ---- Pure computation functions end ----
+
+  const REMAINDER_BITS = 9; // right after the shift, R can be up to 2 × 254 + 1, so it needs 9 bits
+  const REMAINDER_MASK = 0x1ff;
+  const TOTAL_BITS = REMAINDER_BITS + DIVISION_BITS;
+  const MARGIN = 16;
+  const MINIMUM_CELL = 14;
+  const MAXIMUM_CELL = 30;
+  const dividendRange = document.getElementById("restoring-dividend");
+  const divisorRange = document.getElementById("restoring-divisor");
+  const description = document.getElementById("restoring-description");
+  let controller = null;
+
+  function layout(width) {
+    const cell = book.clamp(Math.floor((width - 2 * MARGIN) / TOTAL_BITS), MINIMUM_CELL, MAXIMUM_CELL);
+    const rowWidth = cell * TOTAL_BITS;
+    const left = Math.round((width - rowWidth) / 2);
+    // In the combined R:Q row, bitIndex 0 is the rightmost cell of Q and 16 is the leftmost cell of R
+    const columnX = (bitIndex) => left + (TOTAL_BITS - 1 - bitIndex) * cell;
+    return { cell, rowWidth, left, columnX };
+  }
+
+  function drawCombinedRow(context, geometry, y, remainder, quotientRegister, colors, offsetCells, emphasis) {
+    const combined = ((remainder & REMAINDER_MASK) << DIVISION_BITS) | quotientRegister;
+    context.save();
+    context.beginPath();
+    context.rect(geometry.left - 1, y - 2, geometry.rowWidth + 2, geometry.cell + 4);
+    context.clip();
+    const isSliding = offsetCells !== 0;
+    const firstBit = isSliding ? -1 : 0;
+    const lastBit = isSliding ? TOTAL_BITS : TOTAL_BITS - 1;
+    for (let bitIndex = firstBit; bitIndex <= lastBit; bitIndex += 1) {
+      const bit = bitIndex >= 0 && bitIndex < TOTAL_BITS ? (combined >> bitIndex) & 1 : 0;
+      const x = geometry.columnX(bitIndex) + offsetCells * geometry.cell;
+      // Right after a subtraction, only the R cells show the verdict in color; when setting the quotient bit, only the rightmost cell of Q gets an outline
+      const isRemainderCell = bitIndex >= DIVISION_BITS;
+      let cellEmphasis = null;
+      if (emphasis === "quotient-bit") {
+        if (bitIndex === 0) cellEmphasis = "ring";
+      } else if (isRemainderCell) {
+        cellEmphasis = emphasis;
+      }
+      stepper.drawBitCell(context, x, y, geometry.cell, bit, colors, cellEmphasis);
+    }
+    context.restore();
+    // Boundary line between R and Q
+    const boundaryX = geometry.columnX(DIVISION_BITS - 1);
+    context.strokeStyle = colors.gold;
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(boundaryX, y - 6);
+    context.lineTo(boundaryX, y + geometry.cell + 6);
+    context.stroke();
+  }
+
+  function drawDivisorRow(context, geometry, y, divisor, colors, alpha) {
+    context.save();
+    context.globalAlpha = alpha;
+    for (let bitIndex = 0; bitIndex < REMAINDER_BITS; bitIndex += 1) {
+      const bit = (divisor >> bitIndex) & 1;
+      stepper.drawBitCell(context, geometry.columnX(bitIndex + DIVISION_BITS), y, geometry.cell, bit, colors, null);
+    }
+    context.restore();
+  }
+
+  function draw(context, width, height, colors, current, next, fraction) {
+    const geometry = layout(width);
+    const labelSize = width < 520 ? 12 : 13;
+    const combinedY = 32;
+    const divisorY = combinedY + geometry.cell + 44;
+    const remainderLeft = geometry.left;
+    const quotientLeft = geometry.columnX(DIVISION_BITS - 1);
+    const isShifting = next.kind === "shift" && current !== next;
+    const isSubtracting = next.kind === "subtract" && current !== next;
+
+    book.drawText(context, "R remainder", remainderLeft, combinedY - 12, { size: labelSize, bold: true, color: colors.teal });
+    book.drawText(context, "Q dividend → quot.", quotientLeft + 6, combinedY - 12, { size: labelSize, bold: true, color: colors.violet });
+
+    let emphasis = null;
+    if (current.kind === "subtract") emphasis = current.isNegative ? "bad" : "ok";
+    if (current.kind === "restore" || current.kind === "keep") emphasis = "quotient-bit";
+    drawCombinedRow(context, geometry, combinedY, current.remainder, current.quotientRegister, colors, isShifting ? -fraction : 0, emphasis);
+
+    const divisorTravelY = isSubtracting ? book.linearInterpolate(divisorY, combinedY, fraction) : divisorY;
+    book.drawText(context, "D divisor = " + current.divisor, remainderLeft, divisorY - 12, { size: labelSize, bold: true, color: colors.gold });
+    drawDivisorRow(context, geometry, divisorTravelY, current.divisor, colors, isSubtracting ? 1 - fraction * 0.5 : 1);
+    if (isSubtracting) book.drawText(context, "−", remainderLeft - 4, divisorTravelY + geometry.cell / 2, { size: 20, bold: true, align: "right", color: colors.bad });
+
+    const statusY = divisorY + geometry.cell + 34;
+    const statusSize = width < 520 ? 13 : 15;
+    let statusText = "R = " + current.remainder + ",  Q = " + current.quotientRegister;
+    let statusColor = colors.dim;
+    if (current.kind === "subtract") {
+      statusText = current.isNegative ? "R − D = " + current.remainder + " < 0 → should not subtract" : "R − D = " + current.remainder + " ≥ 0 → can subtract";
+      statusColor = current.isNegative ? colors.bad : colors.ok;
+    } else if (current.kind === "restore") {
+      statusText = "Restore: R = " + current.remainder + ", quotient bit q = 0";
+      statusColor = colors.bad;
+    } else if (current.kind === "keep") {
+      statusText = "Keep: R = " + current.remainder + ", quotient bit q = 1";
+      statusColor = colors.ok;
+    } else if (current.kind === "done") {
+      statusText = "Quotient = " + current.quotientRegister + ",  remainder = " + current.remainder;
+      statusColor = colors.accent;
+    }
+    book.drawText(context, statusText, width / 2, statusY, { size: statusSize, bold: true, align: "center", color: statusColor });
+    if (current.iteration > 0 && current.kind !== "done") {
+      book.drawText(context, "Iteration " + current.iteration + " / " + DIVISION_BITS, width / 2, statusY + 24, { size: 12, align: "center", color: colors.faint });
+    }
+  }
+
+  function describe(step) {
+    document.getElementById("restoring-iteration").textContent = step.iteration + " / " + DIVISION_BITS;
+    const isFinished = step.kind === "done";
+    document.getElementById("restoring-quotient").textContent = isFinished ? step.quotientRegister + " (" + book.toHex(step.quotientRegister, DIVISION_BITS) + ")" : "computing";
+    document.getElementById("restoring-remainder").textContent = isFinished ? String(step.remainder) : "computing";
+    const texts = {
+      start: "Start. R = 0, Q = dividend " + step.dividend + ", D = " + step.divisor + ". Repeat 8 times.",
+      shift: "Iteration " + step.iteration + ": shift all of R:Q left by one place. The top bit of Q moves into the lowest position of R. R = " + step.remainder,
+      subtract: "Try subtracting D from R: R = " + step.remainder + (step.isNegative ? " — negative." : " — zero or more."),
+      restore: "It was negative, so add D back to <b>restore</b> R and put quotient bit <b>0</b> into the lowest position of Q.",
+      keep: "Keep the subtraction result and put quotient bit <b>1</b> into the lowest position of Q.",
+      done: step.divisor === 0
+        ? "Done. Because the divisor is 0, every subtraction “succeeded,” so the quotient has <b>all bits set (" + step.quotientRegister + ")</b> and the remainder is <b>" + step.remainder + ", the same as the dividend</b>. This is exactly the RISC-V division-by-zero rule."
+        : "Done. " + step.dividend + " = " + step.divisor + " × " + step.quotientRegister + " + " + step.remainder + ".",
+    };
+    description.innerHTML = texts[step.kind];
+  }
+
+  controller = stepper.createStepper({
+    canvas: document.getElementById("restoring-canvas"),
+    canvasOptions: { aspectRatio: 0.27, minimumHeight: 214, maximumHeight: 218 },
+    draw,
+    describe,
+    buildSteps: () => buildRestoringSteps(Number(dividendRange.value), Number(divisorRange.value)),
+    stepButton: document.getElementById("restoring-step"),
+    playButton: document.getElementById("restoring-play"),
+    resetButton: document.getElementById("restoring-reset"),
+  });
+  book.range("restoring-dividend", () => { if (controller) controller.reset(); }, (value) => value + " (" + book.toBinary(value, DIVISION_BITS) + ")");
+  book.range("restoring-divisor", () => { if (controller) controller.reset(); }, (value) => value + " (" + book.toBinary(value, DIVISION_BITS) + ")");
+  controller.reset();
+})();
+</script>
+</body>
+</html>

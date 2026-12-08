@@ -1,0 +1,1408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>24 Instruction Card, Glossary, and Final Quiz · RISC-V Book</title>
+<meta name="description" content="A searchable, filterable RISC-V instruction reference card, a major-opcode map, register and CSR cards, a map of ratified extensions, a glossary linked to each chapter, and a 24-question final quiz that reviews the whole book.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Instruction card */
+  .card-filters { padding: 14px 16px; display: grid; gap: 10px; border-bottom: 1px solid var(--border); }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .filter-row > .label { font-size: 12.5px; font-weight: 700; color: var(--text-faint); margin-right: 4px; min-width: 42px; }
+  .filter-chip { font: inherit; font-size: 13px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); cursor: pointer; line-height: 1.5; }
+  .filter-chip:hover { border-color: var(--accent); }
+  .filter-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .search-input { font: inherit; font-size: 14.5px; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 9px; padding: 7px 11px; width: 100%; max-width: 360px; min-width: 0; }
+  .search-input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .format-select { font: inherit; font-size: 14px; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 9px; padding: 6px 9px; }
+  .opcode-filter-tag { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12.5px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--accent-2-soft); color: var(--accent-2); font-weight: 700; }
+  .opcode-filter-tag button { font: inherit; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 6px; }
+  .instruction-detail { padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--canvas-bg); min-height: 150px; }
+  .instruction-detail h4 { margin: 0 0 4px; font-family: var(--mono); font-size: 20px; color: var(--accent); }
+  .instruction-detail .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .instruction-detail p { margin: 4px 0; font-size: 14.5px; color: var(--text-dim); }
+  .instruction-detail .example { font-family: var(--mono); font-size: 13.5px; margin-top: 8px; overflow-wrap: anywhere; }
+  .instruction-detail .example b { color: var(--accent-2); }
+  .bitfield.compressed { max-width: 62%; }
+  @media (max-width: 640px) { .bitfield.compressed { max-width: 100%; } .bitfield .field .name { font-size: 11px; } .bitfield .field .value { font-size: 10.5px; } }
+  .card-table-wrap { max-height: 520px; overflow: auto; border: 0; border-radius: 0; margin: 0; }
+  .card-table-wrap thead th { position: sticky; top: 0; z-index: 1; }
+  table.card-table td, table.card-table th { padding: 6px 10px; font-size: 13.5px; }
+  table.card-table td.mnemonic { font-family: var(--mono); font-weight: 700; color: var(--accent); white-space: nowrap; }
+  table.card-table td.syntax, table.card-table td.encoding { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
+  table.card-table tbody tr { cursor: pointer; }
+  table.card-table tbody tr:hover { background: var(--surface); }
+  table.card-table tbody tr.selected { background: var(--accent-soft); }
+  @media (max-width: 640px) { table.card-table .column-encoding, table.card-table .column-format { display: none; } table.card-table td.meaning { min-width: 150px; } }
+
+  /* Opcode map */
+  .opcode-map svg .opcode-cell { cursor: pointer; }
+  .opcode-map svg .opcode-cell rect { transition: stroke-width 0.2s; }
+  .opcode-map svg .opcode-cell:hover rect { stroke-width: 2.6; }
+  .opcode-map svg #opcode-cursor { transition: transform 0.45s cubic-bezier(.3,.8,.3,1); }
+  .opcode-info { font-size: 14.5px; padding: 10px 4px 0; min-height: 52px; color: var(--text-dim); }
+  .opcode-info b { color: var(--text); font-family: var(--mono); }
+
+  /* Extension map */
+  .extension-map svg a .map-chip { transition: fill 0.2s; }
+  .extension-map svg a:hover .map-chip { fill: var(--accent-soft); }
+
+  /* Glossary */
+  .flip-stage { padding: 18px; display: grid; place-items: center; background: var(--canvas-bg); }
+  .flip-card { perspective: 1100px; width: min(460px, 100%); height: 220px; cursor: pointer; }
+  .flip-inner { position: relative; width: 100%; height: 100%; transition: transform 0.8s cubic-bezier(.4,.2,.2,1); transform-style: preserve-3d; }
+  .flip-card.flipped .flip-inner { transform: rotateY(180deg); }
+  .flip-face { position: absolute; inset: 0; border-radius: 16px; border: 1px solid var(--border); backface-visibility: hidden; -webkit-backface-visibility: hidden; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 16px 20px; gap: 6px; }
+  .flip-front { background: linear-gradient(135deg, var(--accent-soft), var(--accent-2-soft)); }
+  .flip-front .term-name { font-size: 28px; font-weight: 800; letter-spacing: -0.02em; }
+  .flip-front .term-english { font-family: var(--mono); color: var(--text-dim); font-size: 14px; }
+  .flip-back { background: var(--bg-elev); transform: rotateY(180deg); font-size: 15px; line-height: 1.6; color: var(--text); }
+  .flip-back .chapter-link { font-size: 13px; }
+  @media (prefers-reduced-motion: reduce) { .flip-inner { transition: none; } }
+  .glossary-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 12px; }
+  .glossary-list { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+  .glossary-entry { border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; background: var(--bg-elev); }
+  .glossary-entry .entry-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .glossary-entry b { font-size: 15.5px; }
+  .glossary-entry .entry-english { font-family: var(--mono); font-size: 12px; color: var(--text-faint); }
+  .glossary-entry p { margin: 5px 0 6px; font-size: 14px; color: var(--text-dim); line-height: 1.6; }
+  .glossary-entry a { font-size: 12.5px; }
+  .glossary-count { font-size: 13.5px; color: var(--text-faint); }
+</style>
+</head>
+<body data-chapter="reference">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 24</div>
+    <h1>Instruction Card, Glossary, and Final Quiz</h1>
+    <p class="lead">The last chapter is a <strong>reference room</strong> to keep at hand long after you close the book. It contains a searchable, filterable instruction reference card, a map of the major opcodes of 32-bit instructions, register and CSR cards, an extension map that gathers every extension in ISA Manual v20260120 on one page, and a glossary with links to each chapter. At the end waits a 24-question final quiz that revisits Chapters 1 through 23 one question at a time.</p>
+    <ul class="objectives">
+      <li>Find instructions by mnemonic, extension, or format, and check their bit fields and a real encoding example.</li>
+      <li>See at a glance how the 32-bit instruction space is divided up on the opcode map.</li>
+      <li>Look up the ABI names of the integer and floating-point registers and the addresses of commonly used CSRs.</li>
+      <li>Use the map to locate where each ratified extension lives in the specification and in this book.</li>
+      <li>Review key terms with the glossary, and test yourself on the whole book with the final quiz.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">RV32/64G Instruction Set Listings</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Privileged · CSR Listing</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-insns.html" target="_blank" rel="noopener">Privileged Instruction Listings</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="instruction-card">
+    <h2>Instruction Reference Card</h2>
+    <p>The card below covers the RV32I and RV64I base ISAs, M, A, F and D (main instructions), Zicsr and Zifencei, C (main instructions), Zba, Zbb, and Zbs, Zicond, and the privileged instructions (<code>mret</code>, <code>sret</code>, <code>wfi</code>, <code>sfence.vma</code>, <code>hfence.*</code>, and so on). The encoding values were taken from the instruction listings in ISA Manual v20260120 (Unprivileged Chapter 35, Privileged Chapter 18) and from the encoding figures in the B and Zicond chapters. First, let us recall the six basic formats of 32-bit instructions (<a href="encoding.html">Chapter 4</a>).</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 330" role="img" aria-label="Bit layout of the R, R4, I, S, B, U, and J formats">
+        <g font-size="12">
+          <text x="120" y="22" class="t-faint">31</text><text x="214" y="22" class="t-faint">25</text><text x="252" y="22" class="t-faint">24</text><text x="356" y="22" class="t-faint">20</text><text x="378" y="22" class="t-faint">19</text><text x="480" y="22" class="t-faint">15</text><text x="502" y="22" class="t-faint">14</text><text x="562" y="22" class="t-faint">12</text><text x="584" y="22" class="t-faint">11</text><text x="688" y="22" class="t-faint">7</text><text x="708" y="22" class="t-faint">6</text><text x="828" y="22" class="t-faint">0</text>
+        </g>
+        <!-- Each row: format name + fields -->
+        <g transform="translate(0,32)">
+          <text x="20" y="25" class="t t-bold">R</text>
+          <rect x="120" y="4" width="126" height="32" class="f-violet-soft"/><text x="183" y="25" text-anchor="middle" class="t-mono">funct7</text>
+          <rect x="246" y="4" width="126" height="32" class="f-teal-soft"/><text x="309" y="25" text-anchor="middle" class="t-mono">rs2</text>
+          <rect x="372" y="4" width="126" height="32" class="f-teal-soft"/><text x="435" y="25" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="498" y="4" width="80" height="32" class="f-violet-soft"/><text x="538" y="25" text-anchor="middle" class="t-mono">funct3</text>
+          <rect x="578" y="4" width="126" height="32" class="f-teal-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,72)">
+          <text x="20" y="25" class="t t-bold">R4</text>
+          <rect x="120" y="4" width="90" height="32" class="f-teal-soft"/><text x="165" y="25" text-anchor="middle" class="t-mono">rs3</text>
+          <rect x="210" y="4" width="36" height="32" class="f-violet-soft"/><text x="228" y="25" text-anchor="middle" class="t-mono" style="font-size:11px">fmt</text>
+          <rect x="246" y="4" width="126" height="32" class="f-teal-soft"/><text x="309" y="25" text-anchor="middle" class="t-mono">rs2</text>
+          <rect x="372" y="4" width="126" height="32" class="f-teal-soft"/><text x="435" y="25" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="498" y="4" width="80" height="32" class="f-violet-soft"/><text x="538" y="25" text-anchor="middle" class="t-mono">rm</text>
+          <rect x="578" y="4" width="126" height="32" class="f-teal-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,112)">
+          <text x="20" y="25" class="t t-bold">I</text>
+          <rect x="120" y="4" width="252" height="32" class="f-gold-soft"/><text x="246" y="25" text-anchor="middle" class="t-mono">imm[11:0]</text>
+          <rect x="372" y="4" width="126" height="32" class="f-teal-soft"/><text x="435" y="25" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="498" y="4" width="80" height="32" class="f-violet-soft"/><text x="538" y="25" text-anchor="middle" class="t-mono">funct3</text>
+          <rect x="578" y="4" width="126" height="32" class="f-teal-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,152)">
+          <text x="20" y="25" class="t t-bold">S</text>
+          <rect x="120" y="4" width="126" height="32" class="f-gold-soft"/><text x="183" y="25" text-anchor="middle" class="t-mono">imm[11:5]</text>
+          <rect x="246" y="4" width="126" height="32" class="f-teal-soft"/><text x="309" y="25" text-anchor="middle" class="t-mono">rs2</text>
+          <rect x="372" y="4" width="126" height="32" class="f-teal-soft"/><text x="435" y="25" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="498" y="4" width="80" height="32" class="f-violet-soft"/><text x="538" y="25" text-anchor="middle" class="t-mono">funct3</text>
+          <rect x="578" y="4" width="126" height="32" class="f-gold-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">imm[4:0]</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,192)">
+          <text x="20" y="25" class="t t-bold">B</text>
+          <rect x="120" y="4" width="126" height="32" class="f-gold-soft"/><text x="183" y="25" text-anchor="middle" class="t-mono">imm[12|10:5]</text>
+          <rect x="246" y="4" width="126" height="32" class="f-teal-soft"/><text x="309" y="25" text-anchor="middle" class="t-mono">rs2</text>
+          <rect x="372" y="4" width="126" height="32" class="f-teal-soft"/><text x="435" y="25" text-anchor="middle" class="t-mono">rs1</text>
+          <rect x="498" y="4" width="80" height="32" class="f-violet-soft"/><text x="538" y="25" text-anchor="middle" class="t-mono">funct3</text>
+          <rect x="578" y="4" width="126" height="32" class="f-gold-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">imm[4:1|11]</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,232)">
+          <text x="20" y="25" class="t t-bold">U</text>
+          <rect x="120" y="4" width="458" height="32" class="f-gold-soft"/><text x="349" y="25" text-anchor="middle" class="t-mono">imm[31:12]</text>
+          <rect x="578" y="4" width="126" height="32" class="f-teal-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <g transform="translate(0,272)">
+          <text x="20" y="25" class="t t-bold">J</text>
+          <rect x="120" y="4" width="458" height="32" class="f-gold-soft"/><text x="349" y="25" text-anchor="middle" class="t-mono">imm[20|10:1|11|19:12]</text>
+          <rect x="578" y="4" width="126" height="32" class="f-teal-soft"/><text x="641" y="25" text-anchor="middle" class="t-mono">rd</text>
+          <rect x="704" y="4" width="136" height="32" class="f-accent-soft"/><text x="772" y="25" text-anchor="middle" class="t-mono">opcode</text>
+        </g>
+        <text x="60" y="56" text-anchor="middle" class="t-faint">Integer</text>
+        <text x="60" y="96" text-anchor="middle" class="t-faint">FMA</text>
+      </svg></div>
+      <figcaption><b>Figure 24-1.</b> 32-bit instruction formats. rs1, rs2, and rd (teal) sit in the same place in every format; only the immediate (gold) is scattered differently from format to format. R4 is the format used by the fused multiply-add instructions of F and D (<code>fmadd</code> and friends); it has a third source register rs3, a precision field fmt, and a rounding-mode field rm.</figcaption>
+    </figure>
+
+    <div class="sim" id="card-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Instruction Reference Card</h3></div>
+      <div class="card-filters">
+        <div class="filter-row"><span class="label">Ext.</span><span id="card-extension-filters" style="display:contents"></span></div>
+        <div class="filter-row">
+          <span class="label">Search</span>
+          <input type="text" class="search-input" id="card-search" placeholder="e.g. add, floating-point, amo, czero" autocomplete="off">
+          <select class="format-select" id="card-format" aria-label="Format">
+            <option value="all">All formats</option>
+            <option value="R">R</option><option value="R4">R4</option><option value="I">I</option><option value="S">S</option>
+            <option value="B">B</option><option value="U">U</option><option value="J">J</option><option value="C">16-bit compressed (C*)</option>
+          </select>
+          <span id="card-opcode-tag"></span>
+        </div>
+      </div>
+      <div class="instruction-detail" id="card-detail"></div>
+      <div class="table-wrap card-table-wrap"><table class="card-table">
+        <thead><tr><th>Instruction</th><th>Extension</th><th class="column-format">Format</th><th>Syntax</th><th>Meaning</th><th class="column-encoding">opcode · funct3 · funct7</th></tr></thead>
+        <tbody id="card-body"></tbody>
+      </table></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Shown</span><span class="value" id="card-shown">0</span></div>
+        <div class="stat"><span class="key">Total on card</span><span class="value" id="card-total">0</span></div>
+      </div>
+      <div class="sim-note">Click a row to see its bit fields and an example encoding above. Registers are filled in as rd=a0 (x10), rs1=a1 (x11), rs2=a2 (x12), and rs3=fa3. Instructions the <code>riscv.js</code> encoder knows (RV32I, RV64I, M, Zicsr) are encoded with that encoder; the remaining 32-bit instructions are computed by plugging the same example values into the fixed bits from the spec listings. For 16-bit compressed instructions, whose immediate bits are scattered in complicated ways, only the field layout is shown.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="opcode-map">
+    <h2>Major Opcode Map</h2>
+    <p>The low two bits of a 32-bit instruction, <code>inst[1:0]</code>, are always <code>11</code> (<code>00</code>, <code>01</code>, and <code>10</code> are the three quadrants of 16-bit compressed instructions). The remaining five bits, <code>inst[6:2]</code>, select one of 32 <span class="term">major opcodes</span>. The table in the spec uses <code>inst[6:5]</code> for rows and <code>inst[4:2]</code> for columns.</p>
+    <figure class="diagram opcode-map">
+      <div class="scroll-x"><svg id="opcode-map-svg" viewBox="0 0 860 300" role="img" aria-label="RISC-V 32-bit major opcode map. Clicking a cell filters the instruction card to that opcode's instructions."></svg></div>
+      <div class="opcode-info" id="opcode-info"></div>
+      <figcaption><b>Figure 24-2.</b> The RISC-V major opcode map (<code>inst[1:0]=11</code>), reproduced from the table in Unprivileged Chapter 35 of ISA Manual v20260120. A gold outline steps through the cells one by one and shows a description; clicking a cell filters the instruction card above to the instructions that use that opcode. <i>custom-0–3</i> are custom spaces that standard extensions will avoid, and <i>reserved</i> is space set aside for future standard extensions. The rightmost column is used for encoding instruction lengths longer than 32 bits.</figcaption>
+    </figure>
+    <p>Compressed instructions (<a href="compressed.html">Chapter 13</a>) have a similar map. The low two bits, <code>op</code>, select the quadrant, and the top three bits, <code>funct3</code> (<code>inst[15:13]</code>), select the cell.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 236" role="img" aria-label="RVC 16-bit compressed instruction opcode map">
+        <g font-size="12">
+          <text x="70" y="22" text-anchor="middle" class="t-faint">op \ funct3</text>
+          <text x="152" y="22" text-anchor="middle" class="t-mono">000</text><text x="240" y="22" text-anchor="middle" class="t-mono">001</text><text x="328" y="22" text-anchor="middle" class="t-mono">010</text><text x="416" y="22" text-anchor="middle" class="t-mono">011</text><text x="504" y="22" text-anchor="middle" class="t-mono">100</text><text x="592" y="22" text-anchor="middle" class="t-mono">101</text><text x="680" y="22" text-anchor="middle" class="t-mono">110</text><text x="768" y="22" text-anchor="middle" class="t-mono">111</text>
+        </g>
+        <g class="t-mono" font-size="12">
+          <text x="70" y="62" text-anchor="middle" class="t-mono">00</text>
+          <rect x="110" y="36" width="84" height="44" rx="6" class="f-accent-soft"/><text x="152" y="62" text-anchor="middle" class="t-mono" style="font-size:11.5px">ADDI4SPN</text>
+          <rect x="198" y="36" width="84" height="44" rx="6" class="f-violet-soft"/><text x="240" y="62" text-anchor="middle" class="t-mono" style="font-size:11.5px">FLD</text>
+          <rect x="286" y="36" width="84" height="44" rx="6" class="f-teal-soft"/><text x="328" y="62" text-anchor="middle" class="t-mono" style="font-size:11.5px">LW</text>
+          <rect x="374" y="36" width="84" height="44" rx="6" class="f-teal-soft"/><text x="416" y="56" text-anchor="middle" class="t-mono" style="font-size:11px">FLW (32)</text><text x="416" y="72" text-anchor="middle" class="t-mono" style="font-size:11px">LD (64)</text>
+          <rect x="462" y="36" width="84" height="44" rx="6" class="f-surface"/><text x="504" y="62" text-anchor="middle" class="t-faint">reserved</text>
+          <rect x="550" y="36" width="84" height="44" rx="6" class="f-violet-soft"/><text x="592" y="62" text-anchor="middle" class="t-mono" style="font-size:11.5px">FSD</text>
+          <rect x="638" y="36" width="84" height="44" rx="6" class="f-teal-soft"/><text x="680" y="62" text-anchor="middle" class="t-mono" style="font-size:11.5px">SW</text>
+          <rect x="726" y="36" width="84" height="44" rx="6" class="f-teal-soft"/><text x="768" y="56" text-anchor="middle" class="t-mono" style="font-size:11px">FSW (32)</text><text x="768" y="72" text-anchor="middle" class="t-mono" style="font-size:11px">SD (64)</text>
+        </g>
+        <g>
+          <text x="70" y="110" text-anchor="middle" class="t-mono">01</text>
+          <rect x="110" y="84" width="84" height="44" rx="6" class="f-accent-soft"/><text x="152" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">ADDI</text>
+          <rect x="198" y="84" width="84" height="44" rx="6" class="f-gold-soft"/><text x="240" y="104" text-anchor="middle" class="t-mono" style="font-size:11px">JAL (32)</text><text x="240" y="120" text-anchor="middle" class="t-mono" style="font-size:11px">ADDIW (64)</text>
+          <rect x="286" y="84" width="84" height="44" rx="6" class="f-accent-soft"/><text x="328" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">LI</text>
+          <rect x="374" y="84" width="84" height="44" rx="6" class="f-accent-soft"/><text x="416" y="104" text-anchor="middle" class="t-mono" style="font-size:11px">LUI /</text><text x="416" y="120" text-anchor="middle" class="t-mono" style="font-size:11px">ADDI16SP</text>
+          <rect x="462" y="84" width="84" height="44" rx="6" class="f-accent-soft"/><text x="504" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">MISC-ALU</text>
+          <rect x="550" y="84" width="84" height="44" rx="6" class="f-gold-soft"/><text x="592" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">J</text>
+          <rect x="638" y="84" width="84" height="44" rx="6" class="f-gold-soft"/><text x="680" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">BEQZ</text>
+          <rect x="726" y="84" width="84" height="44" rx="6" class="f-gold-soft"/><text x="768" y="110" text-anchor="middle" class="t-mono" style="font-size:11.5px">BNEZ</text>
+        </g>
+        <g>
+          <text x="70" y="158" text-anchor="middle" class="t-mono">10</text>
+          <rect x="110" y="132" width="84" height="44" rx="6" class="f-accent-soft"/><text x="152" y="158" text-anchor="middle" class="t-mono" style="font-size:11.5px">SLLI</text>
+          <rect x="198" y="132" width="84" height="44" rx="6" class="f-violet-soft"/><text x="240" y="158" text-anchor="middle" class="t-mono" style="font-size:11.5px">FLDSP</text>
+          <rect x="286" y="132" width="84" height="44" rx="6" class="f-teal-soft"/><text x="328" y="158" text-anchor="middle" class="t-mono" style="font-size:11.5px">LWSP</text>
+          <rect x="374" y="132" width="84" height="44" rx="6" class="f-teal-soft"/><text x="416" y="152" text-anchor="middle" class="t-mono" style="font-size:11px">FLWSP (32)</text><text x="416" y="168" text-anchor="middle" class="t-mono" style="font-size:11px">LDSP (64)</text>
+          <rect x="462" y="132" width="84" height="44" rx="6" class="f-gold-soft"/><text x="504" y="152" text-anchor="middle" class="t-mono" style="font-size:11px">J[AL]R /</text><text x="504" y="168" text-anchor="middle" class="t-mono" style="font-size:11px">MV / ADD</text>
+          <rect x="550" y="132" width="84" height="44" rx="6" class="f-violet-soft"/><text x="592" y="158" text-anchor="middle" class="t-mono" style="font-size:11.5px">FSDSP</text>
+          <rect x="638" y="132" width="84" height="44" rx="6" class="f-teal-soft"/><text x="680" y="158" text-anchor="middle" class="t-mono" style="font-size:11.5px">SWSP</text>
+          <rect x="726" y="132" width="84" height="44" rx="6" class="f-teal-soft"/><text x="768" y="152" text-anchor="middle" class="t-mono" style="font-size:11px">FSWSP (32)</text><text x="768" y="168" text-anchor="middle" class="t-mono" style="font-size:11px">SDSP (64)</text>
+        </g>
+        <g>
+          <text x="70" y="206" text-anchor="middle" class="t-mono">11</text>
+          <rect x="110" y="180" width="700" height="44" rx="6" class="f-surface-2"/><text x="460" y="207" text-anchor="middle" class="t-dim">Not 16-bit: 32-bit or longer instruction (see the map in Figure 24-2)</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 24-3.</b> The RVC compressed instruction opcode map (from the table in Unprivileged Chapter 27). Sometimes the same cell means different instructions on RV32 and RV64: for example, <code>001</code> in quadrant 01 is <code>c.jal</code> on RV32 and <code>c.addiw</code> on RV64. Colors indicate integer operations (blue), loads and stores (teal), floating-point loads and stores (violet), and branches and jumps (gold).</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="registers">
+    <h2>Register Card</h2>
+    <p>Here the ABI names of the integer registers (<a href="registers.html">Chapter 3</a>, <a href="abi.html">Chapter 7</a>) and of the floating-point registers (<a href="floating-point.html">Chapter 12</a>) are gathered on one card. Names and roles follow the calling-convention table of the RISC-V psABI.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg id="register-card-svg" viewBox="0 0 860 440" role="img" aria-label="ABI name card for integer registers x0–x31 and floating-point registers f0–f31"></svg></div>
+      <figcaption><b>Figure 24-4.</b> The register card. ★ marks registers whose values must be preserved across a function call (callee-saved). <code>gp</code> and <code>tp</code> are not allocatable, and <code>x0</code> is always zero. On the floating-point side, <code>fs0–fs11</code> are callee-saved; the psABI limits this preservation duty to the floating-point width covered by the ABI in use.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="csr">
+    <h2>CSR Quick Reference</h2>
+    <p>CSR addresses are 12 bits wide, and the top bits encode the access rules (<a href="privilege.html">Chapter 17</a>). The spec states that the top two bits, <code>csr[11:10]</code>, indicate whether the register is read/write (00, 01, 10) or read-only (11), and the next two bits, <code>csr[9:8]</code>, encode the lowest privilege level that can access the CSR, with 10 denoting hypervisor CSRs.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Meaning of the bits in a 12-bit CSR address, with examples">
+        <g transform="translate(110,20)">
+          <rect x="0" y="0" width="140" height="44" rx="6" class="f-gold-soft"/><text x="70" y="27" text-anchor="middle" class="t-mono">[11:10]</text>
+          <rect x="140" y="0" width="140" height="44" rx="6" class="f-violet-soft"/><text x="210" y="27" text-anchor="middle" class="t-mono">[9:8]</text>
+          <rect x="280" y="0" width="360" height="44" rx="6" class="f-surface"/><text x="460" y="27" text-anchor="middle" class="t-mono">[7:0] number</text>
+          <text x="70" y="64" text-anchor="middle" class="t-dim">11 = read-only</text>
+          <text x="70" y="82" text-anchor="middle" class="t-faint">else = read/write</text>
+          <text x="210" y="64" text-anchor="middle" class="t-dim">lowest privilege</text>
+          <text x="210" y="82" text-anchor="middle" class="t-faint">00 U · 01 S · 10 H · 11 M</text>
+        </g>
+        <g font-size="13">
+          <text x="30" y="136" class="t-faint">e.g.</text>
+          <g transform="translate(110,118)">
+            <text x="0" y="22" class="t-mono t-bold">mstatus</text><text x="120" y="22" class="t-mono">0x300</text>
+            <text x="220" y="22" class="t-mono"><tspan class="t-gold">00</tspan> <tspan class="t-violet">11</tspan> 0000 0000</text>
+            <text x="440" y="22" class="t-dim">read/write · M-mode</text>
+          </g>
+          <g transform="translate(110,152)">
+            <text x="0" y="22" class="t-mono t-bold">sstatus</text><text x="120" y="22" class="t-mono">0x100</text>
+            <text x="220" y="22" class="t-mono"><tspan class="t-gold">00</tspan> <tspan class="t-violet">01</tspan> 0000 0000</text>
+            <text x="440" y="22" class="t-dim">read/write · S-mode</text>
+          </g>
+          <g transform="translate(110,186)">
+            <text x="0" y="22" class="t-mono t-bold">hstatus</text><text x="120" y="22" class="t-mono">0x600</text>
+            <text x="220" y="22" class="t-mono"><tspan class="t-gold">01</tspan> <tspan class="t-violet">10</tspan> 0000 0000</text>
+            <text x="440" y="22" class="t-dim">read/write · hypervisor (HS)</text>
+          </g>
+          <g transform="translate(110,220)">
+            <text x="0" y="22" class="t-mono t-bold">cycle</text><text x="120" y="22" class="t-mono">0xC00</text>
+            <text x="220" y="22" class="t-mono"><tspan class="t-gold">11</tspan> <tspan class="t-violet">00</tspan> 0000 0000</text>
+            <text x="440" y="22" class="t-dim">read-only · U-mode can read</text>
+          </g>
+          <g transform="translate(110,254)">
+            <text x="0" y="22" class="t-mono t-bold">mhartid</text><text x="120" y="22" class="t-mono">0xF14</text>
+            <text x="220" y="22" class="t-mono"><tspan class="t-gold">11</tspan> <tspan class="t-violet">11</tspan> 0001 0100</text>
+            <text x="440" y="22" class="t-dim">read-only · M-mode</text>
+          </g>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 24-5.</b> Access rules engraved into the CSR address. Just by looking at the top four bits of the address, hardware can tell that software is “trying to write a read-only CSR” or “lacks sufficient privilege” and raise an illegal-instruction exception. The spec does, however, also allow an implementation to trap accesses that would otherwise be permitted by a higher privilege level.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Address</th><th>Name</th><th>Access</th><th>Meaning</th><th>Ch.</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x001</code>–<code>0x003</code></td><td><code>fflags</code> · <code>frm</code> · <code>fcsr</code></td><td>URW</td><td>FP accrued exceptions · dynamic rounding mode · combined control/status</td><td><a href="floating-point.html">12</a></td></tr>
+        <tr><td><code>0x008</code> · <code>0x009</code> · <code>0x00A</code> · <code>0x00F</code></td><td><code>vstart</code> · <code>vxsat</code> · <code>vxrm</code> · <code>vcsr</code></td><td>URW</td><td>Vector start position · fixed-point saturation · fixed-point rounding · vector control/status</td><td><a href="vector.html">15</a></td></tr>
+        <tr><td><code>0xC20</code> · <code>0xC21</code> · <code>0xC22</code></td><td><code>vl</code> · <code>vtype</code> · <code>vlenb</code></td><td>URO</td><td>Vector length · vector data type · vector register length in bytes</td><td><a href="vector.html">15</a></td></tr>
+        <tr><td><code>0xC00</code> · <code>0xC01</code> · <code>0xC02</code></td><td><code>cycle</code> · <code>time</code> · <code>instret</code></td><td>URO</td><td>Cycle · real-time · instructions-retired counters (on RV32, upper 32 bits at <code>0xC80</code>–<code>0xC82</code>)</td><td><a href="small-extensions.html">16</a></td></tr>
+        <tr><td><code>0x015</code></td><td><code>seed</code></td><td>URW</td><td>Entropy source (Zkr)</td><td><a href="bit-manipulation.html">14</a></td></tr>
+        <tr><td><code>0x100</code> · <code>0x104</code> · <code>0x105</code> · <code>0x106</code></td><td><code>sstatus</code> · <code>sie</code> · <code>stvec</code> · <code>scounteren</code></td><td>SRW</td><td>S-mode status · interrupt enable · trap vector · counter enable</td><td><a href="trap.html">18</a></td></tr>
+        <tr><td><code>0x10A</code></td><td><code>senvcfg</code></td><td>SRW</td><td>S-mode environment configuration</td><td><a href="privilege.html">17</a></td></tr>
+        <tr><td><code>0x140</code>–<code>0x144</code></td><td><code>sscratch</code> · <code>sepc</code> · <code>scause</code> · <code>stval</code> · <code>sip</code></td><td>SRW</td><td>S-mode trap-handling registers</td><td><a href="trap.html">18</a></td></tr>
+        <tr><td><code>0x14D</code></td><td><code>stimecmp</code></td><td>SRW</td><td>S-mode timer compare (Sstc)</td><td><a href="trap.html">18</a></td></tr>
+        <tr><td><code>0x180</code></td><td><code>satp</code></td><td>SRW</td><td>Translation mode · ASID · root page table</td><td><a href="virtual-memory.html">19</a></td></tr>
+        <tr><td><code>0x600</code> · <code>0x602</code> · <code>0x603</code></td><td><code>hstatus</code> · <code>hedeleg</code> · <code>hideleg</code></td><td>HRW</td><td>Hypervisor status · exception delegation · interrupt delegation</td><td><a href="hypervisor.html">21</a></td></tr>
+        <tr><td><code>0x680</code></td><td><code>hgatp</code></td><td>HRW</td><td>Guest-physical address translation (G-stage)</td><td><a href="hypervisor.html">21</a></td></tr>
+        <tr><td><code>0x200</code> · <code>0x280</code></td><td><code>vsstatus</code> · <code>vsatp</code></td><td>HRW</td><td>Virtual S-mode status · address translation</td><td><a href="hypervisor.html">21</a></td></tr>
+        <tr><td><code>0xF11</code>–<code>0xF15</code></td><td><code>mvendorid</code> · <code>marchid</code> · <code>mimpid</code> · <code>mhartid</code> · <code>mconfigptr</code></td><td>MRO</td><td>Vendor · architecture · implementation ID · hart ID · configuration-structure pointer</td><td><a href="privilege.html">17</a></td></tr>
+        <tr><td><code>0x300</code> · <code>0x301</code></td><td><code>mstatus</code> · <code>misa</code></td><td>MRW</td><td>M-mode status · ISA and extensions</td><td><a href="privilege.html">17</a></td></tr>
+        <tr><td><code>0x302</code> · <code>0x303</code> · <code>0x304</code> · <code>0x305</code></td><td><code>medeleg</code> · <code>mideleg</code> · <code>mie</code> · <code>mtvec</code></td><td>MRW</td><td>Exception delegation · interrupt delegation · interrupt enable · trap vector</td><td><a href="trap.html">18</a></td></tr>
+        <tr><td><code>0x306</code> · <code>0x30A</code> · <code>0x310</code></td><td><code>mcounteren</code> · <code>menvcfg</code> · <code>mstatush</code></td><td>MRW</td><td>Counter enable · environment configuration · upper mstatus (RV32 only)</td><td><a href="privilege.html">17</a></td></tr>
+        <tr><td><code>0x340</code>–<code>0x344</code></td><td><code>mscratch</code> · <code>mepc</code> · <code>mcause</code> · <code>mtval</code> · <code>mip</code></td><td>MRW</td><td>M-mode trap-handling registers</td><td><a href="trap.html">18</a></td></tr>
+        <tr><td><code>0x3A0</code>–<code>0x3AF</code> · <code>0x3B0</code>–<code>0x3EF</code></td><td><code>pmpcfg0</code>–<code>pmpcfg15</code> · <code>pmpaddr0</code>–<code>pmpaddr63</code></td><td>MRW</td><td>Physical memory protection configuration · addresses</td><td><a href="memory-protection.html">20</a></td></tr>
+        <tr><td><code>0x747</code></td><td><code>mseccfg</code></td><td>MRW</td><td>M-mode security configuration (Smepmp, etc.)</td><td><a href="memory-protection.html">20</a></td></tr>
+        <tr><td><code>0xB00</code> · <code>0xB02</code> · <code>0x320</code></td><td><code>mcycle</code> · <code>minstret</code> · <code>mcountinhibit</code></td><td>MRW</td><td>M-mode cycle and instret counters · counter inhibit</td><td><a href="privilege.html">17</a></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="extension-map">
+    <h2>Extension Map</h2>
+    <p>The extensions listed in the table of contents of ISA Manual v20260120 are grouped here by family. The top half is Volume I (Unprivileged) and the bottom half is Volume II (Privileged). Click a name to go to the chapter of this book that covers that extension. Names defined only by profiles, such as <code>Svade</code> and <code>Ziccif</code>, and specifications outside the ISA manual, such as AIA and SBI, are not on the map (<a href="profiles.html">Chapter 23</a>, <a href="platform.html">Chapter 22</a>).</p>
+    <figure class="diagram extension-map">
+      <div class="scroll-x"><svg id="extension-map-svg" viewBox="0 0 900 760" role="img" aria-label="Map of the extensions in ISA Manual v20260120, grouped by family"></svg></div>
+      <figcaption><b>Figure 24-6.</b> The RISC-V extension map. The number at the top right of each family box is the chapter number in this book. A single spec chapter (for example, Unprivileged Chapter 29, “B”) often defines several Z extensions together, so one chapter in the spec’s table of contents can appear as several names on the map. An asterisk, as in <code>Zve*</code>, <code>Zvl*</code>, or <code>Zvkn*</code>, stands for several extensions sharing the same prefix.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="glossary">
+    <h2>Glossary</h2>
+    <p>Here are the key terms from this book, each with a short definition. The link in each entry goes to the chapter that covers the term in detail. Let us warm up first with the term of the day.</p>
+    <div class="sim" id="term-card-sim">
+      <div class="sim-head"><span class="sim-tag animation">ANIMATION</span><h3>Term of the Day</h3></div>
+      <div class="flip-stage">
+        <div class="flip-card" id="term-card" role="button" tabindex="0" aria-label="Click to flip the card">
+          <div class="flip-inner">
+            <div class="flip-face flip-front"><div class="term-name" id="term-card-name"></div><div class="term-english" id="term-card-english"></div><div class="t-faint" style="font-size:12.5px;color:var(--text-faint)">Click the card to flip it</div></div>
+            <div class="flip-face flip-back"><div id="term-card-definition"></div><a class="chapter-link" id="term-card-link" href="#"></a></div>
+          </div>
+        </div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Card</span><div class="button-row"><button class="button primary" id="term-card-next">Next term</button><button class="button" id="term-card-flip">Flip</button><button class="button" id="term-card-auto">Auto-advance off</button></div></div>
+      </div>
+      <div class="sim-note">With auto-advance on, the card flips itself every few seconds and then moves to the next term. Try stating the meaning from the front side alone, then flip to check.</div>
+    </div>
+
+    <div class="glossary-controls">
+      <input type="text" class="search-input" id="glossary-search" placeholder="Find a term, e.g. NaN, delegation, page" autocomplete="off">
+      <select class="format-select" id="glossary-chapter" aria-label="Filter by chapter"><option value="all">All chapters</option></select>
+      <span class="glossary-count" id="glossary-count"></span>
+    </div>
+    <div class="glossary-list" id="glossary-list"></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>32-bit instructions have <code>inst[1:0]=11</code> and are broadly divided by the major opcode in <code>inst[6:2]</code>. Within each major opcode, <code>funct3</code> and <code>funct7</code> (or funct5, funct6, or a fixed immediate) select the instruction.</li>
+      <li>rs1, rs2, and rd sit in the same place in every format; only the immediate is scattered differently per format. The R4 format is used for fused multiply-add.</li>
+      <li>16-bit compressed instructions select a quadrant with the two <code>op</code> bits (00, 01, 10) and a cell with <code>funct3</code>; the same cell may be a different instruction on RV32 and RV64.</li>
+      <li>Integer registers divide into zero, ra, sp, gp, tp, t, s, and a; floating-point registers divide into ft, fs, and fa. The s and fs registers are callee-saved.</li>
+      <li>In a CSR address, <code>[11:10]</code> indicates whether it is read-only and <code>[9:8]</code> indicates the lowest privilege level that can access it.</li>
+      <li>By following the links in the extension map and the glossary, you can jump from any concept straight back to the relevant chapter of this book and to the original spec text.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Final Quiz</h2>
+    <p>One question per chapter, from Chapter 1 to Chapter 24: 24 questions in all.</p>
+    <div class="quiz">
+      <div class="quiz-question"><p>[Ch. 1] Which of the following does the ISA define?</p><div class="options">
+        <button class="option">The size of the L2 cache</button>
+        <button class="option">The structure of the branch predictor</button>
+        <button class="option" data-correct>The CSR state that changes when an exception occurs</button>
+        <button class="option">The number of pipeline stages</button>
+      </div><div class="quiz-explanation">How mepc, mcause, and other CSRs change on a trap is defined by the ISA (the privileged spec). The rest is left to the microarchitecture.</div></div>
+      <div class="quiz-question"><p>[Ch. 2] What combination does the <code>G</code> in an ISA name stand for?</p><div class="options">
+        <button class="option">IMAFDC</button>
+        <button class="option" data-correct>IMAFD_Zicsr_Zifencei</button>
+        <button class="option">IMAC_Zicsr</button>
+        <button class="option">IMAFDQV</button>
+      </div><div class="quiz-explanation">The naming-conventions chapter of the spec defines G as shorthand for the “IMAFDZicsr_Zifencei” bundle. C is added separately (RV64GC).</div></div>
+      <div class="quiz-question"><p>[Ch. 3] What happens when <code>addi x0, x5, 7</code> executes?</p><div class="options">
+        <button class="option">x0 becomes x5+7</button>
+        <button class="option" data-correct>The result is discarded and x0 stays 0</button>
+        <button class="option">An illegal-instruction exception is raised</button>
+        <button class="option">x5 is incremented by 7</button>
+      </div><div class="quiz-explanation">Writes to x0 are ignored. Some of these rd=x0 instructions are also used as HINT encodings.</div></div>
+      <div class="quiz-question"><p>[Ch. 4] Why is a B-format offset always even (a multiple of 2)?</p><div class="options">
+        <button class="option">Instructions are always 4 bytes, so the low two bits are dropped</button>
+        <button class="option" data-correct>imm[0] is not encoded and is taken as 0; offsets are in 2-byte units to allow for 16-bit instructions</button>
+        <button class="option">Because the sign bit is placed at the bottom</button>
+        <button class="option">Because funct3 holds part of the offset</button>
+      </div><div class="quiz-explanation">The B and J formats omit imm[0]. They do not use 4-byte units so that they work with compressed instructions (IALIGN=16).</div></div>
+      <div class="quiz-question"><p>[Ch. 5] What instructions does the pseudoinstruction <code>li a0, 0x12345678</code> usually expand to?</p><div class="options">
+        <button class="option">A single addi</button>
+        <button class="option" data-correct>lui + addi</button>
+        <button class="option">auipc + jalr</button>
+        <button class="option">A single ld</button>
+      </div><div class="quiz-explanation">lui fills the upper 20 bits and addi the lower 12 bits. Because addi sign-extends its immediate, the upper part is adjusted by adding 1 when the lower part is negative.</div></div>
+      <div class="quiz-question"><p>[Ch. 6] On RV64I, what is the result of <code>addw</code>?</p><div class="options">
+        <button class="option">The full 64-bit sum as is</button>
+        <button class="option" data-correct>The 32-bit sum of the low words, sign-extended to 64 bits</button>
+        <button class="option">The 32-bit sum of the low words, zero-extended</button>
+        <button class="option">The sum of the upper 32 bits</button>
+      </div><div class="quiz-explanation">W instructions produce a 32-bit result and always sign-extend it into rd. That makes 32-bit int arithmetic natural on RV64.</div></div>
+      <div class="quiz-question"><p>[Ch. 7] In the standard calling convention, which register holds the first integer argument and the return value?</p><div class="options">
+        <button class="option">ra</button>
+        <button class="option">t0</button>
+        <button class="option" data-correct>a0 (x10)</button>
+        <button class="option">s0 (x8)</button>
+      </div><div class="quiz-explanation">a0–a7 (x10–x17) are the argument registers, and a0 and a1 hold return values.</div></div>
+      <div class="quiz-question"><p>[Ch. 8] In a five-stage pipeline, what happens when the instruction right after an <code>lw</code> uses its result (load-use)?</p><div class="options">
+        <button class="option">Forwarding alone resolves it with no delay</button>
+        <button class="option" data-correct>The value is ready only at the end of MEM, so the pipeline stalls one cycle and then forwards</button>
+        <button class="option">The ISA solves it with a delay slot</button>
+        <button class="option">A wrong result is produced</button>
+      </div><div class="quiz-explanation">RISC-V has no load delay slots, so the hardware detects the hazard and inserts a bubble.</div></div>
+      <div class="quiz-question"><p>[Ch. 9] What happens in <code>div a0, a1, a2</code> when a2=0?</p><div class="options">
+        <button class="option">A divide-by-zero exception is raised</button>
+        <button class="option" data-correct>The quotient has all bits set (−1), and there is no trap</button>
+        <button class="option">a0 is left unchanged</button>
+        <button class="option">The quotient is 0</button>
+      </div><div class="quiz-explanation">RISC-V does not trap on division by zero; if needed, software checks with a single branch. The remainder (rem) equals the dividend.</div></div>
+      <div class="quiz-question"><p>[Ch. 10] What value is written to rd when <code>sc.w</code> succeeds?</p><div class="options">
+        <button class="option" data-correct>0</button>
+        <button class="option">1</button>
+        <button class="option">The previous value in memory</button>
+        <button class="option">The value that was stored</button>
+      </div><div class="quiz-explanation">It writes 0 on success and a nonzero value on failure, which is why a retry loop is built with <code>bnez</code>.</div></div>
+      <div class="quiz-question"><p>[Ch. 11] Under RVWMO, how do you make a “store then load” to different addresses appear in order to other harts as well?</p><div class="options">
+        <button class="option">Nothing is needed; the order is always kept</button>
+        <button class="option" data-correct>Insert a <code>fence w, r</code> (or a stronger fence) between them</button>
+        <button class="option">Insert a <code>fence.i</code></button>
+        <button class="option">Insert a nop</button>
+      </div><div class="quiz-explanation">RVWMO’s preserved program order (PPO) does not include store→load ordering to different addresses. fence.i is for instruction fetch.</div></div>
+      <div class="quiz-question"><p>[Ch. 12] On a hart with FLEN=64, what are the upper 32 bits of the f register after loading a single-precision value with <code>flw</code>?</p><div class="options">
+        <button class="option">0</button>
+        <button class="option">Sign-extended</button>
+        <button class="option" data-correct>All 1s (NaN-boxing)</button>
+        <button class="option">Previous value kept</button>
+      </div><div class="quiz-explanation">Narrower values are stored with all upper bits set to 1. That way, a wider operation sees a value that was not properly boxed as a NaN.</div></div>
+      <div class="quiz-question"><p>[Ch. 13] With the C extension (or Zca), what is IALIGN?</p><div class="options">
+        <button class="option" data-correct>16 bits</button>
+        <button class="option">32 bits</button>
+        <button class="option">8 bits</button>
+        <button class="option">64 bits</button>
+      </div><div class="quiz-explanation">When compressed instructions are mixed in, instruction addresses can fall on 2-byte boundaries, so IALIGN drops to 16.</div></div>
+      <div class="quiz-question"><p>[Ch. 14] What does Zba’s <code>sh2add rd, rs1, rs2</code> compute?</p><div class="options">
+        <button class="option">rd = rs1 + (rs2 &lt;&lt; 2)</button>
+        <button class="option" data-correct>rd = rs2 + (rs1 &lt;&lt; 2)</button>
+        <button class="option">rd = (rs1 + rs2) &lt;&lt; 2</button>
+        <button class="option">rd = rs1 &lt;&lt; rs2</button>
+      </div><div class="quiz-explanation">It shifts rs1 left by 2 bits and adds it to rs2, a perfect fit for int-array address calculation (base + index×4).</div></div>
+      <div class="quiz-question"><p>[Ch. 15] With VLEN=128, SEW=32, and LMUL=2, what is VLMAX?</p><div class="options">
+        <button class="option">4</button>
+        <button class="option" data-correct>8</button>
+        <button class="option">16</button>
+        <button class="option">2</button>
+      </div><div class="quiz-explanation">VLMAX = LMUL × VLEN / SEW = 2 × 128 / 32 = 8.</div></div>
+      <div class="quiz-question"><p>[Ch. 16] In Zicond’s <code>czero.eqz rd, rs1, rs2</code>, what happens when rs2 is 0?</p><div class="options">
+        <button class="option">rd = rs1</button>
+        <button class="option" data-correct>rd = 0</button>
+        <button class="option">rd = rs2</button>
+        <button class="option">It branches</button>
+      </div><div class="quiz-explanation">It makes the result 0 “if rs2 equals zero” (eqz), and otherwise writes rs1 unchanged. Combining two of them gives a branchless select.</div></div>
+      <div class="quiz-question"><p>[Ch. 17] What do the top two bits <code>11</code> of CSR address <code>0xC01</code> (time) mean?</p><div class="options">
+        <button class="option">M-mode only</button>
+        <button class="option" data-correct>Read-only</button>
+        <button class="option">Hypervisor CSR</button>
+        <button class="option">Custom CSR</button>
+      </div><div class="quiz-explanation">csr[11:10]=11 means read-only. Since csr[9:8]=00, U-mode can read it too (provided the counter-enable bit is set).</div></div>
+      <div class="quiz-question"><p>[Ch. 18] What does it mean when the most significant bit of <code>mcause</code> is 1?</p><div class="options">
+        <button class="option">Two exceptions overlapped</button>
+        <button class="option" data-correct>The trap was caused by an interrupt</button>
+        <button class="option">The trap was delegated to S-mode</button>
+        <button class="option">The handler is in vectored mode</button>
+      </div><div class="quiz-explanation">If the Interrupt bit is 1 the trap is an interrupt; if 0, an exception. The remaining bits hold the cause code.</div></div>
+      <div class="quiz-question"><p>[Ch. 19] How many levels does an Sv39 page table have, and what is the base page size?</p><div class="options">
+        <button class="option">2 levels, 4 KiB</button>
+        <button class="option" data-correct>3 levels, 4 KiB</button>
+        <button class="option">4 levels, 4 KiB</button>
+        <button class="option">3 levels, 64 KiB</button>
+      </div><div class="quiz-explanation">A 39-bit virtual address = three levels of 9+9+9-bit VPN + a 12-bit offset. A leaf PTE at an intermediate level becomes a 2 MiB or 1 GiB superpage.</div></div>
+      <div class="quiz-question"><p>[Ch. 20] When PMP entry i is in TOR mode, what is the lower bound of its region?</p><div class="options">
+        <button class="option">Always 0</button>
+        <button class="option" data-correct>The preceding entry’s pmpaddr(i−1)</button>
+        <button class="option">A power-of-two size determined by the low bits of pmpaddr(i)</button>
+        <button class="option">mtvec</button>
+      </div><div class="quiz-explanation">TOR matches pmpaddr(i−1) ≤ address &lt; pmpaddr(i) (for entry 0, the lower bound is 0). The power-of-two size is the NAPOT mode.</div></div>
+      <div class="quiz-question"><p>[Ch. 21] What does G-stage translation in the H extension do?</p><div class="options">
+        <button class="option">Virtual address → guest virtual address</button>
+        <button class="option" data-correct>Guest physical address → supervisor (host) physical address, using the table that <code>hgatp</code> points to</button>
+        <button class="option">Physical address → cache index</button>
+        <button class="option">I/O address → memory address</button>
+      </div><div class="quiz-explanation">It is a two-stage translation: the VS-stage (vsatp) handles guest virtual → guest physical, and the G-stage (hgatp) handles guest physical → real physical.</div></div>
+      <div class="quiz-question"><p>[Ch. 22] When an S-mode kernel makes an SBI call, which register holds the extension ID (EID)?</p><div class="options">
+        <button class="option">a0</button>
+        <button class="option">a6</button>
+        <button class="option" data-correct>a7</button>
+        <button class="option">t0</button>
+      </div><div class="quiz-explanation">The SBI calling convention puts the EID in a7 and the function ID (FID) in a6, then executes ecall. The error code returns in a0 and the value in a1.</div></div>
+      <div class="quiz-question"><p>[Ch. 23] What was optional in RVA22U64 but became mandatory in RVA23U64?</p><div class="options">
+        <button class="option">Zba</button>
+        <button class="option" data-correct>V</button>
+        <button class="option">Zifencei</button>
+        <button class="option">Zkn</button>
+      </div><div class="quiz-explanation">V became mandatory in RVA23U64. In RVA23S64, the hypervisor extension (H, Sha) is mandatory as well.</div></div>
+      <div class="quiz-question"><p>[Ch. 24] On the major opcode map, what do <code>custom-0</code> through <code>custom-3</code> mean?</p><div class="options">
+        <button class="option">Space reserved for future standard extensions</button>
+        <button class="option" data-correct>Space for custom extensions that standard extensions will not use</button>
+        <button class="option">Compressed instruction space</button>
+        <button class="option">Space dedicated to privileged instructions</button>
+      </div><div class="quiz-explanation">The spec distinguishes custom-0–3, which standard extensions will avoid, from reserved space, which future standard extensions may use and custom extensions should therefore avoid.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">ISA Manual Vol. I, Ch. 35 — RV32/64G Instruction Set Listings</a> (opcode map, RV32/64 I, M, A, F, D encodings)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html" target="_blank" rel="noopener">Vol. I, Ch. 27 — “C” Extension</a>, <a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/b-st-ext.html" target="_blank" rel="noopener">Ch. 29 — “B” Extension</a>, <a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zicond.html" target="_blank" rel="noopener">Ch. 10 — “Zicond”</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-insns.html" target="_blank" rel="noopener">Vol. II, Ch. 18 — Privileged Instruction Set Listings</a>, <a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html" target="_blank" rel="noopener">Ch. 1 — Control and Status Registers</a></li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/unpriv-index.html" target="_blank" rel="noopener">ISA Manual v20260120 Unprivileged contents</a>, <a href="https://docs.riscv.org/reference/isa/v20260120/priv/priv-index.html" target="_blank" rel="noopener">Privileged contents</a> (source of the extension map)</li>
+      <li><a href="https://github.com/riscv-non-isa/riscv-elf-psabi-doc" target="_blank" rel="noopener">RISC-V ELF psABI</a> — calling convention for integer and floating-point registers</li>
+      <li><a href="https://docs.riscv.org/reference/home/index.html" target="_blank" rel="noopener">RISC-V Ratified Specifications library</a> — SBI, AIA, profiles, and other specs outside the ISA</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Instruction card data
+   - The base (RV32I and part of RV64I), M, Zicsr, and Zifencei come straight from Riscv.INSTRUCTIONS in riscv.js.
+   - The rest copy their fixed bits from the instruction listings in ISA Manual v20260120.
+   Field arrays go from the most significant bit down: { name, high, low, kind, fixedValue (null means an operand) }
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const OPCODE = {
+    LOAD_FP: 0b0000111, MISC_MEM: 0b0001111, OP_IMM: 0b0010011, OP_IMM_32: 0b0011011, STORE_FP: 0b0100111, AMO: 0b0101111,
+    OP: 0b0110011, OP_32: 0b0111011, MADD: 0b1000011, MSUB: 0b1000111, NMSUB: 0b1001011, NMADD: 0b1001111, OP_FP: 0b1010011, SYSTEM: 0b1110011,
+  };
+  const field = (name, high, low, kind, fixedValue) => ({ name, high, low, kind, fixedValue: fixedValue === undefined ? null : fixedValue });
+  const destination = () => field("rd", 11, 7, "register");
+  const sourceOne = () => field("rs1", 19, 15, "register");
+  const sourceTwo = () => field("rs2", 24, 20, "register");
+  const opcodeField = (value) => field("opcode", 6, 0, "opcode", value);
+  const functionThree = (value) => field("funct3", 14, 12, "function", value);
+  const roundingMode = () => field("rm", 14, 12, "function");
+
+  // Small helpers that build the field layout for each format
+  const registerFields = (funct7, funct3, opcode) => [field("funct7", 31, 25, "function", funct7), sourceTwo(), sourceOne(), functionThree(funct3), destination(), opcodeField(opcode)];
+  const unaryFields = (funct7, sourceTwoValue, funct3, opcode) => [field("funct7", 31, 25, "function", funct7), field("rs2", 24, 20, "function", sourceTwoValue), sourceOne(),
+    funct3 === null ? roundingMode() : functionThree(funct3), destination(), opcodeField(opcode)];
+  const roundingFields = (funct7) => [field("funct7", 31, 25, "function", funct7), sourceTwo(), sourceOne(), roundingMode(), destination(), opcodeField(OPCODE.OP_FP)];
+  const fusedFields = (format, opcode) => [field("rs3", 31, 27, "register"), field("fmt", 26, 25, "function", format), sourceTwo(), sourceOne(), roundingMode(), destination(), opcodeField(opcode)];
+  const atomicFields = (funct5, funct3, hasSourceTwo) => [field("funct5", 31, 27, "function", funct5), field("aq", 26, 26, "plain"), field("rl", 25, 25, "plain"),
+    hasSourceTwo ? sourceTwo() : field("rs2", 24, 20, "function", 0), sourceOne(), functionThree(funct3), destination(), opcodeField(OPCODE.AMO)];
+  const loadFields = (funct3, opcode) => [field("imm[11:0]", 31, 20, "immediate"), sourceOne(), functionThree(funct3), destination(), opcodeField(opcode)];
+  const storeFields = (funct3, opcode) => [field("imm[11:5]", 31, 25, "immediate"), sourceTwo(), sourceOne(), functionThree(funct3), field("imm[4:0]", 11, 7, "immediate"), opcodeField(opcode)];
+  const fixedImmediateFields = (immediateValue, funct3, opcode) => [field("imm[11:0]", 31, 20, "function", immediateValue), sourceOne(), functionThree(funct3), destination(), opcodeField(opcode)];
+  const shiftSixFields = (funct6, funct3, opcode) => [field("funct6", 31, 26, "function", funct6), field("shamt", 25, 20, "immediate"), sourceOne(), functionThree(funct3), destination(), opcodeField(opcode)];
+  const shiftFiveFields = (funct7, funct3, opcode) => [field("funct7", 31, 25, "function", funct7), field("shamt", 24, 20, "immediate"), sourceOne(), functionThree(funct3), destination(), opcodeField(opcode)];
+  const systemFixedFields = (funct7, sourceTwoValue) => [field("funct7", 31, 25, "function", funct7), field("rs2", 24, 20, "function", sourceTwoValue), field("rs1", 19, 15, "plain", 0),
+    functionThree(0), field("rd", 11, 7, "plain", 0), opcodeField(OPCODE.SYSTEM)];
+  const systemFenceFields = (funct7) => [field("funct7", 31, 25, "function", funct7), sourceTwo(), sourceOne(), functionThree(0), field("rd", 11, 7, "plain", 0), opcodeField(OPCODE.SYSTEM)];
+  const hypervisorLoadFields = (funct7, sourceTwoValue) => [field("funct7", 31, 25, "function", funct7), field("rs2", 24, 20, "function", sourceTwoValue), sourceOne(), functionThree(0b100), destination(), opcodeField(OPCODE.SYSTEM)];
+  const hypervisorStoreFields = (funct7) => [field("funct7", 31, 25, "function", funct7), sourceTwo(), sourceOne(), functionThree(0b100), field("rd", 11, 7, "plain", 0), opcodeField(OPCODE.SYSTEM)];
+  const fenceFixedFields = (fenceMode, predecessor, successor) => [field("fm", 31, 28, "function", fenceMode), field("pred", 27, 24, "function", predecessor), field("succ", 23, 20, "function", successor),
+    field("rs1", 19, 15, "plain", 0), functionThree(0), field("rd", 11, 7, "plain", 0), opcodeField(OPCODE.MISC_MEM)];
+
+  // Fields of 16-bit compressed instructions (only op and funct are fixed values; immediates carry their bit order in the name)
+  const compressedOp = (value) => field("op", 1, 0, "opcode", value);
+  const compressedFunctThree = (value) => field("funct3", 15, 13, "function", value);
+  const compressedFormats = {
+    CR: (funct4, op, sourceTwoValue) => [field("funct4", 15, 12, "function", funct4), field("rd/rs1", 11, 7, "register"), sourceTwoValue === undefined ? field("rs2", 6, 2, "register") : field("rs2", 6, 2, "function", sourceTwoValue), compressedOp(op)],
+    CI: (funct3, op, highName, lowName, registerName) => [compressedFunctThree(funct3), field(highName, 12, 12, "immediate"), field(registerName || "rd/rs1", 11, 7, "register"), field(lowName, 6, 2, "immediate"), compressedOp(op)],
+    CSS: (funct3, op, immediateName) => [compressedFunctThree(funct3), field(immediateName, 12, 7, "immediate"), field("rs2", 6, 2, "register"), compressedOp(op)],
+    CIW: (funct3, op, immediateName) => [compressedFunctThree(funct3), field(immediateName, 12, 5, "immediate"), field("rd′", 4, 2, "register"), compressedOp(op)],
+    CL: (funct3, op, highName, lowName) => [compressedFunctThree(funct3), field(highName, 12, 10, "immediate"), field("rs1′", 9, 7, "register"), field(lowName, 6, 5, "immediate"), field("rd′", 4, 2, "register"), compressedOp(op)],
+    CS: (funct3, op, highName, lowName) => [compressedFunctThree(funct3), field(highName, 12, 10, "immediate"), field("rs1′", 9, 7, "register"), field(lowName, 6, 5, "immediate"), field("rs2′", 4, 2, "register"), compressedOp(op)],
+    CA: (funct6, funct2) => [field("funct6", 15, 10, "function", funct6), field("rd′/rs1′", 9, 7, "register"), field("funct2", 6, 5, "function", funct2), field("rs2′", 4, 2, "register"), compressedOp(0b01)],
+    CBBranch: (funct3) => [compressedFunctThree(funct3), field("off[8|4:3]", 12, 10, "immediate"), field("rs1′", 9, 7, "register"), field("off[7:6|2:1|5]", 6, 2, "immediate"), compressedOp(0b01)],
+    CBArithmetic: (funct2) => [compressedFunctThree(0b100), field("imm[5]", 12, 12, "immediate"), field("funct2", 11, 10, "function", funct2), field("rd′/rs1′", 9, 7, "register"), field("imm[4:0]", 6, 2, "immediate"), compressedOp(0b01)],
+    CJ: (funct3) => [compressedFunctThree(funct3), field("imm[11|4|9:8|10|6|7|3:1|5]", 12, 2, "immediate"), compressedOp(0b01)],
+  };
+
+  /* ---------- 1) Instructions riscv.js knows: copy its table and only build the syntax */
+  function baseSyntax(instruction) {
+    const name = instruction.name;
+    if (name === "ecall" || name === "ebreak" || name === "fence.i") return name;
+    if (name === "fence") return "fence pred, succ";
+    if (instruction.format === "R") return name + " rd, rs1, rs2";
+    if (instruction.format === "I-shift") return name + " rd, rs1, shamt";
+    if (instruction.format === "I-csr") return name.endsWith("i") ? name + " rd, csr, uimm" : name + " rd, csr, rs1";
+    if (instruction.format === "S") return name + " rs2, imm(rs1)";
+    if (instruction.format === "B") return name + " rs1, rs2, offset";
+    if (instruction.format === "U") return name + " rd, imm";
+    if (instruction.format === "J") return name + " rd, offset";
+    if (instruction.opcode === Riscv.OPCODES.LOAD || name === "jalr") return name + " rd, imm(rs1)";
+    return name + " rd, rs1, imm";
+  }
+  function baseGroup(instruction) {
+    if (instruction.extension === "M") return { group: "m", label: "M" };
+    if (instruction.extension === "Zicsr" || instruction.extension === "Zifencei") return { group: "zicsr", label: instruction.extension };
+    if (instruction.isRv64Only) return { group: "rv64i", label: "RV64I" };
+    return { group: "rv32i", label: "RV32I" };
+  }
+  const baseEntries = Riscv.INSTRUCTIONS.map((instruction) => {
+    const grouping = baseGroup(instruction);
+    const format = instruction.format.startsWith("I") ? "I" : instruction.format;
+    return {
+      name: instruction.name, group: grouping.group, extension: grouping.label, format, formatDetail: instruction.format,
+      syntax: baseSyntax(instruction), meaning: instruction.description, formula: instruction.meaning,
+      isEncodableByRiscv: true, opcode: instruction.opcode, funct3: instruction.funct3, funct7: instruction.funct7,
+      bitWidth: 32,
+    };
+  });
+
+  /* ---------- 2) Other instructions: name, group, extension label, format, syntax, meaning, fields */
+  const extraEntries = [];
+  function add(name, group, extension, format, syntax, meaning, fields, options) {
+    extraEntries.push(Object.assign({ name, group, extension, format, syntax, meaning, fields, bitWidth: 32 }, options || {}));
+  }
+
+  // Two encodings that belong to the base ISA but are not in the riscv.js table
+  add("fence.tso", "rv32i", "RV32I", "I", "fence.tso", "TSO fence: fence rw,rw with only store→load ordering relaxed", fenceFixedFields(0b1000, 0b0011, 0b0011));
+  add("pause", "other", "Zihintpause", "I", "pause", "Hint to pause briefly (a fence encoding with pred=W, succ=0)", fenceFixedFields(0b0000, 0b0001, 0b0000));
+
+  // RV64M
+  [["mulw", 0b000, "Low 32 bits of a 32-bit product, sign-extended"], ["divw", 0b100, "32-bit signed division"], ["divuw", 0b101, "32-bit unsigned division"],
+    ["remw", 0b110, "32-bit signed remainder"], ["remuw", 0b111, "32-bit unsigned remainder"]].forEach(([name, funct3, meaning]) =>
+    add(name, "m", "M (RV64)", "R", name + " rd, rs1, rs2", meaning, registerFields(0b0000001, funct3, OPCODE.OP_32)));
+
+  // A: both .w and .d. funct5 values exactly as in the spec listing
+  const ATOMIC_OPERATIONS = [["lr", 0b00010, "Load-reserved: registers the address in a reservation set"], ["sc", 0b00011, "Store-conditional: stores if the reservation is still valid and sets rd=0"],
+    ["amoswap", 0b00001, "Atomic swap"], ["amoadd", 0b00000, "Atomic add"], ["amoxor", 0b00100, "Atomic XOR"], ["amoand", 0b01100, "Atomic AND"],
+    ["amoor", 0b01000, "Atomic OR"], ["amomin", 0b10000, "Atomic minimum (signed)"], ["amomax", 0b10100, "Atomic maximum (signed)"],
+    ["amominu", 0b11000, "Atomic minimum (unsigned)"], ["amomaxu", 0b11100, "Atomic maximum (unsigned)"]];
+  [[".w", 0b010, "A"], [".d", 0b011, "A (RV64)"]].forEach(([suffix, funct3, extensionLabel]) => {
+    ATOMIC_OPERATIONS.forEach(([base, funct5, meaning]) => {
+      const name = base + suffix;
+      let syntax = name + " rd, rs2, (rs1)";
+      if (base === "lr") syntax = name + " rd, (rs1)";
+      add(name, "a", extensionLabel, "R", syntax, meaning + (suffix === ".d" ? " (64-bit)" : " (32-bit)"), atomicFields(funct5, funct3, base !== "lr"));
+    });
+  });
+
+  // F and D. precision: suffix for display; fmt: the R4 fmt value and the low 2 bits of funct7 (S=00, D=01)
+  [["s", 0b00, "F", "Single-precision"], ["d", 0b01, "D", "Double-precision"]].forEach(([precision, fmt, extensionLabel, precisionText]) => {
+    const group = extensionLabel === "F" ? "f" : "d";
+    const withFormat = (upperFive) => (upperFive << 2) | fmt;
+    const loadName = precision === "s" ? "flw" : "fld";
+    const storeName = precision === "s" ? "fsw" : "fsd";
+    const width = precision === "s" ? 0b010 : 0b011;
+    add(loadName, group, extensionLabel, "I", loadName + " fd, imm(rs1)", precisionText + " load from memory", loadFields(width, OPCODE.LOAD_FP));
+    add(storeName, group, extensionLabel, "S", storeName + " fs2, imm(rs1)", precisionText + " store to memory", storeFields(width, OPCODE.STORE_FP));
+    [["fmadd", OPCODE.MADD, "fd = fs1×fs2 + fs3 (rounded only once)"], ["fmsub", OPCODE.MSUB, "fd = fs1×fs2 − fs3"], ["fnmsub", OPCODE.NMSUB, "fd = −(fs1×fs2) + fs3"], ["fnmadd", OPCODE.NMADD, "fd = −(fs1×fs2) − fs3"]]
+      .forEach(([base, opcode, meaning]) => add(base + "." + precision, group, extensionLabel, "R4", base + "." + precision + " fd, fs1, fs2, fs3", meaning, fusedFields(fmt, opcode)));
+    [["fadd", 0b00000, "add"], ["fsub", 0b00001, "subtract"], ["fmul", 0b00010, "multiply"], ["fdiv", 0b00011, "divide"]]
+      .forEach(([base, upper, meaning]) => add(base + "." + precision, group, extensionLabel, "R", base + "." + precision + " fd, fs1, fs2", precisionText + " " + meaning, roundingFields(withFormat(upper))));
+    add("fsqrt." + precision, group, extensionLabel, "R", "fsqrt." + precision + " fd, fs1", precisionText + " square root", unaryFields(withFormat(0b01011), 0, null, OPCODE.OP_FP));
+    [["fsgnj", 0b000, "Sign injection: magnitude of fs1 + sign of fs2 (fmv pseudoinstruction)"], ["fsgnjn", 0b001, "Inject the opposite of fs2's sign (fneg)"], ["fsgnjx", 0b010, "Sign XOR (fabs)"]]
+      .forEach(([base, funct3, meaning]) => add(base + "." + precision, group, extensionLabel, "R", base + "." + precision + " fd, fs1, fs2", meaning, registerFields(withFormat(0b00100), funct3, OPCODE.OP_FP)));
+    [["fmin", 0b000, "minimum"], ["fmax", 0b001, "maximum"]]
+      .forEach(([base, funct3, meaning]) => add(base + "." + precision, group, extensionLabel, "R", base + "." + precision + " fd, fs1, fs2", precisionText + " " + meaning, registerFields(withFormat(0b00101), funct3, OPCODE.OP_FP)));
+    [["feq", 0b010, "rd=1 if equal"], ["flt", 0b001, "rd=1 if less than"], ["fle", 0b000, "rd=1 if less than or equal"]]
+      .forEach(([base, funct3, meaning]) => add(base + "." + precision, group, extensionLabel, "R", base + "." + precision + " rd, fs1, fs2", "Compare: " + meaning, registerFields(withFormat(0b10100), funct3, OPCODE.OP_FP)));
+    add("fclass." + precision, group, extensionLabel, "R", "fclass." + precision + " rd, fs1", "Classify the value (±infinity, normal, NaN, etc.) as a 10-bit mask", unaryFields(withFormat(0b11100), 0, 0b001, OPCODE.OP_FP));
+    add("fcvt.w." + precision, group, extensionLabel, "R", "fcvt.w." + precision + " rd, fs1", precisionText + " → 32-bit signed integer", unaryFields(withFormat(0b11000), 0b00000, null, OPCODE.OP_FP));
+    add("fcvt.wu." + precision, group, extensionLabel, "R", "fcvt.wu." + precision + " rd, fs1", precisionText + " → 32-bit unsigned integer", unaryFields(withFormat(0b11000), 0b00001, null, OPCODE.OP_FP));
+    add("fcvt." + precision + ".w", group, extensionLabel, "R", "fcvt." + precision + ".w fd, rs1", "32-bit signed integer → " + precisionText, unaryFields(withFormat(0b11010), 0b00000, null, OPCODE.OP_FP));
+    add("fcvt." + precision + ".wu", group, extensionLabel, "R", "fcvt." + precision + ".wu fd, rs1", "32-bit unsigned integer → " + precisionText, unaryFields(withFormat(0b11010), 0b00001, null, OPCODE.OP_FP));
+    add("fcvt.l." + precision, group, extensionLabel + " (RV64)", "R", "fcvt.l." + precision + " rd, fs1", precisionText + " → 64-bit signed integer", unaryFields(withFormat(0b11000), 0b00010, null, OPCODE.OP_FP));
+    add("fcvt." + precision + ".l", group, extensionLabel + " (RV64)", "R", "fcvt." + precision + ".l fd, rs1", "64-bit signed integer → " + precisionText, unaryFields(withFormat(0b11010), 0b00010, null, OPCODE.OP_FP));
+  });
+  add("fmv.x.w", "f", "F", "R", "fmv.x.w rd, fs1", "Move the low 32-bit pattern of an f register to an x register unchanged (sign-extended)", unaryFields(0b1110000, 0, 0b000, OPCODE.OP_FP));
+  add("fmv.w.x", "f", "F", "R", "fmv.w.x fd, rs1", "Move the low 32 bits of an x register to an f register (NaN-boxed)", unaryFields(0b1111000, 0, 0b000, OPCODE.OP_FP));
+  add("fcvt.s.d", "d", "D", "R", "fcvt.s.d fd, fs1", "Double-precision → single-precision", unaryFields(0b0100000, 0b00001, null, OPCODE.OP_FP));
+  add("fcvt.d.s", "d", "D", "R", "fcvt.d.s fd, fs1", "Single-precision → double-precision (always exact)", unaryFields(0b0100001, 0b00000, null, OPCODE.OP_FP));
+  add("fmv.x.d", "d", "D (RV64)", "R", "fmv.x.d rd, fs1", "Move the 64-bit pattern of an f register to an x register", unaryFields(0b1110001, 0, 0b000, OPCODE.OP_FP));
+  add("fmv.d.x", "d", "D (RV64)", "R", "fmv.d.x fd, rs1", "Move the 64-bit pattern of an x register to an f register", unaryFields(0b1111001, 0, 0b000, OPCODE.OP_FP));
+
+  // Zba
+  [["sh1add", 0b010, "rd = rs2 + (rs1 << 1)"], ["sh2add", 0b100, "rd = rs2 + (rs1 << 2)"], ["sh3add", 0b110, "rd = rs2 + (rs1 << 3)"]]
+    .forEach(([name, funct3, meaning]) => add(name, "b", "Zba", "R", name + " rd, rs1, rs2", "Address calculation: " + meaning, registerFields(0b0010000, funct3, OPCODE.OP)));
+  add("add.uw", "b", "Zba (RV64)", "R", "add.uw rd, rs1, rs2", "rd = rs2 + zext(rs1[31:0]) (basis of the zext.w pseudoinstruction)", registerFields(0b0000100, 0b000, OPCODE.OP_32));
+  [["sh1add.uw", 0b010, 1], ["sh2add.uw", 0b100, 2], ["sh3add.uw", 0b110, 3]]
+    .forEach(([name, funct3, amount]) => add(name, "b", "Zba (RV64)", "R", name + " rd, rs1, rs2", "rd = rs2 + (zext(rs1[31:0]) << " + amount + ")", registerFields(0b0010000, funct3, OPCODE.OP_32)));
+  add("slli.uw", "b", "Zba (RV64)", "I", "slli.uw rd, rs1, shamt", "rd = zext(rs1[31:0]) << shamt", shiftSixFields(0b000010, 0b001, OPCODE.OP_IMM_32));
+  // Zbb
+  [["andn", 0b111, "rd = rs1 & ~rs2"], ["orn", 0b110, "rd = rs1 | ~rs2"], ["xnor", 0b100, "rd = ~(rs1 ^ rs2)"]]
+    .forEach(([name, funct3, meaning]) => add(name, "b", "Zbb", "R", name + " rd, rs1, rs2", "Logic with negate: " + meaning, registerFields(0b0100000, funct3, OPCODE.OP)));
+  [["clz", 0x600, "Count leading zero bits (from the MSB)"], ["ctz", 0x601, "Count trailing zero bits (from the LSB)"], ["cpop", 0x602, "Count set bits"],
+    ["sext.b", 0x604, "Sign-extend the low 8 bits"], ["sext.h", 0x605, "Sign-extend the low 16 bits"]]
+    .forEach(([name, immediateValue, meaning]) => add(name, "b", "Zbb", "I", name + " rd, rs1", meaning, fixedImmediateFields(immediateValue, 0b001, OPCODE.OP_IMM)));
+  [["clzw", 0x600, "Count leading zeros in the low 32 bits"], ["ctzw", 0x601, "Count trailing zeros in the low 32 bits"], ["cpopw", 0x602, "Count set bits in the low 32 bits"]]
+    .forEach(([name, immediateValue, meaning]) => add(name, "b", "Zbb (RV64)", "I", name + " rd, rs1", meaning, fixedImmediateFields(immediateValue, 0b001, OPCODE.OP_IMM_32)));
+  [["max", 0b110, "Maximum (signed)"], ["maxu", 0b111, "Maximum (unsigned)"], ["min", 0b100, "Minimum (signed)"], ["minu", 0b101, "Minimum (unsigned)"]]
+    .forEach(([name, funct3, meaning]) => add(name, "b", "Zbb", "R", name + " rd, rs1, rs2", meaning, registerFields(0b0000101, funct3, OPCODE.OP)));
+  add("zext.h", "b", "Zbb", "R", "zext.h rd, rs1", "Zero-extend the low 16 bits (RV64 encoding; on RV32 the opcode is OP)", unaryFields(0b0000100, 0, 0b100, OPCODE.OP_32));
+  [["rol", 0b001, "Rotate left"], ["ror", 0b101, "Rotate right"]]
+    .forEach(([name, funct3, meaning]) => add(name, "b", "Zbb", "R", name + " rd, rs1, rs2", meaning + " (by rs2)", registerFields(0b0110000, funct3, OPCODE.OP)));
+  add("rori", "b", "Zbb", "I", "rori rd, rs1, shamt", "Rotate right by an immediate (RV64 encoding with 6-bit shamt)", shiftSixFields(0b011000, 0b101, OPCODE.OP_IMM));
+  [["rolw", 0b001, "Rotate the low 32 bits left"], ["rorw", 0b101, "Rotate the low 32 bits right"]]
+    .forEach(([name, funct3, meaning]) => add(name, "b", "Zbb (RV64)", "R", name + " rd, rs1, rs2", meaning, registerFields(0b0110000, funct3, OPCODE.OP_32)));
+  add("roriw", "b", "Zbb (RV64)", "I", "roriw rd, rs1, shamt", "Rotate the low 32 bits right by an immediate", shiftFiveFields(0b0110000, 0b101, OPCODE.OP_IMM_32));
+  add("orc.b", "b", "Zbb", "I", "orc.b rd, rs1", "Per byte: 0xFF if any bit is 1, else 0x00 (finding the end of a string)", fixedImmediateFields(0x287, 0b101, OPCODE.OP_IMM));
+  add("rev8", "b", "Zbb", "I", "rev8 rd, rs1", "Reverse byte order (RV64 encoding 0x6B8; 0x698 on RV32)", fixedImmediateFields(0x6b8, 0b101, OPCODE.OP_IMM));
+  // Zbs
+  [["bclr", 0b0100100, 0b001, "Clear bit number rs2"], ["bext", 0b0100100, 0b101, "Extract bit number rs2 into bit 0 of rd"],
+    ["binv", 0b0110100, 0b001, "Invert bit number rs2"], ["bset", 0b0010100, 0b001, "Set bit number rs2"]]
+    .forEach(([name, funct7, funct3, meaning]) => add(name, "b", "Zbs", "R", name + " rd, rs1, rs2", meaning, registerFields(funct7, funct3, OPCODE.OP)));
+  [["bclri", 0b010010, 0b001, "Clear bit number shamt"], ["bexti", 0b010010, 0b101, "Extract bit number shamt"],
+    ["binvi", 0b011010, 0b001, "Invert bit number shamt"], ["bseti", 0b001010, 0b001, "Set bit number shamt"]]
+    .forEach(([name, funct6, funct3, meaning]) => add(name, "b", "Zbs", "I", name + " rd, rs1, shamt", meaning + " (RV64 encoding with 6-bit shamt)", shiftSixFields(funct6, funct3, OPCODE.OP_IMM)));
+  // Zicond
+  add("czero.eqz", "other", "Zicond", "R", "czero.eqz rd, rs1, rs2", "If rs2 == 0 then rd = 0, else rd = rs1", registerFields(0b0000111, 0b101, OPCODE.OP));
+  add("czero.nez", "other", "Zicond", "R", "czero.nez rd, rs1, rs2", "If rs2 != 0 then rd = 0, else rd = rs1", registerFields(0b0000111, 0b111, OPCODE.OP));
+
+  // Privileged instructions (listing in Privileged Chapter 18)
+  add("sret", "privileged", "S", "R", "sret", "Return from S-mode trap: pc ← sepc, privilege ← sstatus.SPP", systemFixedFields(0b0001000, 0b00010));
+  add("mret", "privileged", "M", "R", "mret", "Return from M-mode trap: pc ← mepc, privilege ← mstatus.MPP", systemFixedFields(0b0011000, 0b00010));
+  add("wfi", "privileged", "M", "R", "wfi", "Hint that the hart may idle until an interrupt arrives", systemFixedFields(0b0001000, 0b00101));
+  add("sfence.vma", "privileged", "S", "R", "sfence.vma rs1, rs2", "Synchronize address-translation caches (TLB): rs1=virtual address, rs2=ASID", systemFenceFields(0b0001001));
+  add("sinval.vma", "privileged", "Svinval", "R", "sinval.vma rs1, rs2", "Fine-grained TLB invalidation (used with sfence.w.inval / sfence.inval.ir)", systemFenceFields(0b0001011));
+  add("hfence.vvma", "privileged", "H", "R", "hfence.vvma rs1, rs2", "Synchronize VS-stage translation caches (rs2=guest ASID)", systemFenceFields(0b0010001));
+  add("hfence.gvma", "privileged", "H", "R", "hfence.gvma rs1, rs2", "Synchronize G-stage translation caches (rs1=guest physical address>>2, rs2=VMID)", systemFenceFields(0b0110001));
+  add("hlv.w", "privileged", "H", "R", "hlv.w rd, (rs1)", "32-bit load using guest (VS/VU) address translation", hypervisorLoadFields(0b0110100, 0b00000));
+  add("hsv.w", "privileged", "H", "R", "hsv.w rs2, (rs1)", "32-bit store using guest address translation", hypervisorStoreFields(0b0110101));
+
+  // C: main compressed instructions (listing in Unprivileged Chapter 27 and the RVC opcode map)
+  const addCompressed = (name, extension, format, syntax, meaning, fields) => extraEntries.push({ name, group: "c", extension, format: "C", formatDetail: format, syntax, meaning, fields, bitWidth: 16 });
+  addCompressed("c.addi4spn", "C", "CIW", "c.addi4spn rd′, sp, nzuimm", "addi rd′, sp, nzuimm — form a stack address", compressedFormats.CIW(0b000, 0b00, "nzuimm[5:4|9:6|2|3]"));
+  addCompressed("c.lw", "C", "CL", "c.lw rd′, uimm(rs1′)", "lw rd′, uimm(rs1′)", compressedFormats.CL(0b010, 0b00, "uimm[5:3]", "uimm[2|6]"));
+  addCompressed("c.ld", "C (RV64)", "CL", "c.ld rd′, uimm(rs1′)", "ld rd′, uimm(rs1′)", compressedFormats.CL(0b011, 0b00, "uimm[5:3]", "uimm[7:6]"));
+  addCompressed("c.sw", "C", "CS", "c.sw rs2′, uimm(rs1′)", "sw rs2′, uimm(rs1′)", compressedFormats.CS(0b110, 0b00, "uimm[5:3]", "uimm[2|6]"));
+  addCompressed("c.sd", "C (RV64)", "CS", "c.sd rs2′, uimm(rs1′)", "sd rs2′, uimm(rs1′)", compressedFormats.CS(0b111, 0b00, "uimm[5:3]", "uimm[7:6]"));
+  addCompressed("c.addi", "C", "CI", "c.addi rd, nzimm", "addi rd, rd, nzimm (c.nop when rd=0)", compressedFormats.CI(0b000, 0b01, "nzimm[5]", "nzimm[4:0]"));
+  addCompressed("c.jal", "C (RV32)", "CJ", "c.jal offset", "jal ra, offset", compressedFormats.CJ(0b001));
+  addCompressed("c.addiw", "C (RV64)", "CI", "c.addiw rd, imm", "addiw rd, rd, imm", compressedFormats.CI(0b001, 0b01, "imm[5]", "imm[4:0]"));
+  addCompressed("c.li", "C", "CI", "c.li rd, imm", "addi rd, x0, imm", compressedFormats.CI(0b010, 0b01, "imm[5]", "imm[4:0]"));
+  addCompressed("c.addi16sp", "C", "CI", "c.addi16sp nzimm", "addi sp, sp, nzimm (multiple of 16) — rd field is 2", compressedFormats.CI(0b011, 0b01, "nzimm[9]", "nzimm[4|6|8:7|5]", "rd=2"));
+  addCompressed("c.lui", "C", "CI", "c.lui rd, nzimm", "lui rd, nzimm (rd ≠ x0, x2)", compressedFormats.CI(0b011, 0b01, "nzimm[17]", "nzimm[16:12]"));
+  addCompressed("c.srli", "C", "CB", "c.srli rd′, shamt", "srli rd′, rd′, shamt", compressedFormats.CBArithmetic(0b00));
+  addCompressed("c.srai", "C", "CB", "c.srai rd′, shamt", "srai rd′, rd′, shamt", compressedFormats.CBArithmetic(0b01));
+  addCompressed("c.andi", "C", "CB", "c.andi rd′, imm", "andi rd′, rd′, imm", compressedFormats.CBArithmetic(0b10));
+  [["c.sub", 0b100011, 0b00, "sub"], ["c.xor", 0b100011, 0b01, "xor"], ["c.or", 0b100011, 0b10, "or"], ["c.and", 0b100011, 0b11, "and"]]
+    .forEach(([name, funct6, funct2, base]) => addCompressed(name, "C", "CA", name + " rd′, rs2′", base + " rd′, rd′, rs2′", compressedFormats.CA(funct6, funct2)));
+  addCompressed("c.j", "C", "CJ", "c.j offset", "jal x0, offset", compressedFormats.CJ(0b101));
+  addCompressed("c.beqz", "C", "CB", "c.beqz rs1′, offset", "beq rs1′, x0, offset", compressedFormats.CBBranch(0b110));
+  addCompressed("c.bnez", "C", "CB", "c.bnez rs1′, offset", "bne rs1′, x0, offset", compressedFormats.CBBranch(0b111));
+  addCompressed("c.slli", "C", "CI", "c.slli rd, shamt", "slli rd, rd, shamt", compressedFormats.CI(0b000, 0b10, "shamt[5]", "shamt[4:0]"));
+  addCompressed("c.lwsp", "C", "CI", "c.lwsp rd, uimm(sp)", "lw rd, uimm(sp)", compressedFormats.CI(0b010, 0b10, "uimm[5]", "uimm[4:2|7:6]"));
+  addCompressed("c.ldsp", "C (RV64)", "CI", "c.ldsp rd, uimm(sp)", "ld rd, uimm(sp)", compressedFormats.CI(0b011, 0b10, "uimm[5]", "uimm[4:3|8:6]"));
+  addCompressed("c.jr", "C", "CR", "c.jr rs1", "jalr x0, 0(rs1)", compressedFormats.CR(0b1000, 0b10, 0));
+  addCompressed("c.mv", "C", "CR", "c.mv rd, rs2", "add rd, x0, rs2", compressedFormats.CR(0b1000, 0b10));
+  addCompressed("c.ebreak", "C", "CR", "c.ebreak", "ebreak (rd/rs1 = 0, rs2 = 0)", compressedFormats.CR(0b1001, 0b10, 0));
+  addCompressed("c.jalr", "C", "CR", "c.jalr rs1", "jalr ra, 0(rs1)", compressedFormats.CR(0b1001, 0b10, 0));
+  addCompressed("c.add", "C", "CR", "c.add rd, rs2", "add rd, rd, rs2", compressedFormats.CR(0b1001, 0b10));
+  addCompressed("c.swsp", "C", "CSS", "c.swsp rs2, uimm(sp)", "sw rs2, uimm(sp)", compressedFormats.CSS(0b110, 0b10, "uimm[5:2|7:6]"));
+  addCompressed("c.sdsp", "C (RV64)", "CSS", "c.sdsp rs2, uimm(sp)", "sd rs2, uimm(sp)", compressedFormats.CSS(0b111, 0b10, "uimm[5:3|8:6]"));
+
+  // Pull the fixed opcode, funct3, and funct7 (or funct5/funct6) values out of the field array for the table's encoding column
+  extraEntries.forEach((entry) => {
+    const fixedOf = (names) => {
+      const found = entry.fields.find((item) => names.includes(item.name) && item.fixedValue !== null);
+      return found ? found : null;
+    };
+    const opcodeItem = fixedOf(["opcode", "op"]);
+    entry.opcode = opcodeItem ? opcodeItem.fixedValue : null;
+    const functionThreeItem = fixedOf(["funct3"]);
+    entry.funct3 = functionThreeItem ? functionThreeItem.fixedValue : undefined;
+    const functionSevenItem = fixedOf(["funct7", "funct6", "funct5", "funct4", "imm[11:0]", "fm"]);
+    entry.funct7 = functionSevenItem ? functionSevenItem.fixedValue : undefined;
+    entry.functionSevenLabel = functionSevenItem ? functionSevenItem.name : null;
+    entry.functionSevenWidth = functionSevenItem ? functionSevenItem.high - functionSevenItem.low + 1 : 0;
+  });
+
+  window.RiscvReferenceData = { entries: baseEntries.concat(extraEntries), OPCODE };
+})();
+
+/* ---------------------------------------------------------------------------
+   Instruction card view: filters, search, table, and details (bit fields and example encoding)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const entries = window.RiscvReferenceData.entries;
+  const GROUPS = [
+    ["rv32i", "RV32I"], ["rv64i", "RV64I"], ["m", "M"], ["a", "A"], ["f", "F"], ["d", "D"], ["zicsr", "Zicsr·Zifencei"],
+    ["c", "C"], ["b", "Zba·Zbb·Zbs"], ["other", "Zicond·Zihintpause"], ["privileged", "Privileged"],
+  ];
+  // Operand values for the example encodings, chosen so they come out as a0/a1/a2 and fa0–fa3.
+  const EXAMPLE_VALUES = { rd: 10, rs1: 11, rs2: 12, rs3: 13, rm: 7, aq: 0, rl: 0, shamt: 3 };
+  const EXAMPLE_IMMEDIATE = 8;
+  const FLOAT_ABI_NAMES = ["ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7",
+    "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11"];
+  const MAXIMUM_ROWS_SHOWN = 400;
+
+  const enabledGroups = new Set(GROUPS.map(([key]) => key));
+  let searchText = "";
+  let formatFilter = "all";
+  let opcodeFilter = null;
+  let selectedName = "add";
+
+  const filterContainer = document.getElementById("card-extension-filters");
+  filterContainer.innerHTML = GROUPS.map(([key, label]) => '<button class="filter-chip on" data-group="' + key + '">' + label + "</button>").join("") +
+    '<button class="filter-chip" data-group="__all">All</button><button class="filter-chip" data-group="__none">None</button>';
+  const body = document.getElementById("card-body");
+  const detail = document.getElementById("card-detail");
+  const opcodeTag = document.getElementById("card-opcode-tag");
+  document.getElementById("card-total").textContent = entries.length;
+
+  const toBinaryText = (value, width) => (value >>> 0).toString(2).padStart(width, "0");
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function encodingText(entry) {
+    if (entry.bitWidth === 16) {
+      const funct3Text = entry.funct3 !== undefined ? " · funct3=" + toBinaryText(entry.funct3, 3) : "";
+      return "op=" + toBinaryText(entry.opcode, 2) + funct3Text;
+    }
+    const parts = [toBinaryText(entry.opcode, 7)];
+    parts.push(entry.funct3 !== undefined ? toBinaryText(entry.funct3, 3) : "—");
+    if (entry.funct7 !== undefined && entry.isEncodableByRiscv) parts.push(toBinaryText(entry.funct7, 7));
+    else if (entry.funct7 !== undefined && entry.functionSevenWidth) parts.push(entry.functionSevenLabel === "funct7" ? toBinaryText(entry.funct7, 7) : entry.functionSevenLabel + "=" + toBinaryText(entry.funct7, entry.functionSevenWidth));
+    else parts.push("—");
+    return parts.join(" · ");
+  }
+
+  function matches(entry) {
+    if (!enabledGroups.has(entry.group)) return false;
+    if (formatFilter !== "all" && entry.format !== formatFilter) return false;
+    if (opcodeFilter !== null && (entry.bitWidth !== 32 || entry.opcode !== opcodeFilter.value)) return false;
+    if (!searchText) return true;
+    const haystack = (entry.name + " " + entry.extension + " " + entry.meaning + " " + (entry.formula || "") + " " + entry.syntax).toLowerCase();
+    return haystack.includes(searchText);
+  }
+
+  function renderTable() {
+    const shown = entries.filter(matches);
+    body.innerHTML = shown.slice(0, MAXIMUM_ROWS_SHOWN).map((entry) =>
+      '<tr data-name="' + entry.name + '"' + (entry.name === selectedName ? ' class="selected"' : "") + '><td class="mnemonic">' + entry.name + "</td><td>" + entry.extension +
+      '</td><td class="column-format">' + (entry.formatDetail && entry.format === "C" ? entry.formatDetail : entry.format) + '</td><td class="syntax">' + escapeHtml(entry.syntax) +
+      '</td><td class="meaning">' + escapeHtml(entry.meaning) + '</td><td class="encoding column-encoding">' + encodingText(entry) + "</td></tr>").join("");
+    if (!shown.length) body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-faint)">No instructions match these filters</td></tr>';
+    document.getElementById("card-shown").textContent = shown.length;
+    opcodeTag.innerHTML = opcodeFilter ? '<span class="opcode-filter-tag">opcode ' + toBinaryText(opcodeFilter.value, 7) + " (" + opcodeFilter.label + ')<button aria-label="Clear opcode filter" id="card-opcode-clear">✕</button></span>' : "";
+    const clearButton = document.getElementById("card-opcode-clear");
+    if (clearButton) clearButton.addEventListener("click", () => { opcodeFilter = null; renderTable(); });
+  }
+
+  // Example operands for base instructions, chosen to pass the range checks in riscv.js encode.
+  function baseExampleOperands(entry) {
+    const instruction = Riscv.INSTRUCTIONS_BY_NAME[entry.name];
+    if (entry.name === "fence") return { immediate: 0x0ff };
+    if (entry.name === "fence.i" || entry.name === "ecall" || entry.name === "ebreak") return {};
+    if (entry.name === "jalr") return { rd: 1, rs1: 11, immediate: 0 };
+    switch (instruction.format) {
+      case "R": return { rd: 10, rs1: 11, rs2: 12 };
+      case "I-shift": return { rd: 10, rs1: 11, immediate: 3 };
+      case "I-csr": return { rd: 10, rs1: entry.name.endsWith("i") ? 5 : 11, csr: Riscv.CSR_NAMES.mstatus };
+      case "S": return { rs1: 11, rs2: 12, immediate: EXAMPLE_IMMEDIATE };
+      case "B": return { rs1: 11, rs2: 12, immediate: 16 };
+      case "U": return { rd: 10, immediate: 0x12345 };
+      case "J": return { rd: 1, immediate: 2048 };
+      default: return { rd: 10, rs1: 11, immediate: instruction.opcode === Riscv.OPCODES.LOAD ? EXAMPLE_IMMEDIATE : 42 };
+    }
+  }
+
+  // Build one 32-bit instruction by plugging example values into the fixed bits from the spec listing
+  function exampleWordFromFields(entry) {
+    let word = 0;
+    let hasImmediate = false;
+    entry.fields.forEach((item) => {
+      const width = item.high - item.low + 1;
+      const mask = width === 32 ? 0xffffffff : (1 << width) - 1;
+      if (item.fixedValue !== null) { word |= (item.fixedValue & mask) << item.low; return; }
+      if (item.kind === "immediate" && item.name !== "shamt") { hasImmediate = true; return; }
+      const value = EXAMPLE_VALUES[item.name] || 0;
+      word |= (value & mask) << item.low;
+    });
+    if (hasImmediate) word |= Riscv.scatterImmediate(entry.format === "S" ? "S" : "I", EXAMPLE_IMMEDIATE);
+    return word >>> 0;
+  }
+  function exampleAssembly(entry) {
+    const replacements = { rd: Riscv.ABI_NAMES[EXAMPLE_VALUES.rd], rs1: Riscv.ABI_NAMES[EXAMPLE_VALUES.rs1], rs2: Riscv.ABI_NAMES[EXAMPLE_VALUES.rs2],
+      fd: FLOAT_ABI_NAMES[EXAMPLE_VALUES.rd], fs1: FLOAT_ABI_NAMES[EXAMPLE_VALUES.rs1], fs2: FLOAT_ABI_NAMES[EXAMPLE_VALUES.rs2], fs3: FLOAT_ABI_NAMES[EXAMPLE_VALUES.rs3],
+      shamt: String(EXAMPLE_VALUES.shamt), imm: String(EXAMPLE_IMMEDIATE) };
+    return entry.syntax.replace(/\b(rd|rs1|rs2|fd|fs1|fs2|fs3|shamt|imm)\b/g, (token) => replacements[token]);
+  }
+
+  function bitfieldHtml(fields, word, bitWidth) {
+    return '<div class="bitfield' + (bitWidth === 16 ? " compressed" : "") + '">' + fields.map((item) => {
+      const width = item.high - item.low + 1;
+      let valueText = "";
+      if (word !== null) valueText = toBinaryText((word >>> item.low) & (width === 32 ? 0xffffffff : (1 << width) - 1), width);
+      else if (item.fixedValue !== null) valueText = toBinaryText(item.fixedValue, width);
+      else valueText = "·".repeat(Math.min(width, 6));
+      const rangeText = width === 1 ? "<span>" + item.high + "</span>" : "<span>" + item.high + "</span><span>" + item.low + "</span>";
+      return '<div class="field ' + item.kind + '" style="flex-grow:' + width + '"><div class="range">' + rangeText + '</div><div class="name" title="' + item.name + '">' + item.name +
+        '</div><div class="value">' + valueText + "</div></div>";
+    }).join("") + "</div>";
+  }
+
+  function renderDetail() {
+    const entry = entries.find((item) => item.name === selectedName);
+    if (!entry) { detail.innerHTML = '<p>Click an instruction in the table to see its details here.</p>'; return; }
+    let fieldsHtml = "";
+    let exampleHtml = "";
+    if (entry.isEncodableByRiscv) {
+      const word = Riscv.encode(entry.name, baseExampleOperands(entry));
+      const decoded = Riscv.decode(word);
+      const fields = decoded.fields.map((item) => ({ name: item.name, high: item.high, low: item.low, kind: item.kind, fixedValue: null }));
+      fieldsHtml = bitfieldHtml(fields, word, 32);
+      let assembly = Riscv.disassemble(word);
+      if (entry.name === "fence") assembly = "fence iorw, iorw";
+      exampleHtml = '<div class="example">Example: <code>' + escapeHtml(assembly) + "</code> → <b>" + book.toHex(word) + "</b> <span style=\"color:var(--text-faint)\">(riscv.js encoder)</span></div>";
+    } else if (entry.bitWidth === 32) {
+      const word = exampleWordFromFields(entry);
+      fieldsHtml = bitfieldHtml(entry.fields, word, 32);
+      exampleHtml = '<div class="example">Example: <code>' + escapeHtml(exampleAssembly(entry)) + "</code> → <b>" + book.toHex(word) + "</b></div>";
+    } else {
+      fieldsHtml = bitfieldHtml(entry.fields, null, 16);
+      exampleHtml = '<div class="example" style="color:var(--text-faint)">16-bit instruction. Only the fixed funct and op bits are shown as values. Expands to: <code>' + escapeHtml(entry.meaning) + "</code></div>";
+    }
+    const formulaHtml = entry.formula ? "<p><code>" + escapeHtml(entry.formula) + "</code></p>" : "";
+    detail.innerHTML = "<h4>" + entry.name + '</h4><div class="meta"><span class="pill accent">' + entry.extension + '</span><span class="pill">' + (entry.formatDetail || entry.format) +
+      ' format</span><span class="pill gold">' + escapeHtml(entry.syntax) + "</span></div><p>" + escapeHtml(entry.meaning) + "</p>" + formulaHtml + fieldsHtml + exampleHtml;
+  }
+
+  filterContainer.addEventListener("click", (event) => {
+    const chip = event.target.closest(".filter-chip");
+    if (!chip) return;
+    const key = chip.dataset.group;
+    if (key === "__all") GROUPS.forEach(([groupKey]) => enabledGroups.add(groupKey));
+    else if (key === "__none") enabledGroups.clear();
+    else if (enabledGroups.has(key)) enabledGroups.delete(key);
+    else enabledGroups.add(key);
+    filterContainer.querySelectorAll(".filter-chip[data-group]").forEach((element) => element.classList.toggle("on", enabledGroups.has(element.dataset.group)));
+    renderTable();
+  });
+  document.getElementById("card-search").addEventListener("input", (event) => { searchText = event.target.value.trim().toLowerCase(); renderTable(); });
+  document.getElementById("card-format").addEventListener("change", (event) => { formatFilter = event.target.value; renderTable(); });
+  body.addEventListener("click", (event) => {
+    const row = event.target.closest("tr[data-name]");
+    if (!row) return;
+    selectedName = row.dataset.name;
+    body.querySelectorAll("tr").forEach((element) => element.classList.toggle("selected", element === row));
+    renderDetail();
+  });
+  // This event arrives when a cell on the opcode map is clicked
+  document.addEventListener("reference-opcode-filter", (event) => {
+    opcodeFilter = event.detail;
+    GROUPS.forEach(([groupKey]) => enabledGroups.add(groupKey));
+    filterContainer.querySelectorAll(".filter-chip[data-group]").forEach((element) => element.classList.toggle("on", enabledGroups.has(element.dataset.group)));
+    formatFilter = "all";
+    document.getElementById("card-format").value = "all";
+    renderTable();
+    const firstRow = body.querySelector("tr[data-name]");
+    if (firstRow) { selectedName = firstRow.dataset.name; firstRow.classList.add("selected"); renderDetail(); }
+  });
+  renderTable();
+  renderDetail();
+})();
+
+/* ---------------------------------------------------------------------------
+   Major opcode map (Figure 24-2): build the cells; a gold outline steps through them with descriptions.
+   Coordinates are in viewBox (860 × 300) units.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const svg = document.getElementById("opcode-map-svg");
+  const info = document.getElementById("opcode-info");
+  const namespace = "http://www.w3.org/2000/svg";
+  const LEFT = 120;
+  const TOP = 44;
+  const CELL_WIDTH = 90;
+  const CELL_HEIGHT = 56;
+  const SECONDS_PER_CELL = 1.8;
+  const PAUSE_AFTER_CLICK_SECONDS = 8;
+  // [name, kind, description]. The kind selects the color.
+  const MAP = [
+    [["LOAD", "memory", "lb lh lw lbu lhu (+ RV64 ld lwu) — integer loads"], ["LOAD-FP", "float", "flw fld (flh flq), vector loads vle*"], ["custom-0", "custom", "for custom extensions"], ["MISC-MEM", "system", "fence, fence.i, fence.tso, pause, CMO(cbo.*)"],
+      ["OP-IMM", "integer", "addi slti xori … slli srli srai, Zbb clz/rori, Zbs bseti …"], ["AUIPC", "integer", "auipc — pc-relative upper address"], ["OP-IMM-32", "integer", "addiw slliw … (RV64), slli.uw, clzw …"], ["reserved", "reserved", "column for encoding instruction lengths over 32 bits"]],
+    [["STORE", "memory", "sb sh sw (+ RV64 sd) — integer stores"], ["STORE-FP", "float", "fsw fsd (fsh fsq), vector stores vse*"], ["custom-1", "custom", "for custom extensions"], ["AMO", "memory", "lr/sc, amo* — atomic operations"],
+      ["OP", "integer", "add sub … and, M multiply/divide, Zba/Zbb/Zbs, Zicond"], ["LUI", "integer", "lui — upper 20-bit immediate"], ["OP-32", "integer", "addw subw … (RV64), mulw divw …, add.uw"], ["reserved", "reserved", "column for encoding instruction lengths over 32 bits"]],
+    [["MADD", "float", "fmadd.* — fused multiply-add (R4)"], ["MSUB", "float", "fmsub.*"], ["NMSUB", "float", "fnmsub.*"], ["NMADD", "float", "fnmadd.*"],
+      ["OP-FP", "float", "fadd fsub fmul fdiv fsqrt fsgnj fmin feq fcvt fmv fclass …"], ["OP-V", "float", "vector operations and vsetvli, vsetivli, vsetvl"], ["custom-2", "custom", "for custom extensions"], ["reserved", "reserved", "column for encoding instruction lengths over 32 bits"]],
+    [["BRANCH", "control", "beq bne blt bge bltu bgeu"], ["JALR", "control", "jalr — register-indirect jump"], ["reserved", "reserved", "reserved for future standard extensions"], ["JAL", "control", "jal — pc-relative jump"],
+      ["SYSTEM", "system", "ecall ebreak, csr*, mret sret wfi, sfence.vma, hfence.*, hlv/hsv"], ["OP-VE", "float", "additional opcode for vector extensions (some vector crypto instructions)"], ["custom-3", "custom", "for custom extensions"], ["reserved", "reserved", "column for encoding instruction lengths over 32 bits"]],
+  ];
+  const KIND_STYLE = { memory: "f-teal-soft", float: "f-violet-soft", custom: "f-ok-soft", system: "f-gold-soft", integer: "f-accent-soft", control: "f-gold-soft", reserved: "f-surface" };
+
+  function create(tag, attributes, text) {
+    const element = document.createElementNS(namespace, tag);
+    Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+  svg.appendChild(create("text", { x: 60, y: 26, "text-anchor": "middle", class: "t-faint" }, "inst[6:5]"));
+  svg.appendChild(create("text", { x: LEFT + CELL_WIDTH * 4, y: 18, "text-anchor": "middle", class: "t-faint" }, "inst[4:2]"));
+  for (let column = 0; column < 8; column += 1) {
+    const label = column.toString(2).padStart(3, "0") + (column === 7 ? " (>32b)" : "");
+    svg.appendChild(create("text", { x: LEFT + CELL_WIDTH * column + CELL_WIDTH / 2, y: 36, "text-anchor": "middle", class: "t-mono", style: "font-size:12px" }, label));
+  }
+  const cells = [];
+  MAP.forEach((rowItems, row) => {
+    svg.appendChild(create("text", { x: 60, y: TOP + CELL_HEIGHT * row + CELL_HEIGHT / 2 + 5, "text-anchor": "middle", class: "t-mono" }, row.toString(2).padStart(2, "0")));
+    rowItems.forEach(([name, kind, description], column) => {
+      const opcodeValue = (row << 5) | (column << 2) | 0b11;
+      const group = create("g", { class: "opcode-cell", tabindex: "0", role: "button" });
+      const x = LEFT + CELL_WIDTH * column;
+      const y = TOP + CELL_HEIGHT * row;
+      group.appendChild(create("rect", { x: x + 2, y: y + 2, width: CELL_WIDTH - 4, height: CELL_HEIGHT - 4, rx: 7, class: KIND_STYLE[kind] }));
+      const isItalic = kind === "custom" || kind === "reserved";
+      group.appendChild(create("text", { x: x + CELL_WIDTH / 2, y: y + 26, "text-anchor": "middle", class: kind === "reserved" ? "t-faint" : "t-mono", style: "font-size:12.5px;font-weight:700" + (isItalic ? ";font-style:italic" : "") }, name));
+      group.appendChild(create("text", { x: x + CELL_WIDTH / 2, y: y + 44, "text-anchor": "middle", class: "t-faint", style: "font-size:11px;font-family:var(--mono)" }, opcodeValue.toString(2).padStart(7, "0")));
+      const select = () => { pausedSeconds = PAUSE_AFTER_CLICK_SECONDS; showCell(cells.length > 0 ? cellIndexOf(row, column) : 0, true); };
+      group.addEventListener("click", select);
+      group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); } });
+      svg.appendChild(group);
+      cells.push({ row, column, name, description, opcodeValue, kind });
+    });
+  });
+  const cellIndexOf = (row, column) => row * 8 + column;
+  const cursor = create("rect", { id: "opcode-cursor", x: LEFT, y: TOP, width: CELL_WIDTH, height: CELL_HEIGHT, rx: 9, fill: "none", stroke: "var(--accent-2)", "stroke-width": 3.5, "pointer-events": "none" });
+  svg.appendChild(cursor);
+
+  let currentIndex = 0;
+  let elapsedSeconds = 0;
+  let pausedSeconds = 0;
+  function showCell(index, shouldFilterCard) {
+    currentIndex = index;
+    const cell = cells[index];
+    cursor.setAttribute("transform", "translate(" + (cell.column * CELL_WIDTH) + "," + (cell.row * CELL_HEIGHT) + ")");
+    // Reserved and custom cells have no standard instructions on the card, so they do not filter it
+    const canFilterCard = shouldFilterCard && cell.kind !== "reserved" && cell.kind !== "custom";
+    info.innerHTML = "<b>" + cell.name + "</b> <code>" + cell.opcodeValue.toString(2).padStart(7, "0") + "</code> — " + cell.description +
+      (canFilterCard ? ' <span class="pill gold">Instruction card filtered ↑</span>' : "");
+    if (canFilterCard) {
+      document.dispatchEvent(new CustomEvent("reference-opcode-filter", { detail: { value: cell.opcodeValue, label: cell.name } }));
+    }
+  }
+  book.animationLoop(svg, (deltaSeconds) => {
+    if (pausedSeconds > 0) { pausedSeconds -= deltaSeconds; return; }
+    elapsedSeconds += deltaSeconds;
+    if (elapsedSeconds < SECONDS_PER_CELL) return;
+    elapsedSeconds = 0;
+    showCell((currentIndex + 1) % cells.length, false);
+  });
+  showCell(0, false);
+})();
+
+/* ---------------------------------------------------------------------------
+   Register card (Figure 24-4): cells are colored by their psABI names and roles.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const Riscv = window.Riscv;
+  const svg = document.getElementById("register-card-svg");
+  const namespace = "http://www.w3.org/2000/svg";
+  const PANEL_WIDTH = 410;
+  const COLUMNS = 4;
+  const ROWS = 8;
+  const CELL_WIDTH = 100;
+  const CELL_HEIGHT = 40;
+  const TOP = 46;
+  const FLOAT_NAMES = ["ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7",
+    "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11"];
+  function create(tag, attributes, text) {
+    const element = document.createElementNS(namespace, tag);
+    Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+  function integerStyle(abiName) {
+    if (abiName === "zero") return "f-surface-2";
+    if (abiName === "ra") return "f-gold-soft";
+    if (abiName === "sp" || abiName === "gp" || abiName === "tp") return "f-violet-soft";
+    if (abiName.startsWith("a")) return "f-accent-soft";
+    if (abiName.startsWith("s")) return "f-teal-soft";
+    return "f-surface";
+  }
+  function floatStyle(abiName) {
+    if (abiName.startsWith("fa")) return "f-accent-soft";
+    if (abiName.startsWith("fs")) return "f-teal-soft";
+    return "f-surface";
+  }
+  function drawPanel(offsetX, title, names, prefix, styleOf, isCalleeSaved) {
+    svg.appendChild(create("text", { x: offsetX + PANEL_WIDTH / 2, y: 26, "text-anchor": "middle", class: "t t-bold", style: "font-size:16px" }, title));
+    names.forEach((abiName, number) => {
+      const column = Math.floor(number / ROWS);
+      const row = number % ROWS;
+      const x = offsetX + column * (CELL_WIDTH + 3);
+      const y = TOP + row * (CELL_HEIGHT + 3);
+      svg.appendChild(create("rect", { x, y, width: CELL_WIDTH, height: CELL_HEIGHT, rx: 7, class: styleOf(abiName) }));
+      svg.appendChild(create("text", { x: x + 8, y: y + 25, class: "t-faint", style: "font-family:var(--mono);font-size:11.5px" }, prefix + number));
+      svg.appendChild(create("text", { x: x + CELL_WIDTH - 8, y: y + 26, "text-anchor": "end", class: "t-mono", style: "font-size:14px;font-weight:700" }, abiName + (isCalleeSaved(number) ? "★" : "")));
+    });
+  }
+  drawPanel(10, "Integer registers x0–x31", Riscv.ABI_NAMES, "x", integerStyle, (number) => Riscv.CALLEE_SAVED.has(number));
+  drawPanel(440, "Floating-point registers f0–f31", FLOAT_NAMES, "f", floatStyle, (number) => FLOAT_NAMES[number].startsWith("fs"));
+  // Legend
+  const LEGEND = [["f-surface-2", "always 0"], ["f-gold-soft", "return addr."], ["f-violet-soft", "sp·gp·tp"], ["f-accent-soft", "args/return (a/fa)"], ["f-teal-soft", "saved (s/fs) ★"], ["f-surface", "temp. (t/ft)"]];
+  const legendTop = TOP + ROWS * (CELL_HEIGHT + 3) + 12;
+  LEGEND.forEach(([style, label], index) => {
+    const x = 14 + index * 142;
+    svg.appendChild(create("rect", { x, y: legendTop, width: 18, height: 14, rx: 3, class: style }));
+    svg.appendChild(create("text", { x: x + 24, y: legendTop + 12, class: "t-dim", style: "font-size:12.5px" }, label));
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Extension map (Figure 24-6): one box per family, with each extension name linked to its chapter.
+   Line wrapping estimates text width assuming a monospace font.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const svg = document.getElementById("extension-map-svg");
+  const namespace = "http://www.w3.org/2000/svg";
+  const VIEW_WIDTH = 900;
+  const COLUMN_COUNT = 3;
+  const GAP = 12;
+  const BOX_WIDTH = (VIEW_WIDTH - 20 - GAP * (COLUMN_COUNT - 1)) / COLUMN_COUNT;
+  const CHIP_HEIGHT = 22;
+  const CHIP_GAP = 5;
+  const CHARACTER_WIDTH = 7.6;
+  const CHIP_PADDING = 14;
+  const BOX_HEADER = 36;
+  const UNPRIVILEGED = [
+    { title: "Base integer", chapter: "rv32i", number: "5·6", style: "f-accent-soft", items: [["RV32I", "rv32i"], ["RV64I", "rv64"], ["RV32E", "rv64"], ["RV64E", "rv64"]] },
+    { title: "General Zi* · MOP", chapter: "small-extensions", number: "16", style: "f-surface", items: ["Zifencei", "Zicsr", "Zicntr", "Zihpm", "Zihintntl", "Zihintpause", "Zimop", "Zcmop", "Zicond"] },
+    { title: "Multiply · divide", chapter: "multiply", number: "9", style: "f-surface", items: ["M", "Zmmul"] },
+    { title: "Atomics", chapter: "atomic", number: "10", style: "f-surface", items: ["A", "Zalrsc", "Zaamo", "Zawrs", "Zacas", "Zabha", "Zalasr"] },
+    { title: "Memory model", chapter: "memory-model", number: "11", style: "f-surface", items: ["RVWMO", "Ztso"] },
+    { title: "Cache-block ops (CMO)", chapter: "small-extensions", number: "16", style: "f-surface", items: ["Zicbom", "Zicbop", "Zicboz"] },
+    { title: "Floating point", chapter: "floating-point", number: "12", style: "f-violet-soft", items: ["F", "D", "Q", "Zfh", "Zfhmin", "Zfbfmin", "Zfa", "Zfinx", "Zdinx", "Zhinx", "Zhinxmin"] },
+    { title: "Compressed", chapter: "compressed", number: "13", style: "f-teal-soft", items: ["C", "Zca", "Zcf", "Zcd", "Zcb", "Zcmp", "Zcmt", "Zce"] },
+    { title: "Bit manip. · scalar crypto", chapter: "bit-manipulation", number: "14", style: "f-gold-soft", items: ["B", "Zba", "Zbb", "Zbs", "Zbc", "Zbkb", "Zbkc", "Zbkx", "Zkn", "Zks", "Zkr", "Zkt", "Zk"] },
+    { title: "Vector · vector crypto", chapter: "vector", number: "15", style: "f-violet-soft", items: ["V", "Zve*", "Zvl*", "Zvfh", "Zvfhmin", "Zvfbfmin", "Zvfbfwma", "Zvbb", "Zvbc", "Zvkg", "Zvkn*", "Zvks*", "Zvkt"] },
+    { title: "CFI · other", chapter: "small-extensions", number: "16", style: "f-surface", items: ["Zicfilp", "Zicfiss", "Zilsd", "Zclsd"] },
+  ];
+  const PRIVILEGED = [
+    { title: "Privileged basics · CSRs", chapter: "privilege", number: "17", style: "f-accent-soft", items: ["Sm1p13", "Ss1p13", "Smstateen", "Ssstateen", "Smcsrind", "Sscsrind", "Smcntrpmf", "Smcdeleg", "Sscofpmf", "Smctr", "Ssqosid"] },
+    { title: "Traps · timers", chapter: "trap", number: "18", style: "f-surface", items: ["Smrnmi", "Smdbltrp", "Ssdbltrp", "Sstc"] },
+    { title: "Virtual memory", chapter: "virtual-memory", number: "19", style: "f-teal-soft", items: ["Sv32", "Sv39", "Sv48", "Sv57", "Svnapot", "Svpbmt", "Svinval", "Svadu", "Svvptc", "Svrsw60t59b"] },
+    { title: "PMP · pointer masking", chapter: "memory-protection", number: "20", style: "f-gold-soft", items: ["PMP", "Smepmp", "Smmpm", "Smnpm", "Ssnpm", "Sspm", "Supm"] },
+    { title: "Hypervisor", chapter: "hypervisor", number: "21", style: "f-violet-soft", items: ["H"] },
+  ];
+
+  function create(tag, attributes, text) {
+    const element = document.createElementNS(namespace, tag);
+    Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+  // Draw one box and return its height
+  function drawBox(group, x, y, parent) {
+    const items = group.items.map((item) => (Array.isArray(item) ? item : [item, group.chapter]));
+    // Compute chip line wrapping
+    const positions = [];
+    let cursorX = 10;
+    let cursorY = BOX_HEADER;
+    items.forEach(([name]) => {
+      const chipWidth = name.length * CHARACTER_WIDTH + CHIP_PADDING;
+      if (cursorX + chipWidth > BOX_WIDTH - 10) { cursorX = 10; cursorY += CHIP_HEIGHT + CHIP_GAP; }
+      positions.push({ x: cursorX, y: cursorY, width: chipWidth });
+      cursorX += chipWidth + CHIP_GAP;
+    });
+    const height = cursorY + CHIP_HEIGHT + 10;
+    const box = create("g", { transform: "translate(" + x + "," + y + ")" });
+    box.appendChild(create("rect", { width: BOX_WIDTH, height, rx: 12, class: group.style }));
+    const titleLink = create("a", { href: group.chapter + ".html" });
+    titleLink.appendChild(create("text", { x: 12, y: 23, class: "t t-bold", style: "font-size:14px" }, group.title));
+    box.appendChild(titleLink);
+    box.appendChild(create("text", { x: BOX_WIDTH - 12, y: 23, "text-anchor": "end", class: "t-accent", style: "font-size:12.5px" }, "Ch. " + group.number));
+    items.forEach(([name, chapter], index) => {
+      const position = positions[index];
+      const link = create("a", { href: chapter + ".html" });
+      link.appendChild(create("rect", { x: position.x, y: position.y, width: position.width, height: CHIP_HEIGHT, rx: 11, class: "f-elev map-chip" }));
+      link.appendChild(create("text", { x: position.x + position.width / 2, y: position.y + 15.5, "text-anchor": "middle", class: "t-mono", style: "font-size:12.5px" }, name));
+      box.appendChild(link);
+    });
+    parent.appendChild(box);
+    return height;
+  }
+  // Stack boxes down each column: the next box goes into the shortest column
+  function drawSection(groups, title, startY) {
+    svg.appendChild(create("text", { x: 10, y: startY + 18, class: "t-gold", style: "font-size:16px" }, title));
+    const columnHeights = new Array(COLUMN_COUNT).fill(startY + 30);
+    groups.forEach((group) => {
+      let column = 0;
+      for (let index = 1; index < COLUMN_COUNT; index += 1) if (columnHeights[index] < columnHeights[column]) column = index;
+      const x = 10 + column * (BOX_WIDTH + GAP);
+      const height = drawBox(group, x, columnHeights[column], svg);
+      columnHeights[column] += height + GAP;
+    });
+    return Math.max(...columnHeights);
+  }
+  const middle = drawSection(UNPRIVILEGED, "ISA Manual Volume I · Unprivileged", 0);
+  const bottom = drawSection(PRIVILEGED, "ISA Manual Volume II · Privileged", middle + 8);
+  svg.setAttribute("viewBox", "0 0 " + VIEW_WIDTH + " " + Math.ceil(bottom + 4));
+})();
+
+/* ---------------------------------------------------------------------------
+   Glossary data and view: searchable list + term-of-the-day card (flip animation)
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  // [term, alternate name or expansion, definition, chapter slug]
+  const TERMS = [
+    ["hart", "hardware thread", "A stream of execution with its own pc and registers that fetches and executes instructions independently. One core can contain several.", "intro"],
+    ["EEI", "Execution Environment Interface", "The agreement that defines the world outside the hart: the state a program starts in, the number of harts, how ecall is handled, which memory is available, and so on.", "intro"],
+    ["ISA", "Instruction Set Architecture", "The contract between hardware and software that defines what machine-code numbers mean. The implementation beneath it is called the microarchitecture.", "intro"],
+    ["ratification", "ratified", "The process that finalizes a specification through public review and a vote. Once an extension is ratified, its encodings and semantics no longer change.", "intro"],
+    ["trap", "trap", "Transfer of control to a trap handler caused by an exception or interrupt. Traps are also classified into four kinds: contained, requested, invisible, and fatal.", "trap"],
+    ["ISA string", "ISA naming string", "A name such as rv64imafdc_zicsr that strings together the base and extension names. It is case-insensitive, and multi-letter extensions are separated by underscores.", "modular"],
+    ["G", "general-purpose", "Shorthand for the IMAFD_Zicsr_Zifencei bundle. RV64GC adds C to it.", "modular"],
+    ["Z extensions", "Z*", "Multi-letter standard unprivileged extensions starting with Z. The second letter indicates the related category (I, M, A, F, D, Q, L, C, B, K, J, T, P, V, H).", "modular"],
+    ["x0", "zero register", "The integer register that always reads as 0 and ignores writes. Use it to discard a result or when you need the constant 0.", "registers"],
+    ["XLEN", "XLEN", "The width in bits of the integer registers: 32 for RV32 and 64 for RV64.", "rv64"],
+    ["W instructions", "word instructions", "Instructions such as addw, subw, and sllw that, on RV64, compute on the low 32 bits and sign-extend the result to 64 bits.", "rv64"],
+    ["RV32E", "RV32E / RV64E", "An embedded base ISA that reduces the integer registers to 16 (x0–x15).", "rv64"],
+    ["IALIGN", "IALIGN", "The instruction-address alignment unit. It is 32 bits by default and 16 bits when compressed instructions (C, Zca) are present.", "compressed"],
+    ["ILEN", "ILEN", "The length in bits of the longest instruction an implementation supports.", "encoding"],
+    ["immediate", "imm", "A constant embedded in the instruction itself. Its bits are scattered differently in each format, and the most significant bit (inst[31]) is always the sign bit.", "encoding"],
+    ["sign extension", "sign-extend", "Widening a narrow value by copying its most significant (sign) bit into the upper bits, so a negative number stays negative.", "encoding"],
+    ["HINT", "HINT", "An encoding that does not change architectural state, such as one with rd=x0, set aside for performance hints. An implementation that does not recognize it can simply execute it as a nop.", "rv32i"],
+    ["pseudoinstruction", "pseudo-op", "A convenience instruction such as li, mv, or ret that the assembler translates into one or more real instructions.", "rv32i"],
+    ["calling convention", "psABI", "The agreement on which registers carry arguments and return values and who preserves which registers. It is defined by the psABI.", "abi"],
+    ["callee-saved register", "callee-saved", "A register whose value the called function must preserve (s0–s11, sp, fs0–fs11). To use one, save it on the stack and restore it.", "abi"],
+    ["hazard", "pipeline hazard", "A situation in a pipeline where the next instruction cannot proceed because a result or resource of an earlier instruction is not ready yet.", "pipeline"],
+    ["forwarding", "bypassing", "A technique that cuts delays by passing a result directly to a later instruction before it is written to the register file.", "pipeline"],
+    ["Zmmul", "Zmmul", "An extension containing only the multiply instructions of M, for small cores where divide hardware is too costly.", "multiply"],
+    ["LR/SC", "load-reserved / store-conditional", "A pair of atomic operations: lr reads while reserving the address, and sc stores only if no other write has occurred in the meantime.", "atomic"],
+    ["reservation set", "reservation set", "The set of bytes reserved by lr. If another hart stores into it, the paired sc fails.", "atomic"],
+    ["AMO", "atomic memory operation", "Instructions such as amoadd and amoswap that perform a read-modify-write atomically in a single instruction.", "atomic"],
+    ["aq / rl", "acquire / release", "Ordering bits on atomic instructions. aq keeps later accesses from moving ahead of it, and rl keeps earlier accesses from being delayed past it.", "atomic"],
+    ["RVWMO", "RISC-V Weak Memory Ordering", "RISC-V's default memory consistency model. It relaxes much of the ordering between accesses to different addresses and uses fences only where ordering is needed.", "memory-model"],
+    ["preserved program order", "PPO", "The part of program order that must also be respected in the global memory order. RVWMO defines it with 13 rules.", "memory-model"],
+    ["FENCE", "fence", "An instruction that enforces ordering between memory and I/O accesses before and after it. The pred and succ bits choose which kinds of access are ordered.", "memory-model"],
+    ["Ztso", "Ztso", "An extension that guarantees the total store ordering (TSO) memory model, which helps when porting code written for x86.", "memory-model"],
+    ["litmus test", "litmus test", "A test that checks a property of a memory model using short programs on two or three harts together with their allowed and forbidden outcomes.", "memory-model"],
+    ["fcsr", "floating-point control and status register", "The floating-point control and status CSR. The low 5 bits are the accrued exception flags fflags (NV, DZ, OF, UF, NX), and the 3 bits above them are the rounding mode frm.", "floating-point"],
+    ["NaN-boxing", "NaN-boxing", "The rule that when a narrower floating-point value is held in a wider f register, all the unused upper bits are set to 1, so that viewed at the wider width the value is a NaN.", "floating-point"],
+    ["canonical NaN", "canonical NaN", "The fixed bit pattern an operation produces when it generates a NaN. For single precision it is 0x7fc00000.", "floating-point"],
+    ["rounding mode", "rm / frm", "One of five modes: RNE, RTZ, RDN, RUP, RMM. It is written directly in the instruction's rm field, or set to dyn (111) to follow frm.", "floating-point"],
+    ["RVC", "compressed instructions", "The compressed instruction set that shrinks frequently used instructions to 16 bits, significantly reducing code size.", "compressed"],
+    ["Zcmp", "Zcmp", "A compressed extension that reduces saving and restoring registers at function entry and exit to single cm.push and cm.pop instructions.", "compressed"],
+    ["Zba · Zbb · Zbs", "address generation / basic / single-bit", "Extensions for address calculation (shNadd), basic bit manipulation (clz, cpop, min, max, rev8), and single-bit operations (bset, bclr). Together they make up B.", "bit-manipulation"],
+    ["Zkt", "data-independent execution latency", "An extension guaranteeing that the execution time of specified instructions does not depend on data values. Used to prevent timing side channels.", "bit-manipulation"],
+    ["VLEN", "VLEN", "The number of bits in a single vector register. It varies by implementation; software can find it through the vlenb CSR.", "vector"],
+    ["SEW", "selected element width", "The width in bits (8, 16, 32, or 64) of a single vector element, selected by vtype.", "vector"],
+    ["LMUL", "vector register group multiplier", "The multiplier that sets how many vector registers are grouped together and used as one, from 1/8 to 8.", "vector"],
+    ["VLMAX", "VLMAX", "The maximum number of elements processed at once. VLMAX = LMUL × VLEN / SEW.", "vector"],
+    ["vl", "vector length", "The CSR holding the number of elements the current vector instructions process. It is set by vsetvli.", "vector"],
+    ["strip mining", "strip mining", "Processing a long array in chunks no larger than VLMAX, using vsetvli in each loop iteration to match the remaining length.", "vector"],
+    ["tail / mask agnostic", "vta / vma", "The vta and vma bits of vtype, which permit the hardware not to preserve elements past vl (the tail) or elements masked off.", "vector"],
+    ["CMO", "cache-block management operations", "Cache-block-granularity instructions: clean, flush, and inval (Zicbom), prefetch (Zicbop), and zero (Zicboz).", "small-extensions"],
+    ["Zicond", "integer conditional operations", "czero.eqz and czero.nez, which set a value to zero depending on whether a condition is true or false. They build branchless selects.", "small-extensions"],
+    ["MOP", "may-be-operation", "Zimop instructions that simply write 0 to rd until another extension redefines them. A mechanism for running new features safely on older hardware.", "small-extensions"],
+    ["CFI", "control-flow integrity", "Prevents control-flow hijacking with Zicfilp, which marks indirect-jump targets with lpad, and Zicfiss, a shadow stack that keeps return addresses separately.", "small-extensions"],
+    ["privilege mode", "privilege level", "M (machine), S (supervisor), and U (user) modes. With the H extension, VS and VU modes are added.", "privilege"],
+    ["CSR", "control and status register", "A control and status register selected by a 12-bit address. Read and written with csrrw, csrrs, csrrc, and related instructions.", "privilege"],
+    ["WARL", "Write Any values, Reads Legal values", "A CSR field that accepts any value written but always reads back a legal value.", "privilege"],
+    ["WLRL", "Write/Read Only Legal values", "A CSR field to which software must write only legal values. The value read after an illegal write is not guaranteed.", "privilege"],
+    ["WPRI", "Reserved Writes Preserve values, Reads Ignore values", "A field reserved for future use. Writes must preserve the existing value, and values read must be ignored.", "privilege"],
+    ["misa", "machine ISA register", "The M-mode CSR (0x301) that shows XLEN and, as bits, which single-letter extensions A–Z are supported.", "privilege"],
+    ["mstatus", "machine status register", "The CSR (0x300) holding the hart's global state, including MIE, MPIE, MPP, SIE, SPP, SUM, MXR, and FS.", "privilege"],
+    ["mtvec", "machine trap-vector base address", "The CSR holding the M-mode trap handler address (BASE) and mode (MODE: Direct or Vectored).", "trap"],
+    ["mcause", "machine cause register", "The cause of a trap. If the most significant bit is 1 it is an interrupt; the remaining bits are the cause code.", "trap"],
+    ["mepc", "machine exception program counter", "The address of the instruction that trapped (or the point where an interrupt suspended execution). mret returns here.", "trap"],
+    ["delegation", "medeleg / mideleg", "Handing selected exceptions and interrupts, via medeleg and mideleg, directly to S-mode without going through M-mode.", "trap"],
+    ["satp", "supervisor address translation and protection", "The CSR holding the translation mode (MODE: Bare, Sv39, Sv48, Sv57, and so on), the ASID, and the physical page number of the root page table.", "virtual-memory"],
+    ["PTE", "page table entry", "One entry of a page table, holding a physical page number and the V, R, W, X, U, G, A, and D bits. If R, W, and X are all 0, it points to the next level.", "virtual-memory"],
+    ["superpage", "megapage / gigapage", "A page mapped by a PTE at an intermediate level acting as a leaf, covering a large region at once (2 MiB or 1 GiB in Sv39).", "virtual-memory"],
+    ["ASID", "address space identifier", "A number attached to each process (address space). It distinguishes TLB entries so that the whole TLB need not be flushed on a context switch.", "virtual-memory"],
+    ["TLB", "translation lookaside buffer", "A cache holding recent address-translation results. After changing page tables, synchronize it with sfence.vma.", "virtual-memory"],
+    ["sfence.vma", "supervisor memory-management fence", "An instruction that orders page-table updates before subsequent address translations and invalidates the relevant TLB entries.", "virtual-memory"],
+    ["PMA", "physical memory attributes", "Fixed properties of each physical address region (main memory or I/O, cacheability, atomic-operation support, and so on).", "memory-protection"],
+    ["PMP", "physical memory protection", "The mechanism by which M-mode uses pmpcfg and pmpaddr to set S- and U-mode read, write, and execute permissions for each physical address region.", "memory-protection"],
+    ["TOR", "top of range", "A PMP address mode whose region runs from the previous entry's pmpaddr up to, but not including, this entry's pmpaddr.", "memory-protection"],
+    ["NAPOT", "naturally aligned power-of-two", "A region whose size is a power of two and which is aligned to that size. The number of consecutive trailing 1s in pmpaddr encodes the size. Svnapot applies the same idea to page mappings.", "memory-protection"],
+    ["Smepmp", "PMP enhancements", "An extension that binds M-mode itself to PMP rules, so that M-mode cannot accidentally execute or access user memory.", "memory-protection"],
+    ["pointer masking", "PMLEN", "A feature that makes the hardware ignore the upper PMLEN bits of an address so that they can hold tags (Supm, Ssnpm, Smnpm, etc.).", "memory-protection"],
+    ["HS-mode", "hypervisor-extended supervisor mode", "S-mode when the H extension is present. A hypervisor or an ordinary OS runs here.", "hypervisor"],
+    ["VS / VU mode", "virtual supervisor / virtual user", "Virtualized modes in which the guest kernel (VS) and guest applications (VU) run. The guest believes it is in S- and U-mode.", "hypervisor"],
+    ["G-stage", "guest-physical translation", "The second stage of translation, which converts guest physical addresses into real (supervisor) physical addresses. hgatp points to its root table.", "hypervisor"],
+    ["SBI", "Supervisor Binary Interface", "The interface through which an S-mode OS uses ecall to ask M-mode firmware for timers, IPIs, hart start, and so on. The extension ID goes in a7 and the function ID in a6.", "platform"],
+    ["OpenSBI", "OpenSBI", "The best-known open-source M-mode firmware implementing SBI.", "platform"],
+    ["PLIC", "Platform-Level Interrupt Controller", "An interrupt controller that filters many external interrupts by priority and threshold, delivers them to harts, and handles them via claim/complete.", "platform"],
+    ["AIA", "Advanced Interrupt Architecture", "RISC-V's newer interrupt architecture, supporting message-signaled interrupts (MSIs) and virtualization. It consists of the IMSIC and the APLIC.", "platform"],
+    ["IMSIC", "Incoming MSI Controller", "An AIA device attached to each hart that receives MSIs arriving as memory writes and records them in an interrupt file.", "platform"],
+    ["APLIC", "Advanced Platform-Level Interrupt Controller", "An AIA device that receives wired interrupts and either delivers them directly to harts or converts them into MSIs sent to IMSICs.", "platform"],
+    ["mtime / mtimecmp", "machine timer registers", "A memory-mapped real-time counter and its compare register. When mtime ≥ mtimecmp, an M-mode timer interrupt is raised.", "platform"],
+    ["device tree", "DT", "A data structure that tells the OS the hardware configuration (harts, memory, devices, list of ISA extensions). It uses the riscv,isa-extensions property.", "platform"],
+    ["profile", "profile", "A named bundle that specifies which ratified extensions are mandatory and which are optional. Named by family, year, privilege, and XLEN, as in RVA23U64.", "profiles"],
+    ["RVA23", "RVA23", "The 64-bit application-processor profile ratified in 2024. U64 makes V mandatory, and S64 also makes the hypervisor (H) mandatory.", "profiles"],
+    ["hwprobe", "riscv_hwprobe", "A Linux system call through which user programs query, as key-value pairs, which extensions the harts support.", "profiles"],
+    ["major opcode", "inst[6:2]", "One of the 32 broad categories selected by inst[6:2] of a 32-bit instruction, such as LOAD, OP, and SYSTEM.", "reference"],
+  ];
+  const CHAPTERS = book.CHAPTERS;
+  const chapterBySlug = Object.fromEntries(CHAPTERS.map((chapter) => [chapter.slug, chapter]));
+  const AUTO_FLIP_SECONDS = 3.2;
+  const AUTO_NEXT_SECONDS = 6.4;
+
+  // List
+  const list = document.getElementById("glossary-list");
+  const searchInput = document.getElementById("glossary-search");
+  const chapterSelect = document.getElementById("glossary-chapter");
+  const usedSlugs = CHAPTERS.filter((chapter) => TERMS.some((term) => term[3] === chapter.slug));
+  chapterSelect.innerHTML += usedSlugs.map((chapter) => '<option value="' + chapter.slug + '">' + chapter.number + " " + chapter.title + "</option>").join("");
+  const sortedTerms = TERMS.slice().sort((first, second) => first[0].localeCompare(second[0], "en", { sensitivity: "base" }));
+  function chapterLink(slug) {
+    const chapter = chapterBySlug[slug];
+    return '<a href="' + slug + '.html">→ Chapter ' + Number(chapter.number) + ": " + chapter.title + "</a>";
+  }
+  function renderList() {
+    const query = searchInput.value.trim().toLowerCase();
+    const chapterFilter = chapterSelect.value;
+    const shown = sortedTerms.filter(([term, english, definition, slug]) => {
+      if (chapterFilter !== "all" && slug !== chapterFilter) return false;
+      if (!query) return true;
+      return (term + " " + english + " " + definition).toLowerCase().includes(query);
+    });
+    list.innerHTML = shown.map(([term, english, definition, slug]) =>
+      '<div class="glossary-entry"><div class="entry-head"><b>' + term + '</b><span class="entry-english">' + english + "</span></div><p>" + definition + "</p>" + chapterLink(slug) + "</div>").join("") ||
+      '<p style="color:var(--text-faint)">No matching terms.</p>';
+    document.getElementById("glossary-count").textContent = shown.length + " of " + TERMS.length + " terms";
+  }
+  searchInput.addEventListener("input", renderList);
+  chapterSelect.addEventListener("change", renderList);
+  renderList();
+
+  // Term of the day: the date picks the first term; the card cycles front → back → next term
+  const card = document.getElementById("term-card");
+  const MILLISECONDS_PER_DAY = 86400000;
+  let termIndex = Math.floor(Date.now() / MILLISECONDS_PER_DAY) % TERMS.length;
+  let isAutomatic = true;
+  let elapsedSeconds = 0;
+  function showTerm(index) {
+    const [term, english, definition, slug] = TERMS[index];
+    card.classList.remove("flipped");
+    document.getElementById("term-card-name").textContent = term;
+    document.getElementById("term-card-english").textContent = english;
+    document.getElementById("term-card-definition").textContent = definition;
+    const link = document.getElementById("term-card-link");
+    const chapter = chapterBySlug[slug];
+    link.href = slug + ".html";
+    link.textContent = "→ More in Chapter " + Number(chapter.number);
+  }
+  function flip() { card.classList.toggle("flipped"); }
+  function next() { termIndex = (termIndex + 1) % TERMS.length; elapsedSeconds = 0; showTerm(termIndex); }
+  card.addEventListener("click", (event) => { if (event.target.closest("a")) return; flip(); elapsedSeconds = 0; });
+  card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); flip(); } });
+  document.getElementById("term-card-next").addEventListener("click", next);
+  document.getElementById("term-card-flip").addEventListener("click", () => { flip(); elapsedSeconds = 0; });
+  const autoButton = document.getElementById("term-card-auto");
+  autoButton.addEventListener("click", () => {
+    isAutomatic = !isAutomatic;
+    autoButton.textContent = isAutomatic ? "Auto-advance off" : "Auto-advance on";
+  });
+  book.animationLoop(card, (deltaSeconds) => {
+    if (!isAutomatic) return;
+    const before = elapsedSeconds;
+    elapsedSeconds += deltaSeconds;
+    if (before < AUTO_FLIP_SECONDS && elapsedSeconds >= AUTO_FLIP_SECONDS && !card.classList.contains("flipped")) flip();
+    if (elapsedSeconds >= AUTO_NEXT_SECONDS) next();
+  });
+  showTerm(termIndex);
+})();
+</script>
+</body>
+</html>

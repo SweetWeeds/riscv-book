@@ -1,0 +1,1975 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08 From ISA to Hardware: The Pipeline · RISC-V Book</title>
+<meta name="description" content="Implement RV32I as a single-cycle datapath and a five-stage pipeline, explore data and control hazards, forwarding, branch prediction, and precise exceptions, and see how RISC-V design choices such as fixed register fields, no flags, and no delay slots keep the hardware simple.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  .sim .scroll-x { overflow-x: auto; }
+  .sim .scroll-x > svg { display: block; width: 100%; height: auto; min-width: 640px; }
+  /* Single-cycle datapath */
+  .datapath-wire { fill: none; stroke: var(--text-faint); stroke-width: 2; transition: opacity 0.3s, stroke 0.3s; }
+  .datapath-wire.is-control { stroke-dasharray: 4 4; stroke-width: 1.6; }
+  .datapath-wire.is-active { stroke: var(--accent); stroke-width: 3; }
+  .datapath-wire.is-active.is-control { stroke: var(--accent-2); stroke-width: 2.2; }
+  .datapath-wire.is-dim { opacity: 0.16; }
+  .datapath-part { transition: opacity 0.3s; }
+  .datapath-part.is-dim { opacity: 0.3; }
+  .datapath-part.is-active .part-shape { stroke: var(--accent); stroke-width: 2.4; }
+  .datapath-junction { fill: var(--text-faint); transition: opacity 0.3s; }
+  .datapath-junction.is-dim { opacity: 0.16; }
+  .datapath-junction.is-active { fill: var(--accent); }
+  .port-label { fill: var(--text-faint); font-size: 10.5px; font-family: var(--mono); }
+  .wire-label { fill: var(--text-faint); font-size: 11px; }
+  .signal-label { fill: var(--text-dim); font-size: 11px; font-family: var(--mono); }
+  .signal-label.is-on { fill: var(--accent-2); font-weight: 700; }
+  /* Pipeline: current-cycle diagram */
+  .stage-box { fill: var(--bg-elev); stroke: var(--border); stroke-width: 1.4; transition: fill 0.25s, stroke 0.25s; }
+  .stage-box.is-bubble { fill: var(--surface); stroke-dasharray: 5 4; }
+  .stage-box.is-stalled { fill: var(--warn-soft); stroke: var(--warn); }
+  .stage-box.is-flushed { fill: var(--bad-soft); stroke: var(--bad); }
+  .stage-box.is-wrong-path { stroke: var(--bad); stroke-dasharray: 3 3; }
+  .stage-box.is-redirect { stroke: var(--accent-2); stroke-width: 2.4; }
+  .stage-instruction { font-family: var(--mono); font-size: 13px; fill: var(--text); font-weight: 600; }
+  .stage-instruction.is-faint { fill: var(--text-faint); font-weight: 400; }
+  .stage-status { font-size: 12px; fill: var(--text-dim); }
+  .stage-status.is-warn { fill: var(--warn); font-weight: 700; }
+  .stage-status.is-bad { fill: var(--bad); font-weight: 700; }
+  .stage-status.is-good { fill: var(--ok); font-weight: 700; }
+  .stage-status.is-gold { fill: var(--accent-2); font-weight: 700; }
+  .bypass-path { fill: none; stroke: var(--text-faint); stroke-width: 2; opacity: 0.25; transition: opacity 0.25s; }
+  .bypass-path.is-active { stroke: var(--accent-2); stroke-width: 3; opacity: 1; }
+  .bypass-path.is-writeback.is-active { stroke: var(--teal); }
+  /* Cycle-by-cycle pipeline chart */
+  .pipeline-chart { overflow: auto; max-height: 460px; background: var(--canvas-bg); border-top: 1px solid var(--border); }
+  .pipeline-chart table { border-collapse: separate; border-spacing: 2px; width: auto; font-family: var(--mono); font-size: 12px; line-height: 1.2; }
+  .pipeline-chart th, .pipeline-chart td { padding: 0; border: 0; text-align: center; min-width: 36px; height: 24px; vertical-align: middle; }
+  .pipeline-chart thead th { position: sticky; top: 0; z-index: 2; background: var(--canvas-bg); color: var(--text-faint); font-weight: 600; font-size: 11px; white-space: nowrap; }
+  .pipeline-chart thead th.current-cycle { color: var(--accent-2); }
+  .pipeline-chart .instruction-name { position: sticky; left: 0; z-index: 1; background: var(--canvas-bg); text-align: left; padding: 0 10px 0 8px; white-space: nowrap; min-width: 170px; color: var(--text); }
+  .pipeline-chart thead th.instruction-name { z-index: 3; }
+  .pipeline-chart .instruction-name .address { color: var(--text-faint); margin-right: 6px; }
+  .pipeline-chart tr.wrong-path .instruction-name { color: var(--bad); font-style: italic; }
+  .pipeline-chart td.current-column { background: var(--accent-2-soft); border-radius: 4px; }
+  .pipeline-chart td.stage-cell.current-column { box-shadow: inset 0 0 0 1.5px var(--accent-2); }
+  .stage-cell { border-radius: 4px; font-weight: 700; }
+  .stage-cell.stage-if { background: var(--accent-soft); color: var(--accent); }
+  .stage-cell.stage-id { background: var(--teal-soft); color: var(--teal); }
+  .stage-cell.stage-ex { background: var(--accent-2-soft); color: var(--accent-2); }
+  .stage-cell.stage-mem { background: var(--violet-soft); color: var(--violet); }
+  .stage-cell.stage-wb { background: var(--ok-soft); color: var(--ok); }
+  .stage-cell.is-stalled { background: repeating-linear-gradient(135deg, var(--warn-soft) 0 4px, transparent 4px 8px); color: var(--warn); }
+  .stage-cell.is-flushed { background: var(--bad-soft); color: var(--bad); }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 18px; font-size: 12.5px; color: var(--text-dim); border-top: 1px solid var(--border); }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .chart-legend i { display: inline-block; width: 22px; height: 14px; border-radius: 3px; }
+  .source-editor { padding: 14px 18px 4px; }
+  .source-editor textarea { width: 100%; min-height: 170px; font-family: var(--mono); font-size: 13.5px; line-height: 1.55; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; resize: vertical; }
+  .source-editor .editor-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0 10px; font-size: 13.5px; color: var(--text-dim); }
+  .source-editor .assemble-message.is-error { color: var(--bad); font-weight: 600; }
+  /* Branch predictor lab */
+  .predictor-table { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+  .predictor-table .predictor-name { font-size: 13.5px; color: var(--text-dim); font-weight: 600; }
+  .predictor-cells { display: flex; flex-wrap: wrap; gap: 3px; }
+  .predictor-cells span { width: 22px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; font-family: var(--mono); font-size: 12px; font-weight: 700; border: 1px solid var(--border); background: var(--surface); color: var(--text-dim); }
+  .predictor-cells span.is-taken { background: var(--accent-2-soft); color: var(--accent-2); border-color: transparent; }
+  .predictor-cells span.is-correct { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .predictor-cells span.is-wrong { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+  @media (max-width: 520px) { .predictor-table { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+</style>
+</head>
+<body data-chapter="pipeline">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 08</div>
+    <h1>From ISA to Hardware: The Pipeline</h1>
+    <p class="lead">An ISA is a contract, not a circuit. Yet how the contract is written can make the circuit that honors it easy or hard to build. In this chapter we implement RV32I ourselves, first as a <strong>single-cycle datapath</strong> and then as a <strong>five-stage pipeline</strong>, and run into the classic implementation problems: hazards, forwarding, branch prediction, and precise exceptions. Along the way we see how RISC-V decisions such as <strong>fixed register fields, a fixed sign-bit position, no condition flags, and no delay slots</strong> take much of the pain out of those problems.</p>
+    <ul class="objectives">
+      <li>Describe, with a diagram, a single-cycle datapath built from the PC, instruction memory, register file, immediate generator, ALU, data memory, and write-back (WB) mux.</li>
+      <li>Know which control signals are asserted for each instruction class (R, I, load, store, branch, jal).</li>
+      <li>Understand the five stages IF, ID, EX, MEM, and WB, and the role of the pipeline registers.</li>
+      <li>Eliminate RAW data hazards with forwarding, and explain why a load-use hazard still needs a one-cycle stall.</li>
+      <li>Use a simulator to measure why branches resolved in EX cost cycles, and how static and dynamic branch prediction reduce that cost.</li>
+      <li>Summarize how RISC-V's encoding and design decisions make decoding, out-of-order execution, and precise exceptions easier.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Unprivileged · RV32I Base Integer ISA</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Unprivileged · Introduction (precise traps)</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Privileged · Machine-Level ISA (mcause)</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="single-cycle">
+    <h2>One Instruction per Cycle: The Single-Cycle Datapath</h2>
+    <p>Let's start with the simplest possible implementation: a CPU that processes one instruction <b>from start to finish</b> on every tick of the clock. The paths along which data flows in such a CPU form the <span class="term">datapath</span>, and the part that decides which paths to open and close is the <span class="term">control unit</span>. Almost every RV32I instruction can be handled with just these seven components.</p>
+    <ol>
+      <li><b>PC</b>: a register holding the address of the instruction to execute now.</li>
+      <li><b>Instruction memory</b>: fetches the 32-bit instruction the PC points to.</li>
+      <li><b>Register file</b>: x0–x31, with two read ports (rs1, rs2) and one write port (rd).</li>
+      <li><b>Immediate generator</b>: gathers the immediate bits scattered across the I, S, B, U, and J formats and sign-extends them to 32 bits (<a href="encoding.html">Chapter 4</a>).</li>
+      <li><b>ALU</b>: add, subtract, logic, shift, compare.</li>
+      <li><b>Data memory</b>: the memory accessed by loads and stores.</li>
+      <li><b>Multiplexers (muxes)</b>: select the ALU's second input (rs2 or the immediate), the value written to the register file (ALU, memory, or PC+4), and the next PC (PC+4 or the branch target).</li>
+    </ol>
+    <p>Switch the instruction class in the datapath below. Only the wires the instruction actually uses light up with a flowing blue dashed line, and unused components fade out. The small text next to a wire is the value of the <span class="term">control signal</span> driven by the control unit.</p>
+
+    <div class="sim" id="single-cycle-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Single-Cycle RV32I Datapath</h3></div>
+      <div class="sim-view"><div class="scroll-x"><svg viewBox="0 0 940 500" id="single-datapath-svg" role="img" aria-label="Single-cycle RV32I datapath. Wires used by the selected instruction class are highlighted."></svg></div></div>
+      <div class="step-description" id="single-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Instruction class</span>
+          <div class="segmented" id="single-class">
+            <button data-value="r" class="on">R-type (add)</button>
+            <button data-value="i">I-type ALU (addi)</button>
+            <button data-value="load">Load (lw)</button>
+            <button data-value="store">Store (sw)</button>
+            <button data-value="branch">Branch (beq)</button>
+            <button data-value="jal">Jump (jal)</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Example</span><span class="value" id="single-example">—</span></div>
+        <div class="stat"><span class="key">Machine code</span><span class="value" id="single-machine-code">—</span></div>
+        <div class="stat"><span class="key">Format</span><span class="value" id="single-format">—</span></div>
+        <div class="stat"><span class="key">Delay (textbook example)</span><span class="value" id="single-delay">—</span></div>
+      </div>
+      <div class="sim-note">Pick load (lw) and the instruction passes through <b>every major component</b> in turn: instruction memory → register file → ALU → data memory → WB mux → register file. This longest path sets the clock period of a single-cycle CPU. Also think about why the WB mux is off for store (sw) and branch (beq).</div>
+    </div>
+
+    <p>The control unit looks only at the opcode (plus funct3 and funct7) to produce the signals in the table below. Because RISC-V has only six formats and the opcode field always sits at bits [6:0], this table is small and regular.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Class (example)</th><th>RegWrite</th><th>ALUSrc</th><th>ImmSel</th><th>ALUOp</th><th>MemRead</th><th>MemWrite</th><th>WBSel</th><th>Next PC</th></tr></thead>
+      <tbody>
+        <tr><td><b>R-type</b> <code>add</code></td><td>1</td><td>rs2</td><td>—</td><td>funct3·funct7</td><td>0</td><td>0</td><td>ALU</td><td>PC+4</td></tr>
+        <tr><td><b>I-type ALU</b> <code>addi</code></td><td>1</td><td>imm</td><td>I</td><td>funct3</td><td>0</td><td>0</td><td>ALU</td><td>PC+4</td></tr>
+        <tr><td><b>Load</b> <code>lw</code></td><td>1</td><td>imm</td><td>I</td><td>add</td><td>1</td><td>0</td><td>Memory</td><td>PC+4</td></tr>
+        <tr><td><b>Store</b> <code>sw</code></td><td>0</td><td>imm</td><td>S</td><td>add</td><td>0</td><td>1</td><td>—</td><td>PC+4</td></tr>
+        <tr><td><b>Branch</b> <code>beq</code></td><td>0</td><td>rs2</td><td>B</td><td>compare</td><td>0</td><td>0</td><td>—</td><td>PC+imm if taken</td></tr>
+        <tr><td><b>Jump</b> <code>jal</code></td><td>1</td><td>—</td><td>J</td><td>—</td><td>0</td><td>0</td><td>PC+4</td><td>PC+imm</td></tr>
+        <tr><td><b>Indirect jump</b> <code>jalr</code></td><td>1</td><td>imm</td><td>I</td><td>add</td><td>0</td><td>0</td><td>PC+4</td><td>(rs1+imm) &amp; ~1</td></tr>
+        <tr><td><b>Upper immediate</b> <code>lui</code></td><td>1</td><td>imm</td><td>U</td><td>pass B</td><td>0</td><td>0</td><td>ALU</td><td>PC+4</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 820 270" role="img" aria-label="Bar chart of the delay through each component, by instruction class">
+        <text x="20" y="22" class="t t-bold">Components each instruction uses, and their delay (ps)</text>
+        <line x1="740" y1="30" x2="740" y2="210" class="s-bad s-dashed"/>
+        <text x="736" y="44" text-anchor="end" class="t-bad" style="font-size:12px">Clock period = 800 ps</text>
+        <!-- add -->
+        <text x="20" y="77" class="t-mono">add (R-type)</text>
+        <rect x="140" y="58" width="150" height="30" rx="5" class="f-accent-soft"/><text x="215" y="78" text-anchor="middle" class="t-dim">Fetch</text>
+        <rect x="290" y="58" width="75" height="30" rx="5" class="f-teal-soft"/><text x="327" y="78" text-anchor="middle" class="t-dim">Read</text>
+        <rect x="365" y="58" width="150" height="30" rx="5" class="f-gold-soft"/><text x="440" y="78" text-anchor="middle" class="t-dim">ALU</text>
+        <rect x="515" y="58" width="75" height="30" rx="5" class="f-ok-soft"/><text x="552" y="78" text-anchor="middle" class="t-dim">Write</text>
+        <rect x="590" y="58" width="150" height="30" rx="5" fill="none" stroke="var(--border)" stroke-dasharray="4 4"/><text x="665" y="78" text-anchor="middle" class="t-faint">Idle time</text>
+        <!-- lw -->
+        <text x="20" y="117" class="t-mono">lw (load)</text>
+        <rect x="140" y="98" width="150" height="30" rx="5" class="f-accent-soft"/><text x="215" y="118" text-anchor="middle" class="t-dim">Fetch</text>
+        <rect x="290" y="98" width="75" height="30" rx="5" class="f-teal-soft"/><text x="327" y="118" text-anchor="middle" class="t-dim">Read</text>
+        <rect x="365" y="98" width="150" height="30" rx="5" class="f-gold-soft"/><text x="440" y="118" text-anchor="middle" class="t-dim">ALU (addr)</text>
+        <rect x="515" y="98" width="150" height="30" rx="5" class="f-violet-soft"/><text x="590" y="118" text-anchor="middle" class="t-dim">Data memory</text>
+        <rect x="665" y="98" width="75" height="30" rx="5" class="f-ok-soft"/><text x="702" y="118" text-anchor="middle" class="t-dim">Write</text>
+        <text x="750" y="118" class="t-gold" style="font-size:13px">800</text>
+        <!-- sw -->
+        <text x="20" y="157" class="t-mono">sw (store)</text>
+        <rect x="140" y="138" width="150" height="30" rx="5" class="f-accent-soft"/><text x="215" y="158" text-anchor="middle" class="t-dim">Fetch</text>
+        <rect x="290" y="138" width="75" height="30" rx="5" class="f-teal-soft"/><text x="327" y="158" text-anchor="middle" class="t-dim">Read</text>
+        <rect x="365" y="138" width="150" height="30" rx="5" class="f-gold-soft"/><text x="440" y="158" text-anchor="middle" class="t-dim">ALU (addr)</text>
+        <rect x="515" y="138" width="150" height="30" rx="5" class="f-violet-soft"/><text x="590" y="158" text-anchor="middle" class="t-dim">Data memory</text>
+        <rect x="665" y="138" width="75" height="30" rx="5" fill="none" stroke="var(--border)" stroke-dasharray="4 4"/>
+        <!-- beq -->
+        <text x="20" y="197" class="t-mono">beq (branch)</text>
+        <rect x="140" y="178" width="150" height="30" rx="5" class="f-accent-soft"/><text x="215" y="198" text-anchor="middle" class="t-dim">Fetch</text>
+        <rect x="290" y="178" width="75" height="30" rx="5" class="f-teal-soft"/><text x="327" y="198" text-anchor="middle" class="t-dim">Read</text>
+        <rect x="365" y="178" width="150" height="30" rx="5" class="f-gold-soft"/><text x="440" y="198" text-anchor="middle" class="t-dim">ALU (compare)</text>
+        <rect x="515" y="178" width="225" height="30" rx="5" fill="none" stroke="var(--border)" stroke-dasharray="4 4"/><text x="627" y="198" text-anchor="middle" class="t-faint">Idle time</text>
+        <!-- Axis ticks -->
+        <line x1="140" y1="222" x2="740" y2="222" class="s-line"/>
+        <g class="t-faint" style="font-size:11px">
+          <text x="140" y="238" text-anchor="middle" class="t-faint">0</text>
+          <text x="290" y="238" text-anchor="middle" class="t-faint">200</text>
+          <text x="440" y="238" text-anchor="middle" class="t-faint">400</text>
+          <text x="590" y="238" text-anchor="middle" class="t-faint">600</text>
+          <text x="740" y="238" text-anchor="middle" class="t-faint">800</text>
+        </g>
+        <text x="440" y="260" text-anchor="middle" class="t-faint">Memory 200 · ALU 200 · register file read/write 100 (example values from Patterson &amp; Hennessy)</text>
+      </svg></div>
+      <figcaption><b>Figure 8-1.</b> In a single-cycle CPU every instruction uses the same clock period, so the clock must be set for the slowest one, <code>lw</code> (800 ps). <code>add</code> needs only 600 ps and <code>beq</code> only 500 ps, yet each waits the full 800 ps every time. The dashed boxes show that waste. Reducing it is where the pipeline begins.</figcaption>
+    </figure>
+    <div class="callout tip"><strong>Why draw instruction memory and data memory separately?</strong><p>In one cycle we must read both an instruction and data, so we need two ports. Real chips meet this need with separate instruction and data caches (a Harvard-style L1). The spec does not require any such structure, though. That is why making instruction writes visible to instruction fetch requires explicit synchronization with <code>fence.i</code> (<a href="small-extensions.html">Chapter 16</a>).</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="five-stage">
+    <h2>The Five-Stage Pipeline: IF · ID · EX · MEM · WB</h2>
+    <p>Think about doing laundry. To keep the dryer from sitting idle while the washer runs, you put the next load into the washer as soon as the first load moves to the dryer. A CPU works the same way. Cut instruction processing into five stages and insert <span class="term">pipeline registers</span> between them to hold values briefly, and five instructions can occupy five different stages at once. The time a single instruction takes (its <span class="term">latency</span>) does not shrink, but the number of instructions completed per unit time (the <span class="term">throughput</span>) rises sharply.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 330" role="img" aria-label="Time to execute three lw instructions, single-cycle versus pipelined">
+        <text x="20" y="22" class="t t-bold">Single-cycle: the next instruction starts only when the previous one ends (clock 800 ps)</text>
+        <g>
+          <text x="20" y="57" class="t-mono">lw ①</text>
+          <rect x="140" y="40" width="60" height="26" rx="4" class="f-accent-soft"/><text x="170" y="58" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="200" y="40" width="30" height="26" rx="4" class="f-teal-soft"/><text x="215" y="58" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="230" y="40" width="60" height="26" rx="4" class="f-gold-soft"/><text x="260" y="58" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="290" y="40" width="60" height="26" rx="4" class="f-violet-soft"/><text x="320" y="58" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="350" y="40" width="30" height="26" rx="4" class="f-ok-soft"/><text x="365" y="58" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="89" class="t-mono">lw ②</text>
+          <rect x="380" y="72" width="60" height="26" rx="4" class="f-accent-soft"/><text x="410" y="90" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="440" y="72" width="30" height="26" rx="4" class="f-teal-soft"/><text x="455" y="90" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="470" y="72" width="60" height="26" rx="4" class="f-gold-soft"/><text x="500" y="90" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="530" y="72" width="60" height="26" rx="4" class="f-violet-soft"/><text x="560" y="90" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="590" y="72" width="30" height="26" rx="4" class="f-ok-soft"/><text x="605" y="90" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="121" class="t-mono">lw ③</text>
+          <rect x="620" y="104" width="60" height="26" rx="4" class="f-accent-soft"/><text x="650" y="122" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="680" y="104" width="30" height="26" rx="4" class="f-teal-soft"/><text x="695" y="122" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="710" y="104" width="60" height="26" rx="4" class="f-gold-soft"/><text x="740" y="122" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="770" y="104" width="60" height="26" rx="4" class="f-violet-soft"/><text x="800" y="122" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="830" y="104" width="30" height="26" rx="4" class="f-ok-soft"/><text x="845" y="122" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="150" class="t-gold">Total 2400 ps</text>
+          <line x1="140" y1="140" x2="860" y2="140" class="s-line"/>
+        </g>
+        <text x="20" y="182" class="t t-bold">Pipelined: instructions overlap, one per stage (clock 200 ps)</text>
+
+        <g>
+          <text x="20" y="215" class="t-mono">lw ①</text>
+          <rect x="140" y="198" width="60" height="26" rx="4" class="f-accent-soft"/><text x="170" y="216" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="200" y="198" width="60" height="26" rx="4" class="f-teal-soft"/><text x="230" y="216" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="260" y="198" width="60" height="26" rx="4" class="f-gold-soft"/><text x="290" y="216" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="320" y="198" width="60" height="26" rx="4" class="f-violet-soft"/><text x="350" y="216" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="380" y="198" width="60" height="26" rx="4" class="f-ok-soft"/><text x="410" y="216" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="247" class="t-mono">lw ②</text>
+          <rect x="200" y="230" width="60" height="26" rx="4" class="f-accent-soft"/><text x="230" y="248" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="260" y="230" width="60" height="26" rx="4" class="f-teal-soft"/><text x="290" y="248" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="320" y="230" width="60" height="26" rx="4" class="f-gold-soft"/><text x="350" y="248" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="380" y="230" width="60" height="26" rx="4" class="f-violet-soft"/><text x="410" y="248" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="440" y="230" width="60" height="26" rx="4" class="f-ok-soft"/><text x="470" y="248" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="279" class="t-mono">lw ③</text>
+          <rect x="260" y="262" width="60" height="26" rx="4" class="f-accent-soft"/><text x="290" y="280" text-anchor="middle" class="t-faint">IF</text>
+          <rect x="320" y="262" width="60" height="26" rx="4" class="f-teal-soft"/><text x="350" y="280" text-anchor="middle" class="t-faint">ID</text>
+          <rect x="380" y="262" width="60" height="26" rx="4" class="f-gold-soft"/><text x="410" y="280" text-anchor="middle" class="t-faint">EX</text>
+          <rect x="440" y="262" width="60" height="26" rx="4" class="f-violet-soft"/><text x="470" y="280" text-anchor="middle" class="t-faint">MEM</text>
+          <rect x="500" y="262" width="60" height="26" rx="4" class="f-ok-soft"/><text x="530" y="280" text-anchor="middle" class="t-faint">WB</text>
+          <text x="20" y="308" class="t-gold">Total 1400 ps</text>
+          <line x1="140" y1="298" x2="860" y2="298" class="s-line"/>
+          <text x="600" y="250" class="t-dim">Time between completions: 800 → 200 ps</text>
+        </g>
+        <g class="t-faint">
+          <text x="140" y="322" text-anchor="middle" class="t-faint">0</text>
+          <text x="380" y="322" text-anchor="middle" class="t-faint">800</text>
+          <text x="620" y="322" text-anchor="middle" class="t-faint">1600</text>
+          <text x="860" y="322" text-anchor="middle" class="t-faint">2400</text>
+        </g>
+        <line x1="140" y1="32" x2="140" y2="304" stroke="var(--accent-2)" stroke-width="2">
+          <animate attributeName="x1" values="140;860;860" keyTimes="0;0.85;1" dur="7s" repeatCount="indefinite"/>
+          <animate attributeName="x2" values="140;860;860" keyTimes="0;0.85;1" dur="7s" repeatCount="indefinite"/>
+        </line>
+      </svg></div>
+      <figcaption><b>Figure 8-2.</b> Time to execute the same three <code>lw</code> instructions: 2400 ps single-cycle, 1400 ps on the five-stage pipeline. In the pipeline even short steps such as register read and write (100 ps) take a full clock sized for the longest stage (200 ps), so the latency of a single instruction actually grows to 1000 ps. Still, with many instructions the throughput is nearly four times higher. The gold vertical line shows time passing.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>Stage</th><th>What it does</th><th>How the RISC-V encoding helps</th></tr></thead>
+      <tbody>
+        <tr><td><b>IF</b> Fetch</td><td>Reads instruction memory at the PC and computes PC+4.</td><td>Without the C extension every instruction is 4 bytes and 4-byte aligned, so instructions are fetched cleanly one at a time.</td></tr>
+        <tr><td><b>ID</b> Decode</td><td>Decodes the opcode, reads rs1 and rs2 from the register file, and builds the immediate.</td><td>The rs1 and rs2 fields are at fixed positions, so registers are read in parallel with decoding. The sign bit is always inst[31].</td></tr>
+        <tr><td><b>EX</b> Execute</td><td>ALU operation, load/store address calculation, branch comparison and target calculation.</td><td>Compare and branch are a single instruction, so no condition-code register is needed.</td></tr>
+        <tr><td><b>MEM</b> Memory</td><td>Loads read data memory and stores write it. Other instructions pass through.</td><td>Only loads and stores access memory (a load-store architecture). There is just one addressing mode: “register + 12-bit offset.”</td></tr>
+        <tr><td><b>WB</b> Write-back</td><td>Writes the result to rd in the register file.</td><td>An instruction writes at most one integer register (rd).</td></tr>
+      </tbody>
+    </table></div>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 330" role="img" aria-label="A datapath divided into five stages by pipeline registers, with instructions flowing through it">
+        <defs>
+          <marker id="five-stage-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>
+        </defs>
+        <!-- Stage names -->
+        <text x="95" y="22" text-anchor="middle" class="t-accent">IF</text><text x="95" y="40" text-anchor="middle" class="t-faint">Instruction fetch</text>
+        <text x="280" y="22" text-anchor="middle" class="t-accent">ID</text><text x="280" y="40" text-anchor="middle" class="t-faint">Decode · register read</text>
+        <text x="470" y="22" text-anchor="middle" class="t-accent">EX</text><text x="470" y="40" text-anchor="middle" class="t-faint">Execute · address · branch</text>
+        <text x="653" y="22" text-anchor="middle" class="t-accent">MEM</text><text x="653" y="40" text-anchor="middle" class="t-faint">Memory access</text>
+        <text x="820" y="22" text-anchor="middle" class="t-accent">WB</text><text x="820" y="40" text-anchor="middle" class="t-faint">Register write</text>
+        <!-- Pipeline registers -->
+        <rect x="180" y="62" width="12" height="208" rx="3" class="f-gold-soft"/><text x="186" y="57" text-anchor="middle" class="t-faint" style="font-size:10.5px">IF/ID</text>
+        <rect x="370" y="62" width="12" height="208" rx="3" class="f-gold-soft"/><text x="376" y="57" text-anchor="middle" class="t-faint" style="font-size:10.5px">ID/EX</text>
+        <rect x="560" y="62" width="12" height="208" rx="3" class="f-gold-soft"/><text x="566" y="57" text-anchor="middle" class="t-faint" style="font-size:10.5px">EX/MEM</text>
+        <rect x="735" y="62" width="12" height="208" rx="3" class="f-gold-soft"/><text x="741" y="57" text-anchor="middle" class="t-faint" style="font-size:10.5px">MEM/WB</text>
+        <!-- IF -->
+        <rect x="26" y="135" width="44" height="50" rx="6" class="f-elev"/><text x="48" y="165" text-anchor="middle" class="t t-bold">PC</text>
+        <rect x="88" y="115" width="82" height="90" rx="8" class="f-elev"/><text x="129" y="156" text-anchor="middle" class="t">Instr.</text><text x="129" y="174" text-anchor="middle" class="t">memory</text>
+        <!-- ID -->
+        <rect x="204" y="105" width="110" height="110" rx="8" class="f-elev"/><text x="259" y="156" text-anchor="middle" class="t">Register</text><text x="259" y="174" text-anchor="middle" class="t">file</text>
+        <rect x="268" y="228" width="96" height="32" rx="6" class="f-elev"/><text x="316" y="249" text-anchor="middle" class="t-dim">Imm. gen</text>
+        <rect x="324" y="135" width="40" height="50" rx="6" class="f-surface"/><text x="344" y="165" text-anchor="middle" class="t-dim" style="font-size:11px">Ctrl</text>
+        <!-- EX -->
+        <polygon points="410,110 500,140 500,180 410,210 410,175 425,160 410,145" class="f-gold-soft"/>
+        <text x="468" y="165" text-anchor="middle" class="t t-bold">ALU</text>
+        <rect x="508" y="228" width="44" height="32" rx="6" class="f-surface"/><text x="530" y="249" text-anchor="middle" class="t-dim" style="font-size:11px">Branch</text>
+        <!-- MEM -->
+        <rect x="598" y="115" width="110" height="90" rx="8" class="f-elev"/><text x="653" y="156" text-anchor="middle" class="t">Data</text><text x="653" y="174" text-anchor="middle" class="t">memory</text>
+        <!-- WB -->
+        <rect x="790" y="125" width="26" height="70" rx="13" class="f-surface"/><text x="803" y="214" text-anchor="middle" class="t-faint">Mux</text>
+        <!-- Wires -->
+        <path d="M70 160 H86" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M170 160 H180" class="s-line"/><path d="M192 160 H202" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M314 128 H370" class="s-line"/><path d="M314 192 H370" class="s-line"/><path d="M364 244 H370" class="s-line"/>
+        <path d="M382 128 H408" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M382 192 H408" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M382 244 H396 V196" class="s-line"/>
+        <path d="M500 160 H560" class="s-line"/><path d="M572 160 H596" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M572 140 H584 V96 H770 V140 H788" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M708 160 H735" class="s-line"/><path d="M747 168 H788" class="s-line" marker-end="url(#five-stage-arrow)"/>
+        <path d="M816 160 H850 V286 H236 V217" class="s-accent flow-dash"/>
+        <text x="653" y="279" text-anchor="middle" class="t-faint">WB → register file (write rd)</text>
+        <!-- Instruction flow -->
+        <line x1="20" y1="306" x2="880" y2="306" stroke="var(--border)" stroke-width="2" stroke-dasharray="3 5"/>
+        <g><circle r="10" class="f-accent"/><text y="4" text-anchor="middle" class="t-on-accent" style="font-size:11px">5</text><animateMotion dur="7.5s" begin="-0.1s" repeatCount="indefinite" path="M20 306 H880"/></g>
+        <g><circle r="10" class="f-accent"/><text y="4" text-anchor="middle" class="t-on-accent" style="font-size:11px">4</text><animateMotion dur="7.5s" begin="-1.6s" repeatCount="indefinite" path="M20 306 H880"/></g>
+        <g><circle r="10" class="f-accent"/><text y="4" text-anchor="middle" class="t-on-accent" style="font-size:11px">3</text><animateMotion dur="7.5s" begin="-3.1s" repeatCount="indefinite" path="M20 306 H880"/></g>
+        <g><circle r="10" class="f-accent"/><text y="4" text-anchor="middle" class="t-on-accent" style="font-size:11px">2</text><animateMotion dur="7.5s" begin="-4.6s" repeatCount="indefinite" path="M20 306 H880"/></g>
+        <g><circle r="10" class="f-gold"/><text y="4" text-anchor="middle" class="t-on-accent" style="font-size:11px">1</text><animateMotion dur="7.5s" begin="-6.1s" repeatCount="indefinite" path="M20 306 H880"/></g>
+      </svg></div>
+      <figcaption><b>Figure 8-3.</b> The five-stage pipelined datapath. The gold vertical bars are the pipeline registers. On every clock each stage's result is latched into the next bar, so a different instruction can be working in each stage at the same time. The numbered balls along the bottom show successive instructions flowing one stage apart. The wire from WB back to the register file (blue dashed line) is the only path that runs “backward,” and that is where hazards come from.</figcaption>
+    </figure>
+
+    <div class="callout deep"><strong>What travels in a pipeline register?</strong><p>Not just data values. Along with the rs1 and rs2 values and the immediate, ID/EX also carries <b>the control signals the instruction will need in later stages</b> (MemRead, MemWrite, RegWrite, WBSel) and the destination register number rd. Because the control signals “ride along” with the instruction, each stage can do its job by looking only at the bar just before it. The hazard detection in the next section compares exactly these rd numbers.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="data-hazards">
+    <h2>Data Hazards and Forwarding</h2>
+    <p>A pipeline runs best when instructions are independent of one another. In real programs, though, an instruction very often uses the result of the one right before it. Consider this code.</p>
+    <div class="codebox" data-title="Code that immediately uses the previous result"><span class="keyword">add</span>  <span class="register">x1</span>, <span class="register">x2</span>, <span class="register">x3</span>     <span class="comment"># produces x1 (WB in cycle 5)</span>
+<span class="keyword">sub</span>  <span class="register">x4</span>, <span class="register">x1</span>, <span class="register">x5</span>     <span class="comment"># needs x1 (ID in cycle 3!)</span>
+<span class="keyword">and</span>  <span class="register">x6</span>, <span class="register">x1</span>, <span class="register">x7</span>
+<span class="keyword">or</span>   <span class="register">x8</span>, <span class="register">x1</span>, <span class="register">x9</span></div>
+    <p><code>add</code> does not write x1 to the register file until WB in cycle 5, but <code>sub</code> reads x1 in ID in cycle 3. This attempt to read a value before it is written is a <span class="term">RAW hazard</span><span class="english">(read-after-write hazard)</span>. The simplest fix is to hold <code>sub</code> in ID (a <span class="term">stall</span>), but that costs two whole cycles.</p>
+    <p>Look closely, though: the value of x1 is <b>already computed at the end of EX in cycle 3</b> and sits in the EX/MEM register. Instead of going through the register file, we can send that value straight back to the ALU input of the next instruction. This is <span class="term">forwarding</span><span class="english">(also called bypassing)</span>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 320" role="img" aria-label="Pipeline diagram showing the forwarding paths">
+        <defs>
+          <marker id="forward-arrow-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="forward-arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--violet)"/></marker>
+          <marker id="forward-arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker>
+        </defs>
+        <g class="t-faint" style="font-size:11px">
+          <text x="268" y="34" text-anchor="middle" class="t-faint">1</text><text x="356" y="34" text-anchor="middle" class="t-faint">2</text><text x="444" y="34" text-anchor="middle" class="t-faint">3</text><text x="532" y="34" text-anchor="middle" class="t-faint">4</text><text x="620" y="34" text-anchor="middle" class="t-faint">5</text><text x="708" y="34" text-anchor="middle" class="t-faint">6</text><text x="796" y="34" text-anchor="middle" class="t-faint">7</text>
+          <text x="20" y="34" class="t-faint">Cycle →</text>
+        </g>
+        <!-- add -->
+        <text x="20" y="70" class="t-mono">add x1, x2, x3</text>
+
+        <rect x="230" y="50" width="76" height="30" rx="5" class="f-accent-soft"/><text x="268" y="70" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="318" y="50" width="76" height="30" rx="5" class="f-teal-soft"/><text x="356" y="70" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="406" y="50" width="76" height="30" rx="5" class="f-gold-soft"/><text x="444" y="70" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="494" y="50" width="76" height="30" rx="5" class="f-violet-soft"/><text x="532" y="70" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="582" y="50" width="76" height="30" rx="5" class="f-ok-soft"/><text x="620" y="70" text-anchor="middle" class="t-dim">WB</text>
+        <!-- sub -->
+        <text x="20" y="133" class="t-mono">sub x4, <tspan class="t-bad">x1</tspan>, x5</text>
+        <rect x="318" y="113" width="76" height="30" rx="5" class="f-accent-soft"/><text x="356" y="133" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="406" y="113" width="76" height="30" rx="5" class="f-teal-soft"/><text x="444" y="133" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="494" y="113" width="76" height="30" rx="5" class="f-gold-soft"/><text x="532" y="133" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="582" y="113" width="76" height="30" rx="5" class="f-violet-soft"/><text x="620" y="133" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="670" y="113" width="76" height="30" rx="5" class="f-ok-soft"/><text x="708" y="133" text-anchor="middle" class="t-dim">WB</text>
+        <!-- and -->
+        <text x="20" y="196" class="t-mono">and x6, <tspan class="t-bad">x1</tspan>, x7</text>
+        <rect x="406" y="176" width="76" height="30" rx="5" class="f-accent-soft"/><text x="444" y="196" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="494" y="176" width="76" height="30" rx="5" class="f-teal-soft"/><text x="532" y="196" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="582" y="176" width="76" height="30" rx="5" class="f-gold-soft"/><text x="620" y="196" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="670" y="176" width="76" height="30" rx="5" class="f-violet-soft"/><text x="708" y="196" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="758" y="176" width="76" height="30" rx="5" class="f-ok-soft"/><text x="796" y="196" text-anchor="middle" class="t-dim">WB</text>
+        <!-- or -->
+        <text x="20" y="259" class="t-mono">or  x8, <tspan class="t-bad">x1</tspan>, x9</text>
+        <rect x="494" y="239" width="76" height="30" rx="5" class="f-accent-soft"/><text x="532" y="259" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="582" y="239" width="76" height="30" rx="5" class="f-teal-soft"/><text x="620" y="259" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="670" y="239" width="76" height="30" rx="5" class="f-gold-soft"/><text x="708" y="259" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="758" y="239" width="76" height="30" rx="5" class="f-violet-soft"/><text x="796" y="259" text-anchor="middle" class="t-dim">MEM</text>
+        <!-- Forwarding arrows -->
+        <path d="M520 81 V110" class="s-gold flow-dash" stroke-width="3" marker-end="url(#forward-arrow-gold)"/>
+        <path d="M590 81 C 574 100, 574 150, 588 173" fill="none" stroke="var(--violet)" stroke-width="3" class="flow-dash" marker-end="url(#forward-arrow-violet)"/>
+        <path d="M652 81 C 676 120, 676 200, 652 236" fill="none" stroke="var(--teal)" stroke-width="3" class="flow-dash" marker-end="url(#forward-arrow-teal)"/>
+        <!-- Legend -->
+        <line x1="20" y1="296" x2="44" y2="296" class="s-gold" stroke-width="3"/><text x="50" y="300" class="t-dim">EX/MEM → EX forwarding</text>
+        <line x1="230" y1="296" x2="254" y2="296" stroke="var(--violet)" stroke-width="3"/><text x="260" y="300" class="t-dim">MEM/WB → EX forwarding</text>
+        <line x1="440" y1="296" x2="464" y2="296" stroke="var(--teal)" stroke-width="3"/><text x="470" y="300" class="t-dim">Register file: write 1st half → read 2nd half of cycle</text>
+      </svg></div>
+      <figcaption><b>Figure 8-4.</b> Forwarding removes the RAW hazards. <code>sub</code> receives x1 from the EX/MEM register during EX in cycle 4, and <code>and</code> receives x1 from the MEM/WB register during EX in cycle 5. <code>or</code> reads the register file in ID in cycle 5; if the register file is designed so that WB writes in the first half of the cycle, it sees the new value without any forwarding. In the end these four instructions never stall.</figcaption>
+    </figure>
+
+    <p>The forwarding unit is a small set of comparators that check the rs1 and rs2 numbers of the instruction entering EX against the rd numbers of the two instructions ahead of it. Written out, the conditions are as follows (rs2 works the same way).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Priority</th><th>Condition</th><th>Value sent to ALU input A</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><code>EX/MEM.RegWrite</code> and <code>EX/MEM.rd ≠ 0</code> and <code>EX/MEM.rd = ID/EX.rs1</code></td><td>ALU result in EX/MEM (the immediately preceding instruction)</td></tr>
+        <tr><td>2</td><td><code>MEM/WB.RegWrite</code> and <code>MEM/WB.rd ≠ 0</code> and <code>MEM/WB.rd = ID/EX.rs1</code></td><td>Write-back value in MEM/WB (the instruction two ahead)</td></tr>
+        <tr><td>3</td><td>Otherwise</td><td>Value read from the register file in ID</td></tr>
+      </tbody>
+    </table></div>
+    <p>Rule 1 takes priority over rule 2 because if both instructions wrote the same register, the value from the <b>more recent instruction</b> is the correct one. And the separate check for rd being 0 is there because of x0.</p>
+    <div class="callout tip"><strong>One way x0 keeps the hardware simple</strong><p>Writes to x0 are discarded, and reading x0 always returns 0 (<a href="registers.html">Chapter 3</a>). So instructions such as <code>addi x0, x0, 0</code> (nop) or <code>jal x0, …</code> (j) never create a real dependence, no matter how many there are. A single “rd ≠ 0” condition on the forwarding and hazard-detection comparators filters out every such case. RISC-V consistently uses x0 as the place to dump unwanted results, so it needs neither separate compare-only instructions nor a “no result” flag bit.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="load-use">
+    <h2>The Load-Use Hazard: One Unavoidable Cycle</h2>
+    <p>Some cases cannot be solved even with forwarding. The value of an <code>lw</code> is not available until <b>the end of the MEM stage</b>, where data memory is read. But for the very next instruction to use that value in EX, it would have to be there at the start of that same cycle. Since we cannot send a value that does not yet exist backward in time, the hazard detection unit holds the next instruction in ID for one cycle and inserts a <span class="term">bubble</span>, which does nothing, into EX.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 310" role="img" aria-label="A load-use hazard: a one-cycle stall followed by forwarding from MEM/WB">
+        <defs>
+          <marker id="load-use-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--violet)"/></marker>
+          <marker id="load-use-bad-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+        </defs>
+        <g style="font-size:11px">
+          <text x="20" y="32" class="t-faint">Cycle →</text>
+          <text x="246" y="32" text-anchor="middle" class="t-faint">1</text><text x="328" y="32" text-anchor="middle" class="t-faint">2</text><text x="410" y="32" text-anchor="middle" class="t-faint">3</text><text x="492" y="32" text-anchor="middle" class="t-faint">4</text><text x="574" y="32" text-anchor="middle" class="t-faint">5</text><text x="656" y="32" text-anchor="middle" class="t-faint">6</text><text x="738" y="32" text-anchor="middle" class="t-faint">7</text><text x="820" y="32" text-anchor="middle" class="t-faint">8</text>
+        </g>
+        <!-- lw -->
+        <text x="20" y="66" class="t-mono">lw  x1, 0(x2)</text>
+        <rect x="210" y="46" width="72" height="30" rx="5" class="f-accent-soft"/><text x="246" y="66" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="292" y="46" width="72" height="30" rx="5" class="f-teal-soft"/><text x="328" y="66" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="374" y="46" width="72" height="30" rx="5" class="f-gold-soft"/><text x="410" y="66" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="456" y="46" width="72" height="30" rx="5" class="f-violet-soft"/><text x="492" y="66" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="538" y="46" width="72" height="30" rx="5" class="f-ok-soft"/><text x="574" y="66" text-anchor="middle" class="t-dim">WB</text>
+        <!-- Bubble -->
+        <text x="20" y="122" class="t-faint">(bubble = nop)</text>
+        <rect x="456" y="102" width="72" height="30" rx="5" fill="none" stroke="var(--warn)" stroke-dasharray="4 3"/><text x="492" y="122" text-anchor="middle" class="t-warn" style="font-size:12px">bubble</text>
+        <rect x="538" y="102" width="72" height="30" rx="5" fill="none" stroke="var(--warn)" stroke-dasharray="4 3"/><text x="574" y="122" text-anchor="middle" class="t-warn" style="font-size:12px">bubble</text>
+        <rect x="620" y="102" width="72" height="30" rx="5" fill="none" stroke="var(--warn)" stroke-dasharray="4 3"/><text x="656" y="122" text-anchor="middle" class="t-warn" style="font-size:12px">bubble</text>
+        <!-- add -->
+        <text x="20" y="178" class="t-mono">add x3, <tspan class="t-bad">x1</tspan>, x4</text>
+        <rect x="292" y="158" width="72" height="30" rx="5" class="f-accent-soft"/><text x="328" y="178" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="374" y="158" width="72" height="30" rx="5" class="f-teal-soft"/><text x="410" y="178" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="456" y="158" width="72" height="30" rx="5" class="f-warn-soft"/><text x="492" y="178" text-anchor="middle" class="t-warn" style="font-size:12px">ID stall</text>
+        <rect x="538" y="158" width="72" height="30" rx="5" class="f-gold-soft"/><text x="574" y="178" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="620" y="158" width="72" height="30" rx="5" class="f-violet-soft"/><text x="656" y="178" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="702" y="158" width="72" height="30" rx="5" class="f-ok-soft"/><text x="738" y="178" text-anchor="middle" class="t-dim">WB</text>
+        <!-- sub -->
+        <text x="20" y="234" class="t-mono">sub x5, x6, x7</text>
+        <rect x="374" y="214" width="72" height="30" rx="5" class="f-accent-soft"/><text x="410" y="234" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="456" y="214" width="72" height="30" rx="5" class="f-warn-soft"/><text x="492" y="234" text-anchor="middle" class="t-warn" style="font-size:12px">IF stall</text>
+        <rect x="538" y="214" width="72" height="30" rx="5" class="f-teal-soft"/><text x="574" y="234" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="620" y="214" width="72" height="30" rx="5" class="f-gold-soft"/><text x="656" y="234" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="702" y="214" width="72" height="30" rx="5" class="f-violet-soft"/><text x="738" y="234" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="784" y="214" width="72" height="30" rx="5" class="f-ok-soft"/><text x="820" y="234" text-anchor="middle" class="t-dim">WB</text>
+        <!-- The impossible arrow and the actual forwarding -->
+        <path d="M526 78 L 462 154" class="s-bad s-dashed" marker-end="url(#load-use-bad-arrow)"/>
+        <text x="420" y="104" text-anchor="end" class="t-bad" style="font-size:12px">✕ would go back in time</text>
+        <path d="M543 78 C 527 98, 527 132, 543 155" fill="none" stroke="var(--violet)" stroke-width="3" class="flow-dash" marker-end="url(#load-use-arrow)"/>
+        <text x="618" y="92" class="t-violet" style="font-size:12px">MEM/WB → EX</text>
+        <text x="20" y="284" class="t-dim">Hazard detection: ID/EX.MemRead and ID/EX.rd ≠ 0 and (ID/EX.rd = IF/ID.rs1 or IF/ID.rs2)</text>
+        <text x="20" y="302" class="t-faint">→ block writes to the PC and IF/ID (stall), and zero the control signals in ID/EX (bubble)</text>
+      </svg></div>
+      <figcaption><b>Figure 8-5.</b> The load-use hazard. The value of <code>lw</code> exists only at the end of MEM in cycle 4, so it cannot be sent to EX in cycle 4 (red dashed line). <code>add</code> is held for one cycle and receives the value from the MEM/WB register during EX in cycle 5 (violet arrow). The <code>sub</code> behind it slips by one slot as well.</figcaption>
+    </figure>
+
+    <p>The table below shows how many cycles are lost, by dependence distance, with and without forwarding. A distance of 1 means “the very next instruction uses the value.”</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Producer → consumer</th><th class="number">Distance 1</th><th class="number">Distance 2</th><th class="number">Distance ≥ 3</th></tr></thead>
+      <tbody>
+        <tr><td>ALU instruction → use, no forwarding</td><td class="number">2</td><td class="number">1</td><td class="number">0</td></tr>
+        <tr><td>ALU instruction → use, with forwarding</td><td class="number">0</td><td class="number">0</td><td class="number">0</td></tr>
+        <tr><td>Load → use, no forwarding</td><td class="number">2</td><td class="number">1</td><td class="number">0</td></tr>
+        <tr><td>Load → use, with forwarding</td><td class="number">1</td><td class="number">0</td><td class="number">0</td></tr>
+      </tbody>
+    </table></div>
+    <p>The remaining cycle can be hidden by the <b>compiler</b> instead of the hardware, by placing unrelated instructions between a load and the instruction that uses its value. This is <span class="term">instruction scheduling</span>.</p>
+    <div class="codebox" data-title="Array-sum loop: before and after scheduling"><span class="comment"># Before: add right after lw → 1-cycle stall every iteration</span>
+<span class="label">loop:</span> <span class="keyword">lw</span>   <span class="register">t0</span>, <span class="number">0</span>(<span class="register">a0</span>)
+       <span class="keyword">add</span>  <span class="register">a2</span>, <span class="register">a2</span>, <span class="register">t0</span>
+       <span class="keyword">addi</span> <span class="register">a0</span>, <span class="register">a0</span>, <span class="number">4</span>
+       <span class="keyword">addi</span> <span class="register">a1</span>, <span class="register">a1</span>, <span class="number">-1</span>
+       <span class="keyword">bnez</span> <span class="register">a1</span>, loop
+<span class="comment"># After: two independent addi instructions in between → no stall</span>
+<span class="label">loop:</span> <span class="keyword">lw</span>   <span class="register">t0</span>, <span class="number">0</span>(<span class="register">a0</span>)
+       <span class="keyword">addi</span> <span class="register">a0</span>, <span class="register">a0</span>, <span class="number">4</span>
+       <span class="keyword">addi</span> <span class="register">a1</span>, <span class="register">a1</span>, <span class="number">-1</span>
+       <span class="keyword">add</span>  <span class="register">a2</span>, <span class="register">a2</span>, <span class="register">t0</span>
+       <span class="keyword">bnez</span> <span class="register">a1</span>, loop</div>
+    <div class="callout history"><strong>The MIPS load delay slot</strong><p>Early MIPS (the R2000) wrote this one cycle right into the ISA: the <b>load delay slot</b>, which said that “the instruction immediately after a load cannot yet see the new value.” The hardware no longer needed hazard-detection logic, but the rule froze one particular pipeline structure into the contract, and it was dropped in MIPS II. RISC-V keeps implementation details like this out of the ISA. Whether to stall is up to the implementation, and software always sees the same result as if instructions ran one after another in order.</p></div>
+
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="control-hazards">
+    <h2>Control Hazards and Branch Prediction</h2>
+    <p>Branch instructions create another problem. We only know which instruction to fetch next once the branch condition is computed, and that computation (comparing two registers) finishes in the EX stage. IF cannot sit idle in the meantime, so it has to fetch something. The pipeline in this book <b>resolves branches in EX</b> and keeps fetching the next sequential address (PC+4) until then. This is “predict not taken.” If the prediction is wrong, the two instructions fetched in the meantime are <span class="term">flushed</span>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 300" role="img" aria-label="A branch resolved as taken in EX, flushing two instructions">
+        <defs>
+          <marker id="flush-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+        </defs>
+        <g style="font-size:11px">
+          <text x="20" y="32" class="t-faint">Cycle →</text>
+          <text x="246" y="32" text-anchor="middle" class="t-faint">1</text><text x="328" y="32" text-anchor="middle" class="t-faint">2</text><text x="410" y="32" text-anchor="middle" class="t-faint">3</text><text x="492" y="32" text-anchor="middle" class="t-faint">4</text><text x="574" y="32" text-anchor="middle" class="t-faint">5</text><text x="656" y="32" text-anchor="middle" class="t-faint">6</text><text x="738" y="32" text-anchor="middle" class="t-faint">7</text><text x="820" y="32" text-anchor="middle" class="t-faint">8</text>
+        </g>
+        <text x="20" y="66" class="t-mono">beq x1, x2, L</text>
+        <rect x="210" y="46" width="72" height="30" rx="5" class="f-accent-soft"/><text x="246" y="66" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="292" y="46" width="72" height="30" rx="5" class="f-teal-soft"/><text x="328" y="66" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="374" y="46" width="72" height="30" rx="5" class="f-gold-soft blink-highlight"/><text x="410" y="66" text-anchor="middle" class="t-gold" style="font-size:12px">EX resolve</text>
+        <rect x="456" y="46" width="72" height="30" rx="5" class="f-violet-soft"/><text x="492" y="66" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="538" y="46" width="72" height="30" rx="5" class="f-ok-soft"/><text x="574" y="66" text-anchor="middle" class="t-dim">WB</text>
+        <text x="20" y="116" class="t-mono t-faint">instr. at PC+4</text>
+        <rect x="292" y="96" width="72" height="30" rx="5" class="f-accent-soft"/><text x="328" y="116" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="374" y="96" width="72" height="30" rx="5" class="f-teal-soft"/><text x="410" y="116" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="456" y="96" width="72" height="30" rx="5" class="f-bad-soft"/><text x="492" y="116" text-anchor="middle" class="t-bad">✕ flush</text>
+        <text x="20" y="166" class="t-mono t-faint">instr. at PC+8</text>
+        <rect x="374" y="146" width="72" height="30" rx="5" class="f-accent-soft"/><text x="410" y="166" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="456" y="146" width="72" height="30" rx="5" class="f-bad-soft"/><text x="492" y="166" text-anchor="middle" class="t-bad">✕ flush</text>
+        <text x="20" y="216" class="t-mono">L: or x8, x9, x10</text>
+        <rect x="456" y="196" width="72" height="30" rx="5" class="f-accent-soft"/><text x="492" y="216" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="538" y="196" width="72" height="30" rx="5" class="f-teal-soft"/><text x="574" y="216" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="620" y="196" width="72" height="30" rx="5" class="f-gold-soft"/><text x="656" y="216" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="702" y="196" width="72" height="30" rx="5" class="f-violet-soft"/><text x="738" y="216" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="784" y="196" width="72" height="30" rx="5" class="f-ok-soft"/><text x="820" y="216" text-anchor="middle" class="t-dim">WB</text>
+        <path d="M446 72 C 470 110, 452 160, 470 192" class="s-gold flow-dash" stroke-width="3" marker-end="url(#flush-arrow)"/>
+        <text x="540" y="116" class="t-gold" style="font-size:12px">Taken! Redirect to target L</text>
+        <text x="20" y="266" class="t-dim">Cycles lost when predicted not taken but taken = resolve stage (EX) − fetch stage (IF) = 2</text>
+        <text x="20" y="286" class="t-faint">Flushed instructions have not yet touched registers or memory (pre-MEM/WB), so they leave no trace</text>
+      </svg></div>
+      <figcaption><b>Figure 8-6.</b> A control hazard. When <code>beq</code> is resolved as “taken” in EX in cycle 3, the instructions at PC+4 and PC+8 fetched in the meantime are flushed, and fetching from target L begins in cycle 4. Every taken branch costs 2 cycles. Moving resolution up to ID cuts the penalty to 1 cycle, but putting the comparator in ID means forwarding must reach ID as well, which complicates the circuit.</figcaption>
+    </figure>
+
+    <h3>Static Prediction: Backward Taken, Forward Not Taken</h3>
+    <p>The branch at the bottom of a loop is usually taken and goes backward (to a lower address). Forward branches, by contrast, such as the error handling in an <code>if</code> statement, are usually not taken. That gives a rule that works quite well with no extra hardware: <span class="term">BTFN</span><span class="english">(backward taken, forward not taken)</span>. Because the sign bit of a RISC-V B-type immediate is always at <code>inst[31]</code>, the branch direction (forward or backward) can be known from a single bit, before decoding. The spec recommends that software lay out code assuming this rule.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“Software should be optimized such that the sequential code path is the most common path, with less-frequently taken code paths placed out of line. Software should also assume that backward branches will be predicted taken and forward branches as not taken, at least the first time they are encountered.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I · Conditional Branches</a> — The same section says to use <code>jal x0</code> (j) for unconditional jumps rather than a branch whose condition is always true, so as not to pollute the conditional-branch prediction tables.</p></div>
+
+    <h3>Dynamic Prediction: The 2-Bit Saturating Counter</h3>
+    <p>A static rule cannot learn how a branch actually behaves. A <span class="term">branch history table</span><span class="english">(BHT)</span> keeps a small counter for each branch address and updates it every time it sees the actual outcome. The best-known scheme is the 2-bit saturating counter. Because a single miss does not flip the prediction immediately, exiting a loop once does not cause another miss on the first iteration of the next run of the loop.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 280" role="img" aria-label="State machine of a 2-bit saturating counter">
+        <defs>
+          <marker id="counter-arrow-taken" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="counter-arrow-not-taken" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker>
+        </defs>
+        <circle cx="140" cy="140" r="48" class="f-teal-soft"/><text x="140" y="136" text-anchor="middle" class="t-mono t-bold">00</text><text x="140" y="156" text-anchor="middle" class="t-dim" style="font-size:12px">strong NT</text>
+        <circle cx="340" cy="140" r="48" class="f-teal-soft"/><text x="340" y="136" text-anchor="middle" class="t-mono t-bold">01</text><text x="340" y="156" text-anchor="middle" class="t-dim" style="font-size:12px">weak NT</text>
+        <circle cx="540" cy="140" r="48" class="f-gold-soft"/><text x="540" y="136" text-anchor="middle" class="t-mono t-bold">10</text><text x="540" y="156" text-anchor="middle" class="t-dim" style="font-size:12px">weak T</text>
+        <circle cx="740" cy="140" r="48" class="f-gold-soft"/><text x="740" y="136" text-anchor="middle" class="t-mono t-bold">11</text><text x="740" y="156" text-anchor="middle" class="t-dim" style="font-size:12px">strong T</text>
+        <!-- Taken (T): move right -->
+        <path d="M176 108 Q 240 60 304 108" class="s-gold" marker-end="url(#counter-arrow-taken)"/><text x="240" y="74" text-anchor="middle" class="t-gold">T</text>
+        <path d="M376 108 Q 440 60 504 108" class="s-gold" marker-end="url(#counter-arrow-taken)"/><text x="440" y="74" text-anchor="middle" class="t-gold">T</text>
+        <path d="M576 108 Q 640 60 704 108" class="s-gold" marker-end="url(#counter-arrow-taken)"/><text x="640" y="74" text-anchor="middle" class="t-gold">T</text>
+        <path d="M772 104 C 820 50, 860 110, 790 132" class="s-gold" marker-end="url(#counter-arrow-taken)"/><text x="842" y="70" text-anchor="middle" class="t-gold">T</text>
+        <!-- Not taken (N): move left -->
+        <path d="M304 172 Q 240 220 176 172" fill="none" stroke="var(--teal)" stroke-width="2" marker-end="url(#counter-arrow-not-taken)"/><text x="240" y="216" text-anchor="middle" class="t-teal">N</text>
+        <path d="M504 172 Q 440 220 376 172" fill="none" stroke="var(--teal)" stroke-width="2" marker-end="url(#counter-arrow-not-taken)"/><text x="440" y="216" text-anchor="middle" class="t-teal">N</text>
+        <path d="M704 172 Q 640 220 576 172" fill="none" stroke="var(--teal)" stroke-width="2" marker-end="url(#counter-arrow-not-taken)"/><text x="640" y="216" text-anchor="middle" class="t-teal">N</text>
+        <path d="M108 176 C 60 230, 20 170, 90 148" fill="none" stroke="var(--teal)" stroke-width="2" marker-end="url(#counter-arrow-not-taken)"/><text x="38" y="216" text-anchor="middle" class="t-teal">N</text>
+        <!-- Current-state marker: a loop branch keeps being taken and stays at the right end -->
+        <circle cx="740" cy="140" r="56" fill="none" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="6 5" class="pulse"/>
+        <text x="240" y="262" text-anchor="middle" class="t-teal" style="font-size:13px">← predict not taken</text>
+        <text x="640" y="262" text-anchor="middle" class="t-gold" style="font-size:13px">predict taken →</text>
+      </svg></div>
+      <figcaption><b>Figure 8-7.</b> The 2-bit saturating counter. A taken outcome (T) moves it one step right and a not-taken outcome (N) one step left; at either end it stays put. The two left states predict not taken and the two right states predict taken. A loop branch sits in “11,” misses once when the loop exits and drops to “10,” but still predicts taken the next time the loop runs.</figcaption>
+    </figure>
+
+    <div class="sim" id="predictor-sim">
+      <div class="sim-head"><span class="sim-tag">EXPLORER</span><h3>Branch Predictor Lab</h3></div>
+      <div class="sim-pad">
+        <div class="predictor-table" id="predictor-table"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Branch outcome pattern</span>
+          <div class="segmented" id="predictor-pattern">
+            <button data-value="loop" class="on">4-iteration loop ×5</button>
+            <button data-value="alternate">Alternating T/N</button>
+            <button data-value="rare">Rarely N</button>
+            <button data-value="custom">Custom</button>
+          </div>
+        </div>
+        <label class="control"><span>Pattern (string of T and N)</span><input type="text" id="predictor-input" value="TTTN" maxlength="40" spellcheck="false"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Always not taken</span><span class="value" id="predictor-accuracy-never">—</span></div>
+        <div class="stat"><span class="key">Always taken (BTFN, backward)</span><span class="value" id="predictor-accuracy-always">—</span></div>
+        <div class="stat"><span class="key">1-bit (last outcome)</span><span class="value" id="predictor-accuracy-one-bit">—</span></div>
+        <div class="stat"><span class="key">2-bit counter</span><span class="value" id="predictor-accuracy-two-bit">—</span></div>
+      </div>
+      <div class="sim-note">The top row is the actual outcome, and the rows below are each predictor's predictions (green = correct, red = wrong). With the “4-iteration loop,” the 1-bit predictor misses twice, once when leaving the loop and again when re-entering it, while the 2-bit counter misses only once. What about a pattern like “alternating,” which is regular but which a counter cannot learn? Real high-performance cores handle such patterns with predictors that also look at the outcomes of recent branches (global history).</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pipeline-simulator">
+    <h2>A Five-Stage Pipeline Simulator</h2>
+    <p>Now let's put all the rules together. The simulator below first runs the program for real on this book's RV32I emulator (<code>Riscv.Machine</code>) to obtain the <b>actual execution order</b> (which branches were taken), then feeds that sequence through the five-stage pipeline. So the branch outcomes shown in the chart always match real execution. The model makes the same assumptions as the text of this chapter.</p>
+
+    <ul>
+      <li>Branches (<code>beq</code> and friends) and <code>jalr</code> are <b>resolved in EX</b>. The target of <code>jal</code> is computed in ID.</li>
+      <li>The register file writes in the first half of the cycle and reads in the second half. The forwarding paths are EX/MEM → EX and MEM/WB → EX.</li>
+      <li>There is no branch target buffer (BTB). So even when a branch is predicted “taken,” fetch can only be redirected in ID, where the target becomes known, costing 1 cycle. A misprediction is corrected in EX and costs 2 cycles.</li>
+      <li>A program ends with <code>ebreak</code> or the exit system call (<code>li a7, 10</code> + <code>ecall</code>). At most 120 executed instructions are drawn.</li>
+    </ul>
+
+    <div class="sim" id="pipeline-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>RV32I Five-Stage Pipeline</h3></div>
+      <div class="sim-controls">
+        <div class="control"><span>Example program</span>
+          <div class="segmented" id="pipeline-preset">
+            <button data-value="chain" class="on">Dependence chain</button>
+            <button data-value="load-use">Load-use</button>
+            <button data-value="loop">Array-sum loop</button>
+            <button data-value="scheduled">Scheduled loop</button>
+            <button data-value="call">Function call</button>
+          </div>
+        </div>
+        <div class="control"><span>Forwarding</span>
+          <div class="segmented" id="pipeline-forwarding">
+            <button data-value="on" class="on">On</button>
+            <button data-value="off">Off</button>
+          </div>
+        </div>
+        <div class="control"><span>Branch handling</span>
+          <div class="segmented" id="pipeline-policy">
+            <button data-value="stall">Stall until resolved</button>
+            <button data-value="not-taken" class="on">Predict not taken</button>
+            <button data-value="backward-taken">BTFN static</button>
+            <button data-value="bimodal">2-bit BHT</button>
+          </div>
+        </div>
+      </div>
+      <div class="source-editor">
+        <textarea id="pipeline-source" spellcheck="false" aria-label="RV32I assembly program"></textarea>
+        <div class="editor-row">
+          <button class="button" id="pipeline-assemble">Restart with edited program</button>
+          <span class="assemble-message" id="pipeline-message"></span>
+        </div>
+      </div>
+      <div class="sim-view"><div class="scroll-x"><svg viewBox="0 0 900 250" id="pipeline-view" role="img" aria-label="The instruction occupying each stage in the current cycle"></svg></div></div>
+      <div class="step-description" id="pipeline-description"></div>
+      <div class="pipeline-chart" id="pipeline-chart"></div>
+      <div class="chart-legend">
+        <span><i class="stage-cell stage-if"></i>IF</span><span><i class="stage-cell stage-id"></i>ID</span><span><i class="stage-cell stage-ex"></i>EX</span><span><i class="stage-cell stage-mem"></i>MEM</span><span><i class="stage-cell stage-wb"></i>WB</span>
+        <span><i class="stage-cell is-stalled"></i>Stall (same stage repeated)</span><span><i class="stage-cell is-flushed"></i>Flushed</span><span style="color:var(--bad);font-style:italic">Red italics = fetched on the wrong path</span>
+      </div>
+      <div class="sim-controls">
+        <div class="control"><span>Run</span>
+          <div class="button-row">
+            <button class="button primary" id="pipeline-step">One cycle ▶</button>
+            <button class="button" id="pipeline-back">◀ One cycle back</button>
+            <button class="button" id="pipeline-play">Auto-play</button>
+            <button class="button" id="pipeline-end">To the end</button>
+            <button class="button" id="pipeline-reset">Restart</button>
+          </div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">Cycle</span><span class="value" id="pipeline-cycle">0</span></div>
+        <div class="stat"><span class="key">Completed instructions</span><span class="value" id="pipeline-completed">0</span></div>
+        <div class="stat"><span class="key">CPI (whole run)</span><span class="value" id="pipeline-cpi">—</span></div>
+        <div class="stat"><span class="key">Data stalls (so far/total)</span><span class="value" id="pipeline-stalls">0</span></div>
+        <div class="stat"><span class="key">Flush/control loss (so far/total)</span><span class="value" id="pipeline-flushes">0</span></div>
+        <div class="stat"><span class="key">Branch prediction hits (total)</span><span class="value" id="pipeline-accuracy">—</span></div>
+      </div>
+      <div class="sim-note">In “Dependence chain,” toggle forwarding off and on and compare the stall counts (8 → 0). In “Array-sum loop,” change the branch handling and compare total cycles, then switch to “Scheduled loop” and watch the six load-use stalls disappear. CPI includes the 4 cycles needed to fill the pipeline at the start, so the fewer the instructions, the further above 1 it looks.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="isa-design">
+    <h2>How RISC-V's Design Helps the Pipeline</h2>
+    <p>The hazards and fixes we have seen so far show up no matter which ISA you implement. But the shape of the ISA changes how large and how fast a circuit doing the same job ends up. The RISC-V spec spells out these implementation reasons several times in its commentary.</p>
+
+    <h3>① Register Fields Are Always in the Same Place</h3>
+    <p>In the R, I, S, and B formats alike, rs1 is at <code>[19:15]</code>, rs2 at <code>[24:20]</code>, and rd (when present) at <code>[11:7]</code>. So the ID stage can start reading the register file with these two fields <b>before</b> it even knows what the opcode is. If it read a field the instruction does not use, it simply throws the result away. Decoding and register reading proceed in parallel.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 320" role="img" aria-label="Timing comparison showing decoding and register reading in parallel thanks to fixed register fields">
+        <text x="20" y="24" class="t t-bold">RISC-V: rs1 and rs2 at fixed positions, sign bit always inst[31]</text>
+        <line x1="230" y1="36" x2="230" y2="140" class="s-line"/>
+        <text x="220" y="62" text-anchor="end" class="t-dim">Decode opcode</text>
+        <rect x="230" y="48" width="220" height="20" rx="4" class="f-teal-soft"><animate attributeName="width" values="0;220;220" keyTimes="0;0.27;1" dur="5s" repeatCount="indefinite"/></rect>
+        <text x="220" y="92" text-anchor="end" class="t-dim">Read rs1, rs2</text>
+        <rect x="230" y="78" width="293" height="20" rx="4" class="f-accent-soft"><animate attributeName="width" values="0;293;293" keyTimes="0;0.36;1" dur="5s" repeatCount="indefinite"/></rect>
+        <text x="220" y="122" text-anchor="end" class="t-dim">Sign-extend imm.</text>
+        <rect x="230" y="108" width="122" height="20" rx="4" class="f-gold-soft"><animate attributeName="width" values="0;122;122" keyTimes="0;0.15;1" dur="5s" repeatCount="indefinite"/></rect>
+        <line x1="523" y1="40" x2="523" y2="140" class="s-ok s-dashed"/>
+        <text x="531" y="134" class="t-ok" style="font-size:12px">End of ID: operands ready</text>
+
+        <text x="20" y="174" class="t t-bold">Hypothetical ISA: register fields move from format to format</text>
+        <line x1="230" y1="186" x2="230" y2="306" class="s-line"/>
+        <text x="220" y="212" text-anchor="end" class="t-dim">Decode opcode</text>
+        <rect x="230" y="198" width="220" height="20" rx="4" class="f-teal-soft"><animate attributeName="width" values="0;220;220" keyTimes="0;0.27;1" dur="5s" repeatCount="indefinite"/></rect>
+        <text x="220" y="242" text-anchor="end" class="t-dim">Select reg. field (mux)</text>
+        <rect x="450" y="228" width="73" height="20" rx="4" class="f-violet-soft"><animate attributeName="width" values="0;0;73;73" keyTimes="0;0.27;0.36;1" dur="5s" repeatCount="indefinite"/></rect>
+        <text x="220" y="272" text-anchor="end" class="t-dim">Read registers</text>
+        <rect x="523" y="258" width="293" height="20" rx="4" class="f-accent-soft"><animate attributeName="width" values="0;0;293;293" keyTimes="0;0.36;0.72;1" dur="5s" repeatCount="indefinite"/></rect>
+        <text x="220" y="300" text-anchor="end" class="t-dim">Sign-extend imm.</text>
+        <rect x="450" y="286" width="122" height="18" rx="4" class="f-gold-soft"><animate attributeName="width" values="0;0;122;122" keyTimes="0;0.27;0.42;1" dur="5s" repeatCount="indefinite"/></rect>
+        <line x1="816" y1="190" x2="816" y2="306" class="s-bad s-dashed"/>
+        <text x="808" y="202" text-anchor="end" class="t-bad" style="font-size:12px">End of ID</text>
+        <line x1="230" y1="36" x2="230" y2="306" stroke="var(--accent-2)" stroke-width="2">
+          <animate attributeName="x1" values="230;816;816" keyTimes="0;0.72;1" dur="5s" repeatCount="indefinite"/>
+          <animate attributeName="x2" values="230;816;816" keyTimes="0;0.72;1" dur="5s" repeatCount="indefinite"/>
+        </line>
+      </svg></div>
+      <figcaption><b>Figure 8-8.</b> Why the register fields are fixed. In RISC-V, as soon as an instruction arrives, opcode decoding, register reading, and sign extension all start at once. In an ISA whose register fields move from format to format, you would first have to decode the opcode and select “which bits hold the register number this time” before reading the register file. Bar lengths are relative values meant only to illustrate the idea.</figcaption>
+
+    </figure>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“Decoding register specifiers is usually on the critical paths in implementations, and so the instruction format was chosen to keep all register specifiers at the same position in all formats at the expense of having to move immediate bits across formats …”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I · Base Instruction Formats</a> — The same section also notes that “the sign bit for all immediates is always in bit 31 of the instruction to speed sign-extension circuitry.” The scrambled immediate bits (<a href="encoding.html">Chapter 4</a>) are precisely the price paid for this.</p></div>
+
+    <h3>② The Other Decisions</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>RISC-V decision</th><th>What the pipeline gains</th><th>Other ISAs</th></tr></thead>
+      <tbody>
+        <tr><td><b>No condition codes (flags)</b>: compare and branch in one instruction</td><td>Arithmetic instructions produce no hidden output (flags), so the only things hazard detection, forwarding, and renaming must track are the general-purpose registers. Branches are visible early in the front end.</td><td>x86, Arm, SPARC, and PowerPC use a flags register.</td></tr>
+        <tr><td><b>No delay slots</b></td><td>The ISA does not care which stage resolves a branch or how many instructions are fetched at once. Deep pipelines and superscalar designs carry no extra baggage.</td><td>MIPS and SPARC put branch delay slots into the ISA.</td></tr>
+        <tr><td><b>Sign bit always at inst[31]</b></td><td>Immediate sign extension starts in parallel with decoding, and the branch direction (forward/backward) is known from one bit.</td><td>—</td></tr>
+        <tr><td><b>Fixed 32-bit instructions, 4-byte aligned</b> (without the C extension)</td><td>Fetching and finding instruction boundaries are easy. Even with the C extension, the length is known from the low 2 bits alone (<a href="compressed.html">Chapter 13</a>).</td><td>x86 instructions vary from 1 to 15 bytes, so just finding the boundaries is hard.</td></tr>
+        <tr><td><b>Only loads and stores access memory</b>, with one addressing mode</td><td>Few instructions need the MEM stage, and a single integer load or store accesses memory only once (vector extensions and the like are exceptions).</td><td>x86 arithmetic instructions can take memory operands too.</td></tr>
+        <tr><td><b>Integer instructions have ≤ 2 sources and ≤ 1 destination</b></td><td>Keeps the register-file ports (2 read, 1 write) and the renaming logic small.</td><td>Some Arm instructions write more than one register (e.g., post-increment addressing).</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“Control transfer instructions in RV32I do not have architecturally visible delay slots.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Volume I, RV32I · Control Transfer Instructions</a> — The commentary in the same chapter gives as the reason for combining compare and branch that “a combined compare-and-branch instruction fits into a regular pipeline, avoids additional condition code state.”</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="beyond">
+    <h2>Going Further: Superscalar and Out-of-Order Execution</h2>
+    <p>The ideal CPI of a five-stage in-order pipeline is 1. To go faster you need a <span class="term">superscalar</span> design, which issues several instructions per cycle, and <span class="term">out-of-order execution</span>, which runs whichever instructions are ready first. The key component of an out-of-order core is <span class="term">register renaming</span>. Each instruction that writes a given architectural register (say, a0) is assigned a fresh physical register, so only true dependences (RAW) remain and false dependences (WAR, WAW) disappear.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 320" role="img" aria-label="What must be renamed: an ISA with flags versus RISC-V">
+        <defs>
+          <marker id="rename-arrow-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker>
+          <marker id="rename-arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+        </defs>
+        <rect x="10" y="10" width="420" height="300" rx="14" class="f-surface"/>
+        <text x="30" y="38" class="t t-bold">ISA with condition codes (x86-style)</text>
+        <rect x="30" y="56" width="230" height="30" rx="6" class="f-elev"/><text x="42" y="76" class="t-mono">add  eax, ebx</text>
+        <rect x="30" y="96" width="230" height="30" rx="6" class="f-elev"/><text x="42" y="116" class="t-mono">sub  ecx, 1</text>
+        <rect x="30" y="136" width="230" height="30" rx="6" class="f-elev"/><text x="42" y="156" class="t-mono">mov  edx, [esi]</text>
+        <rect x="30" y="176" width="230" height="30" rx="6" class="f-elev"/><text x="42" y="196" class="t-mono">jnz  loop</text>
+        <rect x="300" y="56" width="110" height="30" rx="6" class="f-bad-soft"/><text x="355" y="76" text-anchor="middle" class="t-bad" style="font-size:13px">FLAGS → p70</text>
+        <rect x="300" y="96" width="110" height="30" rx="6" class="f-bad-soft"/><text x="355" y="116" text-anchor="middle" class="t-bad" style="font-size:13px">FLAGS → p71</text>
+        <path d="M262 71 H298" class="s-bad s-dashed"/><path d="M262 111 H298" class="s-bad s-dashed"/>
+        <path d="M355 128 C 360 170, 320 190, 264 191" class="s-bad flow-dash" marker-end="url(#rename-arrow-bad)"/>
+        <text x="30" y="242" class="t-dim">Each ALU instruction has a hidden output: FLAGS.</text>
+        <text x="30" y="262" class="t-dim">FLAGS must be renamed and tracked too, and</text>
+        <text x="30" y="282" class="t-dim">partial-flag writes must merge with old bits.</text>
+
+        <rect x="450" y="10" width="420" height="300" rx="14" class="f-accent-soft"/>
+        <text x="470" y="38" class="t t-bold">RISC-V</text>
+        <rect x="470" y="56" width="230" height="30" rx="6" class="f-elev"/><text x="482" y="76" class="t-mono">add  a0, a0, a1</text>
+        <rect x="470" y="96" width="230" height="30" rx="6" class="f-elev"/><text x="482" y="116" class="t-mono">addi a2, a2, -1</text>
+        <rect x="470" y="136" width="230" height="30" rx="6" class="f-elev"/><text x="482" y="156" class="t-mono">lw   a3, 0(a4)</text>
+        <rect x="470" y="176" width="230" height="30" rx="6" class="f-elev"/><text x="482" y="196" class="t-mono">bnez a2, loop</text>
+        <rect x="740" y="56" width="110" height="30" rx="6" class="f-elev"/><text x="795" y="76" text-anchor="middle" class="t-mono">a0 → p41</text>
+        <rect x="740" y="96" width="110" height="30" rx="6" class="f-elev"/><text x="795" y="116" text-anchor="middle" class="t-mono">a2 → p42</text>
+        <rect x="740" y="136" width="110" height="30" rx="6" class="f-elev"/><text x="795" y="156" text-anchor="middle" class="t-mono">a3 → p43</text>
+        <path d="M702 111 C 730 130, 730 175, 702 190" class="s-ok flow-dash" marker-end="url(#rename-arrow-ok)"/>
+        <text x="738" y="196" class="t-ok" style="font-size:12px">reads only a2 (p42)</text>
+        <text x="470" y="242" class="t-dim">Every register read or written is in the encoding.</text>
+        <text x="470" y="262" class="t-dim">Only the 32 integer registers need renaming,</text>
+        <text x="470" y="282" class="t-dim">and x0 never needs renaming at all.</text>
+      </svg></div>
+      <figcaption><b>Figure 8-9.</b> The work flags create in an out-of-order core. On the left, the hardware must track the hidden dependence of <code>jnz</code> on the FLAGS left by the <code>sub</code> two lines above, and must assign a new physical register (p70, p71) every time <code>add</code> or <code>sub</code> writes FLAGS. On the right, in RISC-V, the fact that <code>bnez</code> reads <code>a2</code> is written right in the instruction.</figcaption>
+    </figure>
+    <p>RISC-V implementers also favor a few other techniques.</p>
+    <ul>
+      <li><b>Macro-op fusion</b>: two instructions that often appear together, such as <code>lui</code>+<code>addi</code>, <code>auipc</code>+<code>jalr</code>, or <code>slli</code>+<code>add</code>, are merged into a single internal operation in the decode stage. The ISA stays simple and the implementation takes care of performance. The M extension spec's recommended ordering for <code>mulh</code>+<code>mul</code> was likewise defined with fusion in mind (<a href="multiply.html">Chapter 9</a>).</li>
+      <li><b>Return address stack</b> (RAS): the spec defines hints, based on whether the rd and rs1 of <code>jalr</code> are x1/x5, that indicate whether it is a “call” or a “return,” and the hardware stack that predicts return addresses uses them (<a href="rv32i.html">Chapter 5</a>).</li>
+      <li><b>Fetch alignment</b>: adding the C extension makes IALIGN 16 bits, so a 32-bit instruction can straddle a 4-byte boundary or a cache-line boundary. Cores that support C therefore realign instruction boundaries in a fetch buffer. On the other hand, the length of an instruction is known from its low 2 bits alone, so finding boundaries is far easier than on x86 (<a href="compressed.html">Chapter 13</a>).</li>
+    </ul>
+    <div class="callout deep"><strong>Real RISC-V cores</strong><p>Berkeley's teaching and research cores alone span a wide range: <b>Rocket</b>, a five-stage in-order pipeline, and <b>BOOM</b>, an out-of-order superscalar, implement the same ISA. Above them sit high-performance out-of-order cores such as XiangShan from the Chinese Academy of Sciences; below them, microcontroller cores with two or three stages. The five-stage model in this chapter sits somewhere in the middle, the standard textbook model.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="exceptions">
+    <h2>Exceptions in the Pipeline: Precise Traps</h2>
+    <p>A pipeline holds several instructions at once. What happens when one of them raises an exception? Say an <code>lw</code> in the MEM stage tries to read an address it is not allowed to access. Every instruction that entered <b>before</b> it must run to completion, while the faulting <code>lw</code> and every instruction that entered <b>after</b> it must leave no trace. Only then does the trap handler see a clean state in which execution “proceeded in order up to just before the <code>lw</code>.” This is called a <span class="term">precise exception</span>.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 880 340" role="img" aria-label="An exception in the MEM stage flushes the younger instructions and fetches the trap handler">
+        <g style="font-size:11px">
+          <text x="20" y="30" class="t-faint">Cycle →</text>
+          <text x="256" y="30" text-anchor="middle" class="t-faint">1</text><text x="338" y="30" text-anchor="middle" class="t-faint">2</text><text x="420" y="30" text-anchor="middle" class="t-faint">3</text><text x="502" y="30" text-anchor="middle" class="t-faint">4</text><text x="584" y="30" text-anchor="middle" class="t-faint">5</text><text x="666" y="30" text-anchor="middle" class="t-faint">6</text><text x="748" y="30" text-anchor="middle" class="t-faint">7</text><text x="830" y="30" text-anchor="middle" class="t-faint">8</text>
+        </g>
+        <text x="20" y="62" class="t-mono">add x5, x6, x7</text>
+        <rect x="220" y="44" width="72" height="28" rx="5" class="f-accent-soft"/><text x="256" y="63" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="302" y="44" width="72" height="28" rx="5" class="f-teal-soft"/><text x="338" y="63" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="384" y="44" width="72" height="28" rx="5" class="f-gold-soft"/><text x="420" y="63" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="466" y="44" width="72" height="28" rx="5" class="f-violet-soft"/><text x="502" y="63" text-anchor="middle" class="t-dim">MEM</text>
+        <rect x="548" y="44" width="72" height="28" rx="5" class="f-ok-soft"/><text x="584" y="63" text-anchor="middle" class="t-ok" style="font-size:12px">WB ✓</text>
+        <text x="20" y="106" class="t-mono">lw  x1, 0(x2)</text>
+        <rect x="302" y="88" width="72" height="28" rx="5" class="f-accent-soft"/><text x="338" y="107" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="384" y="88" width="72" height="28" rx="5" class="f-teal-soft"/><text x="420" y="107" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="466" y="88" width="72" height="28" rx="5" class="f-gold-soft"/><text x="502" y="107" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="548" y="88" width="72" height="28" rx="5" class="f-bad-soft blink-highlight"/><text x="584" y="107" text-anchor="middle" class="t-bad" style="font-size:12px">MEM ⚠</text>
+        <text x="630" y="107" class="t-bad" style="font-size:12px">access fault → no write</text>
+        <text x="20" y="150" class="t-mono t-faint">sub x3, x1, x4</text>
+        <rect x="384" y="132" width="72" height="28" rx="5" class="f-accent-soft"/><text x="420" y="151" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="466" y="132" width="72" height="28" rx="5" class="f-teal-soft"/><text x="502" y="151" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="548" y="132" width="72" height="28" rx="5" class="f-gold-soft"/><text x="584" y="151" text-anchor="middle" class="t-dim">EX</text>
+        <rect x="630" y="132" width="72" height="28" rx="5" class="f-bad-soft"/><text x="666" y="151" text-anchor="middle" class="t-bad">✕</text>
+        <text x="20" y="194" class="t-mono t-faint">or  x8, x9, x10</text>
+        <rect x="466" y="176" width="72" height="28" rx="5" class="f-accent-soft"/><text x="502" y="195" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="548" y="176" width="72" height="28" rx="5" class="f-teal-soft"/><text x="584" y="195" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="630" y="176" width="72" height="28" rx="5" class="f-bad-soft"/><text x="666" y="195" text-anchor="middle" class="t-bad">✕</text>
+        <text x="20" y="238" class="t-mono t-faint">and x11, x12, x13</text>
+        <rect x="548" y="220" width="72" height="28" rx="5" class="f-accent-soft"/><text x="584" y="239" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="630" y="220" width="72" height="28" rx="5" class="f-bad-soft"/><text x="666" y="239" text-anchor="middle" class="t-bad">✕</text>
+        <text x="20" y="282" class="t-mono t-gold">mtvec: trap handler</text>
+
+        <rect x="630" y="264" width="72" height="28" rx="5" class="f-accent-soft"/><text x="666" y="283" text-anchor="middle" class="t-dim">IF</text>
+        <rect x="712" y="264" width="72" height="28" rx="5" class="f-teal-soft"/><text x="748" y="283" text-anchor="middle" class="t-dim">ID</text>
+        <rect x="794" y="264" width="72" height="28" rx="5" class="f-gold-soft"/><text x="830" y="283" text-anchor="middle" class="t-dim">EX</text>
+        <line x1="625" y1="38" x2="625" y2="300" class="s-bad s-dashed"/>
+        <text x="20" y="324" class="t-dim">At the trap: mepc ← address of lw, mcause ← 5 (load access fault), mtval ← faulting address (if recorded)</text>
+      </svg></div>
+      <figcaption><b>Figure 8-10.</b> The <code>lw</code> raises an access fault in MEM in cycle 5. The older <code>add</code> finishes WB in that same cycle, while the <code>lw</code> itself and the three instructions behind it vanish without writing anything. From cycle 6 the trap handler pointed to by <code>mtvec</code> is fetched. The red dashed line is the precise boundary: “everything up to here executed, nothing from here on did.”</figcaption>
+    </figure>
+    <p>The trick to keeping exceptions precise in a five-stage pipeline is simple. An exception is not handled in the stage where it is detected; instead it is <b>just marked and carried down the pipeline registers</b>. It is then checked in program order at a single point (usually the end of MEM or just before WB), the <span class="term">commit point</span>. That way, even if an illegal-instruction exception detected in ID and an access fault detected in MEM occur at the same time, the exception of the older instruction is handled first. What makes this work is that everything that changes registers or memory (the store in MEM, the write in WB) happens after the commit point.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Stage where detected (typical)</th><th>Exception</th><th class="number">mcause exception code</th></tr></thead>
+      <tbody>
+        <tr><td>IF</td><td>Instruction access fault · instruction page fault</td><td class="number">1 · 12</td></tr>
+        <tr><td>ID</td><td>Illegal instruction · <code>ebreak</code> · <code>ecall</code> (U/S/M)</td><td class="number">2 · 3 · 8/9/11</td></tr>
+        <tr><td>EX</td><td>Misaligned branch/jump target (instruction address misaligned) · misaligned load/store address</td><td class="number">0 · 4/6</td></tr>
+        <tr><td>MEM</td><td>Load access fault · store access fault · load/store page fault</td><td class="number">5 · 7 · 13/15</td></tr>
+      </tbody>
+    </table></div>
+    <p>Two points in the table deserve attention. First, a misaligned branch target is reported <b>on the branch instruction, not on the target instruction</b>. The spec chose this because “in an IALIGN=32 implementation the only places misalignment can arise are branches and jumps, which keeps the hardware design simple and makes debugging easier.” The misalignment is known the moment EX computes the target. Second, how misaligned loads and stores are handled is up to the execution environment (EEI). The hardware may handle them by splitting the access in two, software may emulate them via an invisible trap, or an exception may be raised. Only naturally aligned accesses are guaranteed never to raise a misalignment exception.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“The EEI defines for each trap whether it is handled precisely, though the recommendation is to maintain preciseness where possible.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I, Introduction · Exceptions, Traps, and Interrupts</a> — How mepc, mcause, mtval, and mstatus change when a trap occurs is covered in detail in <a href="trap.html">Chapter 18</a>.</p></div>
+    <div class="callout warn"><strong>Interrupts use the same boundary</strong><p>An external interrupt such as a timer interrupt is not caused by any particular instruction, so the implementation can pick any instruction boundary in the pipeline, complete everything before it, and flush the rest. mepc then records the address of “the first instruction to re-execute.” The deeper and wider the pipeline, the harder it is to establish this boundary; out-of-order cores create it by retiring instructions in order from a reorder buffer (ROB).</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>A <b>single-cycle datapath</b> implements RV32I with the PC, instruction memory, register file, immediate generator, ALU, data memory, and muxes. The path of the longest instruction, <code>lw</code>, sets the clock period.</li>
+      <li>A <b>five-stage pipeline</b> (IF, ID, EX, MEM, WB) divides the work into stages with pipeline registers, raising throughput while leaving the latency of a single instruction unchanged.</li>
+      <li>Most <b>RAW hazards</b> are eliminated by EX/MEM and MEM/WB → EX <b>forwarding</b>. The comparison excludes the case rd = x0.</li>
+      <li>A <b>load-use hazard</b> needs a one-cycle stall even with forwarding. Compiler scheduling can hide it.</li>
+      <li>When branches are resolved in EX, a misprediction costs 2 cycles. <b>BTFN</b> static prediction and a <b>2-bit BHT</b> reduce this cost.</li>
+      <li>Fixed rs1/rs2 positions, the sign bit at inst[31], no flags, no delay slots, and a load-store architecture simplify decoding, forwarding, and renaming.</li>
+      <li><b>Precise exceptions</b> are maintained by only marking an exception, carrying it down the pipeline, and handling it in order at the commit point.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which instruction usually determines the clock period of a single-cycle RV32I CPU?</p><div class="options">
+        <button class="option">add</button>
+        <button class="option">beq</button>
+        <button class="option" data-correct>lw</button>
+        <button class="option">jal</button>
+      </div><div class="quiz-explanation">lw passes through instruction memory, register read, the ALU (address calculation), data memory, and register write, so its path is the longest.</div></div>
+      <div class="quiz-question"><p>In a five-stage pipeline with forwarding, how many cycles does it stall when <code>add x3, x1, x4</code> immediately follows <code>lw x1, 0(x2)</code>?</p><div class="options">
+        <button class="option">0</button>
+        <button class="option" data-correct>1</button>
+        <button class="option">2</button>
+        <button class="option">3</button>
+      </div><div class="quiz-explanation">The loaded value is available only at the end of MEM, so the pipeline stalls one cycle and then forwards MEM/WB → EX.</div></div>
+      <div class="quiz-question"><p>There is <b>no</b> forwarding, and the register file writes in the first half of a cycle and reads in the second half. How many cycles does <code>sub x4, x1, x5</code> stall when it immediately follows <code>add x1, …</code>?</p><div class="options">
+        <button class="option">0</button>
+        <button class="option">1</button>
+        <button class="option" data-correct>2</button>
+        <button class="option">4</button>
+      </div><div class="quiz-explanation">sub's ID (originally in cycle 3) must be held twice, until it lines up with add's WB (cycle 5) in the same cycle.</div></div>
+      <div class="quiz-question"><p>In a pipeline that resolves branches in EX and predicts “not taken,” how many instructions are flushed because of one branch that is actually taken?</p><div class="options">
+        <button class="option">0</button>
+        <button class="option">1</button>
+        <button class="option" data-correct>2</button>
+        <button class="option">3</button>
+      </div><div class="quiz-explanation">While the branch is in EX, the two instructions in IF and ID (PC+4 and PC+8) are flushed.</div></div>
+      <div class="quiz-question"><p>Why do the forwarding and hazard-detection conditions include “rd ≠ 0”?</p><div class="options">
+        <button class="option">Because x0 is a register that does not exist</button>
+        <button class="option" data-correct>Because writes to x0 are discarded and x0 always reads as 0, so no real dependence arises</button>
+        <button class="option">Because x0 is the stack pointer</button>
+        <button class="option">Because an instruction with rd = 0 is illegal</button>
+      </div><div class="quiz-explanation">It keeps instructions such as nop (addi x0, x0, 0) or j (jal x0, …) from causing false stalls or bogus forwarding.</div></div>
+      <div class="quiz-question"><p>Why can the ID stage in RISC-V start reading the register file before opcode decoding has finished?</p><div class="options">
+        <button class="option">Because every instruction uses three registers</button>
+        <button class="option" data-correct>Because the rs1 and rs2 fields are at the same bit positions in every format</button>
+        <button class="option">Because the register file is inside instruction memory</button>
+        <button class="option">Because the immediate is always 0</button>
+      </div><div class="quiz-explanation">This is the reason the spec's commentary gives directly. The price is that the immediate bits are scattered differently in each format.</div></div>
+      <div class="quiz-question"><p>What is the best description of the benefit that having no condition codes (flags) gives an out-of-order core?</p><div class="options">
+        <button class="option">The instruction cache gets smaller</button>
+        <button class="option" data-correct>Arithmetic instructions have no hidden output, so renaming and dependence tracking only have to cover the general-purpose registers</button>
+        <button class="option">Branch prediction becomes unnecessary</button>
+        <button class="option">Load-use hazards disappear</button>
+      </div><div class="quiz-explanation">With flags, FLAGS must be renamed and tracked as well. A RISC-V branch explicitly reads the registers it compares.</div></div>
+      <div class="quiz-question"><p>What does a “precise exception” mean in a pipeline?</p><div class="options">
+        <button class="option">The trap is taken after every instruction up to and including the faulting one has completed</button>
+        <button class="option">Every instruction in the pipeline is discarded and execution restarts from the beginning</button>
+        <button class="option" data-correct>The trap is taken with every instruction older than the faulting one completed, and the faulting instruction and everything after it having changed no state at all</button>
+        <button class="option">The cycle number in which the exception occurred is recorded exactly</button>
+      </div><div class="quiz-explanation">That is why re-executing from the instruction mepc points to lets execution continue as if nothing had happened.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — RV32I Base Integer Instruction Set</a> (v20260120): commentary on format design, delay slots, compare-and-branch, and static prediction</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html" target="_blank" rel="noopener">Volume I — Introduction: Exceptions, Traps, and Interrupts</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/priv/machine.html" target="_blank" rel="noopener">Volume II — Machine-Level ISA: mcause exception codes and exception priority</a> (v20260120)</li>
+      <li>David A. Patterson, John L. Hennessy, <i>Computer Organization and Design RISC-V Edition: The Hardware/Software Interface</i>, Morgan Kaufmann — Chapter 4 (The Processor) is the origin of this chapter's single-cycle and five-stage models.</li>
+      <li>John L. Hennessy, David A. Patterson, <i>Computer Architecture: A Quantitative Approach</i>, 6th ed. (2017) — branch prediction, out-of-order execution, renaming</li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture”, PhD dissertation, UC Berkeley (2016)</li>
+      <li>James E. Smith, “A Study of Branch Prediction Strategies”, ISCA (1981) — the 2-bit saturating counter</li>
+
+      <li>James E. Smith, Andrew R. Pleszkun, “Implementation of Precise Interrupts in Pipelined Processors”, ISCA (1985)</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Single-cycle datapath: light up only the wires and components used by the selected instruction class.
+   Coordinates are in the viewBox (940 × 500). Each wire lists "the instruction classes that use this wire."
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  const ALL_CLASSES = ["r", "i", "load", "store", "branch", "jal"];
+  const USES_IMMEDIATE = ["i", "load", "store", "branch", "jal"];
+  const USES_ALU = ["r", "i", "load", "store", "branch"];
+  const NEXT_PC_IS_SEQUENTIAL = ["r", "i", "load", "store", "branch"];
+  const CHANGES_PC = ["branch", "jal"];
+
+  const PARTS = [
+    { key: "pc-mux", shape: "mux", x: 40, y: 230, width: 26, height: 80, classes: ALL_CLASSES },
+    { key: "pc", x: 84, y: 240, width: 44, height: 60, lines: ["PC"], isBold: true, classes: ALL_CLASSES },
+    { key: "add-four", x: 175, y: 110, width: 50, height: 50, lines: ["+4"], isBold: true, classes: ALL_CLASSES },
+    { key: "instruction-memory", x: 165, y: 220, width: 110, height: 120, lines: ["Instruction", "memory"], textY: 300, classes: ALL_CLASSES },
+    { key: "control", x: 330, y: 70, width: 120, height: 44, lines: ["Control unit"], isSurface: true, classes: ALL_CLASSES },
+    { key: "register-file", x: 360, y: 210, width: 130, height: 170, lines: ["Register", "file"], textY: 284, classes: ALL_CLASSES },
+    { key: "immediate", x: 360, y: 405, width: 130, height: 40, lines: ["Imm. generator"], classes: USES_IMMEDIATE },
+    { key: "branch-adder", x: 570, y: 95, width: 56, height: 56, lines: ["+"], isBold: true, classes: CHANGES_PC },
+    { key: "alu-mux", shape: "mux", x: 540, y: 300, width: 24, height: 70, classes: USES_ALU },
+    { key: "alu", shape: "alu", classes: USES_ALU },
+    { key: "branch-logic", x: 600, y: 160, width: 100, height: 28, lines: ["Branch logic"], isSurface: true, classes: ["branch"] },
+    { key: "data-memory", x: 720, y: 240, width: 110, height: 130, lines: ["Data", "memory"], textY: 262, classes: ["load", "store"] },
+    { key: "write-back-mux", shape: "mux", x: 870, y: 245, width: 26, height: 100, classes: ["r", "i", "load", "jal"] },
+  ];
+
+  const WIRES = [
+    { path: "M66 270 H84", classes: ALL_CLASSES },
+    { path: "M128 270 H165", classes: ALL_CLASSES },
+    { path: "M142 270 V135 H175", classes: ALL_CLASSES },
+    { path: "M225 135 H245 V40", classes: ALL_CLASSES },
+    { path: "M245 40 H20 V252 H40", classes: NEXT_PC_IS_SEQUENTIAL },
+    { path: "M245 40 H858 V262 H870", classes: ["jal"] },
+    { path: "M142 270 V190 H550 V110 H570", classes: CHANGES_PC },
+    { path: "M626 123 H645 V25 H12 V288 H40", classes: CHANGES_PC },
+    { path: "M275 280 H300", classes: ALL_CLASSES },
+    { path: "M300 92 V425", classes: ALL_CLASSES },
+    { path: "M300 92 H330", classes: ALL_CLASSES },
+    { path: "M300 235 H360", classes: USES_ALU },
+    { path: "M300 265 H360", classes: ["r", "store", "branch"] },
+    { path: "M300 300 H360", classes: ["r", "i", "load", "jal"] },
+    { path: "M300 425 H360", classes: USES_IMMEDIATE },
+    { path: "M490 245 H600", classes: USES_ALU },
+    { path: "M490 320 H500", classes: ["r", "store", "branch"] },
+    { path: "M500 320 H540", classes: ["r", "branch"] },
+    { path: "M500 320 V392 H705 V345 H720", classes: ["store"] },
+    { path: "M490 425 H515 V355", classes: USES_IMMEDIATE },
+    { path: "M515 355 H540", classes: ["i", "load", "store"] },
+    { path: "M515 355 V140 H570", classes: CHANGES_PC },
+    { path: "M564 335 H600", classes: USES_ALU },
+    { path: "M670 285 H690", classes: ["r", "i", "load", "store"] },
+    { path: "M690 285 H720", classes: ["load", "store"] },
+    { path: "M690 285 V222 H845 V295 H870", classes: ["r", "i"] },
+    { path: "M830 328 H870", classes: ["load"] },
+    { path: "M896 295 H932 V480 H340 V345 H360", classes: ["r", "i", "load", "jal"] },
+    { path: "M650 241 V188", classes: ["branch"], isControl: true },
+    { path: "M700 174 H760 V8 H53 V230", classes: CHANGES_PC, isControl: true },
+  ];
+
+  const JUNCTIONS = [
+    { x: 142, y: 270, classes: ALL_CLASSES },
+    { x: 245, y: 40, classes: ALL_CLASSES },
+    { x: 300, y: 280, classes: ALL_CLASSES },
+    { x: 500, y: 320, classes: ["r", "store", "branch"] },
+    { x: 515, y: 355, classes: USES_IMMEDIATE },
+    { x: 690, y: 285, classes: ["r", "i", "load", "store"] },
+  ];
+
+  const LABELS = [
+    { x: 296, y: 88, text: "opcode", anchor: "end", kind: "wire" },
+    { x: 305, y: 231, text: "rs1", kind: "wire" },
+    { x: 305, y: 261, text: "rs2", kind: "wire" },
+    { x: 305, y: 296, text: "rd", kind: "wire" },
+    { x: 305, y: 421, text: "imm", kind: "wire" },
+    { x: 520, y: 53, text: "PC+4", kind: "wire" },
+    { x: 330, y: 20, text: "Branch/jump target (PC+imm)", kind: "wire" },
+    { x: 598, y: 89, text: "PC+imm", anchor: "middle", kind: "wire" },
+    { x: 366, y: 239, text: "rs1", kind: "port" },
+    { x: 366, y: 269, text: "rs2", kind: "port" },
+    { x: 366, y: 304, text: "rd", kind: "port" },
+    { x: 366, y: 349, text: "write data", kind: "port" },
+    { x: 484, y: 249, text: "read 1", anchor: "end", kind: "port" },
+    { x: 484, y: 324, text: "read 2", anchor: "end", kind: "port" },
+    { x: 171, y: 274, text: "address", kind: "port" },
+    { x: 726, y: 289, text: "address", kind: "port" },
+    { x: 726, y: 349, text: "write data", kind: "port" },
+    { x: 824, y: 332, text: "read data", anchor: "end", kind: "port" },
+  ];
+
+  // Where each control signal is drawn, and its value per class (same values as the table in the text)
+  const SIGNAL_POSITIONS = {
+    PCSel: { x: 14, y: 330, anchor: "start" },
+    RegWrite: { x: 425, y: 204, anchor: "middle" },
+    ALUSrc: { x: 522, y: 292, anchor: "start" },
+    ImmSel: { x: 425, y: 462, anchor: "middle" },
+    ALUOp: { x: 640, y: 370, anchor: "middle" },
+    Mem: { x: 775, y: 390, anchor: "middle" },
+    WBSel: { x: 926, y: 364, anchor: "end" },
+  };
+  const INACTIVE_SIGNAL_VALUES = ["0", "—", "read 0 · write 0"];
+  const CLASS_DETAILS = {
+    r: {
+      example: "add a0, a1, a2", format: "R", delay: "600 ps",
+      signals: { PCSel: "PC+4", RegWrite: "1", ALUSrc: "rs2", ImmSel: "—", ALUOp: "R-type", Mem: "read 0 · write 0", WBSel: "ALU" },
+      description: "<b>R-type</b>: the register file is read using the two fields rs1 and rs2, and the ALU performs the operation selected by funct3 and funct7. The result goes through the ALU input of the WB mux and is written to rd. The immediate generator and data memory sit idle.",
+    },
+    i: {
+      example: "addi a0, a1, 5", format: "I", delay: "600 ps",
+      signals: { PCSel: "PC+4", RegWrite: "1", ALUSrc: "imm", ImmSel: "I", ALUOp: "I-type", Mem: "read 0 · write 0", WBSel: "ALU" },
+      description: "<b>I-type ALU</b>: almost the same as R-type, except that the ALU's second input is the immediate instead of rs2 (ALUSrc = imm). The immediate generator extracts inst[31:20] and sign-extends it using inst[31].",
+    },
+    load: {
+      example: "lw a0, 8(sp)", format: "I", delay: "800 ps",
+      signals: { PCSel: "PC+4", RegWrite: "1", ALUSrc: "imm", ImmSel: "I", ALUOp: "add", Mem: "read 1 · write 0", WBSel: "Memory" },
+      description: "<b>Load</b>: the ALU computes the address as rs1 + immediate, and data memory reads that address and sends the value to the memory input of the WB mux. Instruction memory → register file → ALU → data memory → register file: this is the <b>longest path</b>.",
+    },
+    store: {
+      example: "sw a1, 8(sp)", format: "S", delay: "700 ps",
+      signals: { PCSel: "PC+4", RegWrite: "0", ALUSrc: "imm", ImmSel: "S", ALUOp: "add", Mem: "read 0 · write 1", WBSel: "—" },
+      description: "<b>Store</b>: the address calculation is the same as for a load, but the rs2 value goes to the write port of data memory. Nothing is written to a register, so RegWrite = 0 and the WB mux is unused. The S-type format puts the low 5 bits of the immediate where the rd field would be.",
+    },
+    branch: {
+      example: "beq a0, a1, 16", format: "B", delay: "500 ps",
+      signals: { PCSel: "by outcome", RegWrite: "0", ALUSrc: "rs2", ImmSel: "B", ALUOp: "compare", Mem: "read 0 · write 0", WBSel: "—" },
+      description: "<b>Branch</b>: the ALU compares rs1 and rs2 while a separate adder computes the target as PC + B-type immediate. The branch outcome (gold dashed line) drives the PC mux to choose between PC+4 and the target. Nothing is written to a register.",
+    },
+    jal: {
+      example: "jal ra, 64", format: "J", delay: "—",
+      signals: { PCSel: "PC+imm", RegWrite: "1", ALUSrc: "—", ImmSel: "J", ALUOp: "—", Mem: "read 0 · write 0", WBSel: "PC+4" },
+      description: "<b>Jump</b>: an adder forms the target as PC + J-type immediate and loads it into the PC, while the return address PC+4 goes through the WB mux and is written to rd (ra). The ALU and data memory sit idle.",
+    },
+  };
+
+  const svg = document.getElementById("single-datapath-svg");
+  const description = document.getElementById("single-description");
+  const wireElements = [];
+  const partElements = [];
+  const junctionElements = [];
+  const signalElements = {};
+
+  function createSvgElement(tagName, attributes) {
+    const element = document.createElementNS(SVG_NAMESPACE, tagName);
+    Object.entries(attributes || {}).forEach(([name, value]) => element.setAttribute(name, value));
+    return element;
+  }
+
+  // Arrowheads: accent color for active wires, faint color for inactive ones
+  const definitions = createSvgElement("defs");
+  definitions.innerHTML =
+    '<marker id="single-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker>' +
+    '<marker id="single-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>' +
+    '<marker id="single-arrow-control" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>';
+  svg.appendChild(definitions);
+
+  WIRES.forEach((wire) => {
+    const element = createSvgElement("path", { d: wire.path, class: "datapath-wire" + (wire.isControl ? " is-control" : "") });
+    svg.appendChild(element);
+    wireElements.push({ element, wire });
+  });
+  JUNCTIONS.forEach((junction) => {
+    const element = createSvgElement("circle", { cx: junction.x, cy: junction.y, r: 3.5, class: "datapath-junction" });
+    svg.appendChild(element);
+    junctionElements.push({ element, junction });
+  });
+
+  PARTS.forEach((part) => {
+    const group = createSvgElement("g", { class: "datapath-part" });
+    let shape;
+    if (part.shape === "alu") {
+      shape = createSvgElement("polygon", { points: "600,220 670,250 670,320 600,350 600,300 615,285 600,270", class: "part-shape f-gold-soft" });
+      group.appendChild(shape);
+      const text = createSvgElement("text", { x: 645, y: 290, "text-anchor": "middle", class: "t t-bold" });
+      text.textContent = "ALU";
+      group.appendChild(text);
+    } else {
+      const isMux = part.shape === "mux";
+      const shapeClass = isMux || part.isSurface ? "f-surface" : "f-elev";
+      shape = createSvgElement("rect", { x: part.x, y: part.y, width: part.width, height: part.height, rx: isMux ? part.width / 2 : 8, class: "part-shape " + shapeClass });
+      group.appendChild(shape);
+      const lines = part.lines || [];
+      const centerY = part.textY !== undefined ? part.textY : part.y + part.height / 2 - (lines.length - 1) * 9 + 5;
+      lines.forEach((line, index) => {
+        const text = createSvgElement("text", { x: part.x + part.width / 2, y: centerY + index * 18, "text-anchor": "middle", class: part.isBold ? "t t-bold" : "t" });
+        text.textContent = line;
+        group.appendChild(text);
+      });
+    }
+    svg.appendChild(group);
+    partElements.push({ element: group, part });
+  });
+
+  LABELS.forEach((label) => {
+    const text = createSvgElement("text", { x: label.x, y: label.y, "text-anchor": label.anchor || "start", class: label.kind === "port" ? "port-label" : "wire-label" });
+    text.textContent = label.text;
+    svg.appendChild(text);
+  });
+  Object.entries(SIGNAL_POSITIONS).forEach(([name, position]) => {
+    const text = createSvgElement("text", { x: position.x, y: position.y, "text-anchor": position.anchor, class: "signal-label" });
+    svg.appendChild(text);
+    signalElements[name] = text;
+  });
+
+  function show(classKey) {
+    const details = CLASS_DETAILS[classKey];
+    wireElements.forEach(({ element, wire }) => {
+      const isActive = wire.classes.includes(classKey);
+      element.classList.toggle("is-active", isActive);
+      element.classList.toggle("is-dim", !isActive);
+      element.classList.toggle("flow-dash", isActive);
+      let marker = "url(#single-arrow)";
+      if (isActive) marker = wire.isControl ? "url(#single-arrow-control)" : "url(#single-arrow-active)";
+      element.setAttribute("marker-end", marker);
+    });
+    junctionElements.forEach(({ element, junction }) => {
+      const isActive = junction.classes.includes(classKey);
+      element.classList.toggle("is-active", isActive);
+      element.classList.toggle("is-dim", !isActive);
+    });
+    partElements.forEach(({ element, part }) => {
+      const isActive = part.classes.includes(classKey);
+      element.classList.toggle("is-active", isActive);
+      element.classList.toggle("is-dim", !isActive);
+    });
+    Object.entries(details.signals).forEach(([name, value]) => {
+      signalElements[name].textContent = name + " = " + value;
+      signalElements[name].classList.toggle("is-on", !INACTIVE_SIGNAL_VALUES.includes(value));
+    });
+    description.innerHTML = details.description;
+    document.getElementById("single-example").textContent = details.example;
+    const assembled = Riscv.assemble(details.example);
+    const machineCode = assembled.words.length ? book.toHex(assembled.words[0].word) : "—";
+    document.getElementById("single-machine-code").textContent = machineCode;
+    document.getElementById("single-format").textContent = details.format + "-type";
+    document.getElementById("single-delay").textContent = details.delay;
+  }
+  book.segmented("single-class", show);
+})();
+
+/* ---------------------------------------------------------------------------
+   Branch predictor lab: run four predictors over the same outcome sequence and compare their accuracy.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const PATTERN_REPEAT_COUNT = 5;
+  const PRESET_PATTERNS = { loop: "TTTN", alternate: "TN", rare: "TTTTTTTTTN" };
+  const CUSTOM_MAXIMUM_LENGTH = 40;
+  const COUNTER_INITIAL_STATE = 1;
+  const COUNTER_MAXIMUM_STATE = 3;
+  const COUNTER_TAKEN_THRESHOLD = 2;
+  const PERCENT = 100;
+  const table = document.getElementById("predictor-table");
+  const input = document.getElementById("predictor-input");
+  let currentPattern = "loop";
+
+  // A short pattern must be repeated several times before you can see the predictors "learn"
+  function outcomeSequence() {
+    if (currentPattern === "custom") {
+      const cleaned = input.value.toUpperCase().replace(/[^TN]/g, "").slice(0, CUSTOM_MAXIMUM_LENGTH);
+      return cleaned.split("").map((letter) => letter === "T");
+    }
+    const unit = PRESET_PATTERNS[currentPattern];
+    const repeatCount = currentPattern === "rare" ? 2 : PATTERN_REPEAT_COUNT;
+    return unit.repeat(repeatCount).split("").map((letter) => letter === "T");
+  }
+
+  function runPredictors(outcomes) {
+    const predictions = { never: [], always: [], oneBit: [], twoBit: [] };
+    let lastOutcome = false;
+    let counterState = COUNTER_INITIAL_STATE;
+    outcomes.forEach((isTaken) => {
+      predictions.never.push(false);
+      predictions.always.push(true);
+      predictions.oneBit.push(lastOutcome);
+      predictions.twoBit.push(counterState >= COUNTER_TAKEN_THRESHOLD);
+      lastOutcome = isTaken;
+      if (isTaken) counterState = Math.min(COUNTER_MAXIMUM_STATE, counterState + 1);
+      else counterState = Math.max(0, counterState - 1);
+    });
+    return predictions;
+  }
+
+  function cellsHtml(values, outcomes) {
+    return values.map((isTakenPrediction, index) => {
+      const letter = isTakenPrediction ? "T" : "N";
+      if (!outcomes) return '<span class="' + (isTakenPrediction ? "is-taken" : "") + '">' + letter + "</span>";
+      const isCorrect = isTakenPrediction === outcomes[index];
+      return '<span class="' + (isCorrect ? "is-correct" : "is-wrong") + '">' + letter + "</span>";
+    }).join("");
+  }
+
+  function accuracyText(values, outcomes) {
+    if (!outcomes.length) return "—";
+    const correctCount = values.filter((value, index) => value === outcomes[index]).length;
+    return Math.round((correctCount / outcomes.length) * PERCENT) + "% (" + correctCount + "/" + outcomes.length + ")";
+  }
+
+  function render() {
+    const outcomes = outcomeSequence();
+    const predictions = runPredictors(outcomes);
+    const rows = [
+      ["Actual", cellsHtml(outcomes, null)],
+      ["Always NT", cellsHtml(predictions.never, outcomes)],
+      ["Always T", cellsHtml(predictions.always, outcomes)],
+      ["1-bit", cellsHtml(predictions.oneBit, outcomes)],
+      ["2-bit counter", cellsHtml(predictions.twoBit, outcomes)],
+    ];
+    table.innerHTML = rows.map(([name, cells]) => '<div class="predictor-name">' + name + '</div><div class="predictor-cells">' + cells + "</div>").join("");
+    document.getElementById("predictor-accuracy-never").textContent = accuracyText(predictions.never, outcomes);
+    document.getElementById("predictor-accuracy-always").textContent = accuracyText(predictions.always, outcomes);
+    document.getElementById("predictor-accuracy-one-bit").textContent = accuracyText(predictions.oneBit, outcomes);
+    document.getElementById("predictor-accuracy-two-bit").textContent = accuracyText(predictions.twoBit, outcomes);
+  }
+
+  book.segmented("predictor-pattern", (value) => {
+    currentPattern = value;
+    if (value !== "custom") input.value = PRESET_PATTERNS[value];
+    render();
+  });
+  input.addEventListener("input", () => {
+    currentPattern = "custom";
+    document.querySelectorAll("#predictor-pattern button").forEach((button) => button.classList.toggle("on", button.dataset.value === "custom"));
+    render();
+  });
+})();
+
+/* PIPELINE-MODEL-START */
+/*
+ * Five-stage pipeline timing model.
+ * Riscv.Machine produces the actual execution flow (the trace); this model only computes "how the
+ * five-stage pipeline processes that flow, cycle by cycle." So branch outcomes always match real execution.
+ * Assumptions (same as the text):
+ *  - Branches (beq etc.) and jalr are resolved in EX. The target of jal is computed in ID.
+ *  - The register file writes in the first half and reads in the second half (WB and ID may share a cycle).
+ *  - There are two forwarding paths, EX/MEM → EX and MEM/WB → EX. A loaded value is ready only at the end of MEM, so a 1-cycle stall is needed.
+ *  - There is no BTB, so even a "taken" prediction only learns the target in ID, losing 1 cycle.
+ */
+const PipelineModel = (function () {
+  "use strict";
+  const STAGE_NAMES = ["IF", "ID", "EX", "MEM", "WB"];
+  const INSTRUCTION_BYTES = 4;
+  const MAXIMUM_CYCLES = 900;
+  const MAXIMUM_TRACE_LENGTH = 120;
+  const LOAD_OPCODE = 0b0000011;
+  const POLICY = { STALL: "stall", NOT_TAKEN: "not-taken", BACKWARD_TAKEN: "backward-taken", BIMODAL: "bimodal" };
+  // 2-bit saturating counter: 0 and 1 predict not taken, 2 and 3 predict taken. It starts at "weakly not taken."
+  const COUNTER_INITIAL_STATE = 1;
+  const COUNTER_MAXIMUM_STATE = 3;
+  const COUNTER_TAKEN_THRESHOLD = 2;
+  const SYSTEM_INSTRUCTIONS_WITHOUT_OPERANDS = ["ecall", "ebreak", "fence", "fence.i"];
+
+  /** Collect the registers an instruction reads (excluding x0) and writes. This is the raw material for hazard checks. */
+  function describeInstruction(decoded) {
+    const information = { sources: [], destination: 0, isLoad: false, isStore: false, isConditionalBranch: false, isJal: false, isJalr: false, isControl: false };
+    if (!decoded || !decoded.name) return information;
+    const name = decoded.name;
+    const format = decoded.format;
+    let sources = [];
+    let hasDestination = false;
+    if (format === "R") { sources = [decoded.rs1, decoded.rs2]; hasDestination = true; }
+    else if (format === "I" || format === "I-shift") {
+      if (!SYSTEM_INSTRUCTIONS_WITHOUT_OPERANDS.includes(name)) { sources = [decoded.rs1]; hasDestination = true; }
+    } else if (format === "I-csr") {
+      // In the immediate forms (csrrwi etc.) the rs1 field is a 5-bit constant, not a register
+      sources = name.endsWith("i") ? [] : [decoded.rs1];
+      hasDestination = true;
+    } else if (format === "S" || format === "B") { sources = [decoded.rs1, decoded.rs2]; }
+    else if (format === "U" || format === "J") { hasDestination = true; }
+    // x0 is always 0: reading it never has to wait for a value, and writing it does nothing
+    information.sources = [...new Set(sources.filter((register) => register !== 0))];
+    information.destination = hasDestination ? decoded.rd : 0;
+    information.isLoad = decoded.opcode === LOAD_OPCODE;
+    information.isStore = format === "S";
+    information.isConditionalBranch = format === "B";
+    information.isJal = name === "jal";
+    information.isJalr = name === "jalr";
+    information.isControl = information.isConditionalBranch || information.isJal || information.isJalr;
+    return information;
+  }
+
+  /** Use the riscv.js emulator to obtain the order in which instructions actually executed. */
+  function buildTrace(Riscv, program) {
+    const machine = new Riscv.Machine();
+    machine.load(program);
+    const trace = [];
+    let errorMessage = null;
+    while (!machine.isHalted && trace.length < MAXIMUM_TRACE_LENGTH) {
+      const record = machine.step();
+      if (record.error) { errorMessage = record.error; break; }
+      trace.push({ pc: record.pc, word: record.word, text: record.text, decoded: record.decoded, nextPc: record.nextPc, isBranchTaken: record.isBranchTaken });
+    }
+    const isTruncated = !machine.isHalted && !errorMessage && trace.length >= MAXIMUM_TRACE_LENGTH;
+    return { trace, errorMessage, isTruncated };
+  }
+
+  const isInstruction = (entry) => Boolean(entry) && !entry.isBubble;
+
+  /**
+   * Simulate the pipeline cycle by cycle.
+   * staticWords: address → { decoded, text } (to show instructions fetched on the wrong path)
+   * Returns: { snapshots, rows, totals }
+   */
+  function simulate(trace, staticWords, options) {
+    const isForwardingEnabled = Boolean(options.isForwardingEnabled);
+    const policy = options.branchPolicy || POLICY.NOT_TAKEN;
+    const rows = [];
+    const snapshots = [];
+    const predictorCounters = new Map();
+    const totals = { cycles: 0, completed: 0, dataStalls: 0, flushed: 0, controlStalls: 0, conditionalBranches: 0, correctPredictions: 0 };
+    let fetchPc = trace.length ? trace[0].pc : 0;
+    let nextTraceIndex = 0;
+    let isOnCorrectPath = true;
+    let isFetchBlocked = false;
+
+    function makeEntry(isReal, traceIndex, pc, cycle) {
+      let decoded = null;
+      let text = "(empty address)";
+      if (isReal) { decoded = trace[traceIndex].decoded; text = trace[traceIndex].text; }
+      else if (staticWords.has(pc)) { const word = staticWords.get(pc); decoded = word.decoded; text = word.text; }
+      const entry = { rowIndex: rows.length, isReal, traceIndex, pc, decoded, text, information: describeInstruction(decoded), followedPc: pc + INSTRUCTION_BYTES, predictedTaken: null };
+      rows.push({ pc, text, isReal, fetchCycle: cycle, cells: {}, flushedAtCycle: null });
+      return entry;
+    }
+
+    function fetchNext(cycle) {
+      if (isFetchBlocked) return null;
+      if (isOnCorrectPath) {
+        if (nextTraceIndex >= trace.length) return null;
+        const traceIndex = nextTraceIndex;
+        const entry = makeEntry(true, traceIndex, trace[traceIndex].pc, cycle);
+        nextTraceIndex += 1;
+        fetchPc = entry.pc + INSTRUCTION_BYTES;
+        if (entry.information.isControl) {
+          // The "stall" policy does not fetch the next instruction at all until the branch is resolved
+          if (policy === POLICY.STALL) isFetchBlocked = true;
+          else if (trace[traceIndex].nextPc !== fetchPc) isOnCorrectPath = false;
+        }
+        return entry;
+      }
+      // An earlier branch was mispredicted: keep fetching wrong-path instructions until it is resolved
+      const entry = makeEntry(false, -1, fetchPc, cycle);
+      fetchPc += INSTRUCTION_BYTES;
+      return entry;
+    }
+
+    function predictTaken(entry) {
+      if (policy === POLICY.NOT_TAKEN) return false;
+      if (policy === POLICY.BACKWARD_TAKEN) return entry.decoded.immediate < 0;
+      const state = predictorCounters.has(entry.pc) ? predictorCounters.get(entry.pc) : COUNTER_INITIAL_STATE;
+      return state >= COUNTER_TAKEN_THRESHOLD;
+    }
+    function trainPredictor(pc, isTaken) {
+      const state = predictorCounters.has(pc) ? predictorCounters.get(pc) : COUNTER_INITIAL_STATE;
+      const nextState = isTaken ? Math.min(COUNTER_MAXIMUM_STATE, state + 1) : Math.max(0, state - 1);
+      predictorCounters.set(pc, nextState);
+    }
+
+    let stages = { IF: fetchNext(1), ID: null, EX: null, MEM: null, WB: null };
+    let previousPositions = new Map();
+    for (let cycle = 1; cycle <= MAXIMUM_CYCLES; cycle += 1) {
+      const isEmpty = STAGE_NAMES.every((stageName) => !stages[stageName]);
+      if (isEmpty) break;
+      totals.cycles = cycle;
+      const fetchEntry = stages.IF;
+      const decodeEntry = stages.ID;
+      const executeEntry = stages.EX;
+      const memoryEntry = stages.MEM;
+      const writeBackEntry = stages.WB;
+      const events = [];
+
+      // Record in the chart which stage each instruction occupies this cycle
+      const positions = new Map();
+      STAGE_NAMES.forEach((stageName) => {
+        const entry = stages[stageName];
+        if (!isInstruction(entry)) return;
+        const isStalled = previousPositions.get(entry.rowIndex) === stageName;
+        rows[entry.rowIndex].cells[cycle] = { stage: stageName, isStalled };
+        positions.set(entry.rowIndex, stageName);
+      });
+      previousPositions = positions;
+      if (isInstruction(writeBackEntry) && writeBackEntry.isReal) totals.completed += 1;
+
+      // (1) Where does the instruction in EX get its operands from? (for showing forwarding)
+      const forwardings = [];
+      if (isInstruction(executeEntry) && isForwardingEnabled) {
+        executeEntry.information.sources.forEach((register) => {
+          // If two instructions wrote the same register, the more recent one (EX/MEM) wins
+          if (isInstruction(memoryEntry) && memoryEntry.information.destination === register) forwardings.push({ register, path: "EX/MEM", producer: memoryEntry });
+          else if (isInstruction(writeBackEntry) && writeBackEntry.information.destination === register) forwardings.push({ register, path: "MEM/WB", producer: writeBackEntry });
+        });
+      }
+
+      // (2) Data hazard: is the instruction in ID trying to read a value that is not ready yet?
+      let dataStall = null;
+      if (isInstruction(decodeEntry)) {
+        for (const register of decodeEntry.information.sources) {
+          if (isForwardingEnabled) {
+            if (isInstruction(executeEntry) && executeEntry.information.isLoad && executeEntry.information.destination === register) {
+              dataStall = { register, producer: executeEntry, producerStage: "EX", isLoadUse: true };
+              break;
+            }
+          } else {
+            if (isInstruction(executeEntry) && executeEntry.information.destination === register) {
+              dataStall = { register, producer: executeEntry, producerStage: "EX", isLoadUse: executeEntry.information.isLoad };
+              break;
+            }
+            if (isInstruction(memoryEntry) && memoryEntry.information.destination === register) {
+              dataStall = { register, producer: memoryEntry, producerStage: "MEM", isLoadUse: memoryEntry.information.isLoad };
+              break;
+            }
+          }
+        }
+      }
+
+      // (3) Resolution in EX: does the actual outcome of a branch or jalr match the path the front end followed?
+      let executeRedirect = null;
+      if (isInstruction(executeEntry) && executeEntry.isReal && executeEntry.information.isControl) {
+        const actualNextPc = trace[executeEntry.traceIndex].nextPc;
+        const isTaken = actualNextPc !== executeEntry.pc + INSTRUCTION_BYTES;
+        if (executeEntry.information.isConditionalBranch) {
+          totals.conditionalBranches += 1;
+          if (policy !== POLICY.STALL && executeEntry.predictedTaken === isTaken) totals.correctPredictions += 1;
+          if (policy === POLICY.BIMODAL) trainPredictor(executeEntry.pc, isTaken);
+        }
+        if (policy === POLICY.STALL) {
+          if (!executeEntry.information.isJal) executeRedirect = { target: actualNextPc, isRelease: true, entry: executeEntry, isTaken };
+        } else if (executeEntry.followedPc !== actualNextPc) {
+          executeRedirect = { target: actualNextPc, isRelease: false, entry: executeEntry, isTaken };
+        } else if (!executeEntry.information.isJal) {
+          events.push({ kind: "branch-correct", entry: executeEntry, isTaken });
+        }
+      }
+
+      // (4) ID stage: compute the jal target, predict branches
+      let decodeRedirect = null;
+      if (!executeRedirect && !dataStall && isInstruction(decodeEntry) && decodeEntry.isReal && decodeEntry.information.isControl) {
+        const target = (decodeEntry.pc + decodeEntry.decoded.immediate) >>> 0;
+        if (policy === POLICY.STALL) {
+          if (decodeEntry.information.isJal) decodeRedirect = { target, isRelease: true, entry: decodeEntry };
+        } else if (decodeEntry.information.isJal) {
+          decodeRedirect = { target, isRelease: false, entry: decodeEntry };
+        } else if (decodeEntry.information.isConditionalBranch) {
+          decodeEntry.predictedTaken = predictTaken(decodeEntry);
+          if (decodeEntry.predictedTaken) decodeRedirect = { target, isRelease: false, entry: decodeEntry, isPrediction: true };
+          else events.push({ kind: "predict-not-taken", entry: decodeEntry });
+        }
+        if (decodeRedirect && !decodeRedirect.isRelease) decodeEntry.followedPc = target;
+      }
+
+      // (5) State for the next cycle
+      const nextStages = { IF: null, ID: null, EX: null, MEM: executeEntry, WB: memoryEntry };
+      const flushedEntries = [];
+      if (executeRedirect) {
+        [decodeEntry, fetchEntry].forEach((entry) => { if (isInstruction(entry)) flushedEntries.push(entry); });
+        // The slot of a flushed instruction becomes a do-nothing bubble that flows down the pipeline
+        if (isInstruction(decodeEntry)) nextStages.EX = { isBubble: true, reason: "flush" };
+        else nextStages.EX = decodeEntry || null;
+        nextStages.ID = isInstruction(fetchEntry) ? { isBubble: true, reason: "flush" } : null;
+        fetchPc = executeRedirect.target;
+        nextTraceIndex = executeRedirect.entry.traceIndex + 1;
+        isOnCorrectPath = true;
+        isFetchBlocked = false;
+        nextStages.IF = fetchNext(cycle + 1);
+      } else if (dataStall) {
+        totals.dataStalls += 1;
+        nextStages.EX = { isBubble: true, reason: "stall" };
+        nextStages.ID = decodeEntry;
+        nextStages.IF = fetchEntry;
+      } else if (decodeRedirect) {
+        nextStages.EX = decodeEntry;
+        if (isInstruction(fetchEntry)) {
+          flushedEntries.push(fetchEntry);
+          nextStages.ID = { isBubble: true, reason: "flush" };
+        }
+        fetchPc = decodeRedirect.target;
+        nextTraceIndex = decodeRedirect.entry.traceIndex + 1;
+        isOnCorrectPath = decodeRedirect.target === trace[decodeRedirect.entry.traceIndex].nextPc;
+        isFetchBlocked = false;
+        nextStages.IF = fetchNext(cycle + 1);
+      } else {
+        nextStages.EX = decodeEntry;
+        nextStages.ID = fetchEntry;
+        nextStages.IF = fetchNext(cycle + 1);
+      }
+      // Under the "stall" policy, cycles in which fetch sits idle count as control loss
+      if (policy === POLICY.STALL && !nextStages.IF && isFetchBlocked) totals.controlStalls += 1;
+
+      flushedEntries.forEach((entry) => { rows[entry.rowIndex].flushedAtCycle = cycle; });
+      totals.flushed += flushedEntries.length;
+
+      snapshots.push({
+        cycle, stages: Object.assign({}, stages), forwardings, dataStall, executeRedirect, decodeRedirect, flushedEntries, events,
+        totals: Object.assign({}, totals),
+      });
+      stages = nextStages;
+    }
+    return { snapshots, rows, totals, policy, isForwardingEnabled };
+  }
+
+  return { STAGE_NAMES, POLICY, MAXIMUM_TRACE_LENGTH, describeInstruction, buildTrace, simulate, isInstruction };
+})();
+/* PIPELINE-MODEL-END */
+
+/* ---------------------------------------------------------------------------
+   Five-stage pipeline simulator view: draws the cycle-by-cycle record produced by the model above.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  const AUTO_PLAY_INTERVAL_MILLISECONDS = 650;
+  const MAXIMUM_INSTRUCTION_TEXT_LENGTH = 19;
+  const STAGE_BOX_LEFT = 20;
+  const STAGE_BOX_SPACING = 176;
+  const STAGE_BOX_WIDTH = 150;
+  const PRESET_PROGRAMS = {
+    chain: [
+      "# A chain where each instruction uses the previous result",
+      "    addi t0, zero, 5",
+      "    addi t1, t0, 3       # needs t0 (distance 1)",
+      "    add  t2, t0, t1      # needs t1 (distance 1)",
+      "    sub  t3, t2, t0      # needs t2 (distance 1)",
+      "    and  t4, t3, t1      # needs t3 (distance 1)",
+      "    ebreak",
+    ].join("\n"),
+    "load-use": [
+      ".data",
+      "array: .word 3, 1, 4, 1, 5",
+      ".text",
+      "    la   a0, array       # auipc + addi",
+      "    lw   t0, 0(a0)",
+      "    add  t1, t0, t0      # value of the lw just before → load-use",
+      "    lw   t2, 4(a0)",
+      "    addi a0, a0, 8",
+      "    add  t3, t2, t1      # distance 2 from lw → solved by forwarding",
+      "    ebreak",
+    ].join("\n"),
+    loop: [
+      ".data",
+      "array: .word 1, 2, 3, 4, 5, 6",
+      ".text",
+      "      la   a0, array",
+      "      li   a1, 6           # remaining count",
+      "      li   a2, 0           # sum",
+      "loop: lw   t0, 0(a0)",
+      "      add  a2, a2, t0      # load-use",
+      "      addi a0, a0, 4",
+      "      addi a1, a1, -1",
+      "      bnez a1, loop        # backward branch",
+      "      ebreak",
+    ].join("\n"),
+    scheduled: [
+      ".data",
+      "array: .word 1, 2, 3, 4, 5, 6",
+      ".text",
+      "      la   a0, array",
+      "      li   a1, 6",
+      "      li   a2, 0",
+      "loop: lw   t0, 0(a0)",
+      "      addi a0, a0, 4       # independent instructions in between",
+      "      addi a1, a1, -1",
+      "      add  a2, a2, t0      # distance 3 from lw",
+      "      bnez a1, loop",
+      "      ebreak",
+    ].join("\n"),
+    call: [
+      "        li   a0, 3",
+      "        jal  ra, double    # target computed in ID",
+      "        addi a1, a0, 1",
+      "        ebreak",
+      "double: add  a0, a0, a0",
+      "        ret                # jalr: resolved in EX",
+    ].join("\n"),
+  };
+  const PERCENT = 100;
+
+  const sourceInput = document.getElementById("pipeline-source");
+  const message = document.getElementById("pipeline-message");
+  const view = document.getElementById("pipeline-view");
+  const description = document.getElementById("pipeline-description");
+  const chart = document.getElementById("pipeline-chart");
+  const playButton = document.getElementById("pipeline-play");
+
+  let trace = [];
+  let staticWords = new Map();
+  let traceNote = "";
+  let result = null;
+  let currentCycle = 0;
+  let isForwardingEnabled = true;
+  let branchPolicy = "not-taken";
+  let playTimer = null;
+
+  /* ---------------- Skeleton of the current-cycle diagram (built once) ---------------- */
+  function createSvgElement(tagName, attributes, text) {
+    const element = document.createElementNS(SVG_NAMESPACE, tagName);
+    Object.entries(attributes || {}).forEach(([name, value]) => element.setAttribute(name, value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+  const STAGE_SUBTITLES = { IF: "Fetch", ID: "Decode · reg read", EX: "Execute · branch", MEM: "Memory", WB: "Reg write" };
+  const viewParts = {};
+  const definitions = createSvgElement("defs");
+  definitions.innerHTML =
+    '<marker id="pipeline-view-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>' +
+    '<marker id="pipeline-view-arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker>';
+  view.appendChild(definitions);
+  // Backward paths: WB → register file, EX/MEM → EX, MEM/WB → EX
+  viewParts.writeBackPath = createSvgElement("path", { d: "M799 66 V34 H283 V64", class: "bypass-path is-writeback", "marker-end": "url(#pipeline-view-arrow-teal)" });
+  viewParts.writeBackLabel = createSvgElement("text", { x: 541, y: 27, "text-anchor": "middle", class: "t-faint" }, "WB → register file (write 1st half, read 2nd half)");
+  viewParts.forwardMemoryPath = createSvgElement("path", { d: "M535 168 V196 H448 V166", class: "bypass-path", "marker-end": "url(#pipeline-view-arrow)" });
+  viewParts.forwardWriteBackPath = createSvgElement("path", { d: "M711 168 V222 H428 V166", class: "bypass-path", "marker-end": "url(#pipeline-view-arrow)" });
+  viewParts.forwardMemoryLabel = createSvgElement("text", { x: 491, y: 212, "text-anchor": "middle", class: "t-faint", style: "font-size:11px" }, "EX/MEM → EX");
+  viewParts.forwardWriteBackLabel = createSvgElement("text", { x: 600, y: 238, "text-anchor": "middle", class: "t-faint", style: "font-size:11px" }, "MEM/WB → EX");
+  [viewParts.writeBackPath, viewParts.writeBackLabel, viewParts.forwardMemoryPath, viewParts.forwardWriteBackPath, viewParts.forwardMemoryLabel, viewParts.forwardWriteBackLabel].forEach((element) => view.appendChild(element));
+  viewParts.stages = {};
+  PipelineModel.STAGE_NAMES.forEach((stageName, index) => {
+    const left = STAGE_BOX_LEFT + index * STAGE_BOX_SPACING;
+    const center = left + STAGE_BOX_WIDTH / 2;
+    const box = createSvgElement("rect", { x: left, y: 66, width: STAGE_BOX_WIDTH, height: 100, rx: 10, class: "stage-box" });
+    const name = createSvgElement("text", { x: center, y: 88, "text-anchor": "middle", class: "t-accent" }, stageName);
+    const subtitle = createSvgElement("text", { x: center, y: 104, "text-anchor": "middle", class: "t-faint" }, STAGE_SUBTITLES[stageName]);
+    const instruction = createSvgElement("text", { x: center, y: 130, "text-anchor": "middle", class: "stage-instruction" }, "—");
+    const status = createSvgElement("text", { x: center, y: 154, "text-anchor": "middle", class: "stage-status" }, "");
+    [box, name, subtitle, instruction, status].forEach((element) => view.appendChild(element));
+    viewParts.stages[stageName] = { box, instruction, status };
+    if (index < PipelineModel.STAGE_NAMES.length - 1) {
+      const barX = left + STAGE_BOX_WIDTH + (STAGE_BOX_SPACING - STAGE_BOX_WIDTH) / 2 - 4;
+      view.appendChild(createSvgElement("rect", { x: barX, y: 58, width: 8, height: 116, rx: 2, class: "f-gold-soft" }));
+      view.appendChild(createSvgElement("text", { x: barX + 4, y: 52, "text-anchor": "middle", class: "t-faint", style: "font-size:10.5px" }, stageName + "/" + PipelineModel.STAGE_NAMES[index + 1]));
+    }
+  });
+
+  /* ---------------- Helpers ---------------- */
+  const toHexadecimal = (value) => "0x" + (value >>> 0).toString(16);
+  const registerName = (number) => Riscv.ABI_NAMES[number];
+  function shortText(text) {
+    if (text.length <= MAXIMUM_INSTRUCTION_TEXT_LENGTH) return text;
+    return text.slice(0, MAXIMUM_INSTRUCTION_TEXT_LENGTH - 1) + "…";
+  }
+  function codeText(entry) {
+    return "<code>" + entry.text + "</code>";
+  }
+
+  /* ---------------- Program setup ---------------- */
+  function loadProgram(source) {
+    const program = Riscv.assemble(source);
+    if (program.errors.length) {
+      const firstError = program.errors[0];
+      message.textContent = "Line " + firstError.line + ": " + firstError.message;
+      message.classList.add("is-error");
+      return false;
+    }
+    if (!program.words.length) {
+      message.textContent = "There are no instructions.";
+      message.classList.add("is-error");
+      return false;
+    }
+    staticWords = new Map(program.words.map((word) => [word.address, { decoded: Riscv.decode(word.word), text: word.text }]));
+    const traceResult = PipelineModel.buildTrace(Riscv, program);
+    trace = traceResult.trace;
+    traceNote = "";
+    if (traceResult.errorMessage) traceNote = "Emulator stopped: " + traceResult.errorMessage + " (drawn only up to that point)";
+    if (traceResult.isTruncated) traceNote = "More than " + PipelineModel.MAXIMUM_TRACE_LENGTH + " instructions executed; only the first part is drawn.";
+    message.textContent = "Assembled · " + trace.length + " instructions actually executed" + (traceNote ? " · " + traceNote : "");
+    message.classList.remove("is-error");
+    return true;
+  }
+
+  function resimulate(shouldKeepCycle) {
+    result = PipelineModel.simulate(trace, staticWords, { isForwardingEnabled, branchPolicy });
+    if (shouldKeepCycle) currentCycle = Math.min(currentCycle, result.snapshots.length);
+    else currentCycle = 0;
+    render();
+  }
+
+  /* ---------------- Drawing ---------------- */
+  function renderView(snapshot) {
+    const stageNames = PipelineModel.STAGE_NAMES;
+    const flushedRows = new Set(snapshot ? snapshot.flushedEntries.map((entry) => entry.rowIndex) : []);
+    stageNames.forEach((stageName) => {
+      const parts = viewParts.stages[stageName];
+      const entry = snapshot ? snapshot.stages[stageName] : null;
+      parts.box.setAttribute("class", "stage-box");
+      parts.instruction.setAttribute("class", "stage-instruction");
+      parts.status.setAttribute("class", "stage-status");
+      parts.status.textContent = "";
+      if (!entry) {
+        parts.instruction.textContent = "—";
+        parts.instruction.classList.add("is-faint");
+        return;
+      }
+      if (entry.isBubble) {
+        parts.box.classList.add("is-bubble");
+        parts.instruction.textContent = "bubble (nop)";
+        parts.instruction.classList.add("is-faint");
+        parts.status.textContent = entry.reason === "stall" ? "inserted by stall" : "flushed slot";
+        return;
+      }
+      parts.instruction.textContent = shortText(entry.text);
+      if (!entry.isReal) {
+        parts.box.classList.add("is-wrong-path");
+        parts.status.textContent = "wrong path";
+        parts.status.classList.add("is-bad");
+      }
+      if (stageName === "MEM" && entry.information.isLoad) parts.status.textContent = "memory read";
+      if (stageName === "MEM" && entry.information.isStore) parts.status.textContent = "memory write";
+      if (stageName === "WB" && entry.information.destination) parts.status.textContent = "writes " + registerName(entry.information.destination);
+    });
+    if (!snapshot) {
+      viewParts.forwardMemoryPath.classList.remove("is-active");
+      viewParts.forwardWriteBackPath.classList.remove("is-active");
+      viewParts.writeBackPath.classList.remove("is-active");
+      return;
+    }
+    const executeParts = viewParts.stages.EX;
+    const decodeParts = viewParts.stages.ID;
+    if (snapshot.forwardings.length) {
+      executeParts.status.textContent = "forward: " + snapshot.forwardings.map((forwarding) => registerName(forwarding.register) + "←" + forwarding.path).join(", ");
+      executeParts.status.classList.add("is-gold");
+    }
+    if (snapshot.executeRedirect) {
+      executeParts.box.classList.add("is-redirect");
+      const redirect = snapshot.executeRedirect;
+      if (redirect.isRelease) executeParts.status.textContent = "resolved → " + toHexadecimal(redirect.target);
+      else executeParts.status.textContent = (redirect.isTaken ? "Taken" : "Not taken") + " · miss!";
+      executeParts.status.setAttribute("class", "stage-status " + (redirect.isRelease ? "is-gold" : "is-bad"));
+    } else {
+      const correctEvent = snapshot.events.find((event) => event.kind === "branch-correct");
+      if (correctEvent) {
+        executeParts.status.textContent = (correctEvent.isTaken ? "Taken" : "Not taken") + " · hit";
+        executeParts.status.setAttribute("class", "stage-status is-good");
+      }
+    }
+    if (snapshot.dataStall) {
+      decodeParts.box.classList.add("is-stalled");
+      decodeParts.status.textContent = "⏸ stall: wait for " + registerName(snapshot.dataStall.register);
+      decodeParts.status.setAttribute("class", "stage-status is-warn");
+      viewParts.stages.IF.box.classList.add("is-stalled");
+    } else if (snapshot.decodeRedirect) {
+      decodeParts.box.classList.add("is-redirect");
+      decodeParts.status.textContent = snapshot.decodeRedirect.isPrediction ? "predict T → " + toHexadecimal(snapshot.decodeRedirect.target) : "target " + toHexadecimal(snapshot.decodeRedirect.target);
+      decodeParts.status.setAttribute("class", "stage-status is-gold");
+    } else if (snapshot.events.some((event) => event.kind === "predict-not-taken")) {
+      decodeParts.status.textContent = "predict not taken";
+      decodeParts.status.setAttribute("class", "stage-status is-gold");
+    }
+    ["IF", "ID"].forEach((stageName) => {
+      const entry = snapshot.stages[stageName];
+      if (PipelineModel.isInstruction(entry) && flushedRows.has(entry.rowIndex)) {
+        const parts = viewParts.stages[stageName];
+        parts.box.setAttribute("class", "stage-box is-flushed");
+        parts.status.textContent = "✕ flushed";
+        parts.status.setAttribute("class", "stage-status is-bad");
+      }
+    });
+    const hasMemoryForward = snapshot.forwardings.some((forwarding) => forwarding.path === "EX/MEM");
+    const hasWriteBackForward = snapshot.forwardings.some((forwarding) => forwarding.path === "MEM/WB");
+    viewParts.forwardMemoryPath.classList.toggle("is-active", hasMemoryForward);
+    viewParts.forwardMemoryPath.classList.toggle("flow-dash", hasMemoryForward);
+    viewParts.forwardWriteBackPath.classList.toggle("is-active", hasWriteBackForward);
+    viewParts.forwardWriteBackPath.classList.toggle("flow-dash", hasWriteBackForward);
+    const writeBackEntry = snapshot.stages.WB;
+    const isWriting = PipelineModel.isInstruction(writeBackEntry) && writeBackEntry.information.destination !== 0;
+    viewParts.writeBackPath.classList.toggle("is-active", isWriting);
+    viewParts.writeBackPath.classList.toggle("flow-dash", isWriting);
+  }
+
+  function describeSnapshot(snapshot) {
+    if (!snapshot) {
+      return "Press <b>One cycle ▶</b> to start. In the first cycle, the first instruction enters IF." + (traceNote ? "<br>" + traceNote : "");
+    }
+    const sentences = [];
+    const stages = snapshot.stages;
+    if (snapshot.executeRedirect) {
+      const redirect = snapshot.executeRedirect;
+      if (redirect.isRelease) {
+        sentences.push(codeText(redirect.entry) + " has been resolved in EX (" + (redirect.isTaken ? "taken" : "not taken") + "). The stalled fetch restarts next cycle at " + toHexadecimal(redirect.target) + ".");
+      } else {
+        const flushCount = snapshot.flushedEntries.length;
+        sentences.push(codeText(redirect.entry) + " was resolved in EX as <b>" + (redirect.isTaken ? "taken" : "not taken") + "</b>. The path followed so far was wrong, so the " + flushCount + " instruction(s) in IF and ID are <b>flushed</b> and fetching restarts next cycle at " + toHexadecimal(redirect.target) + ".");
+      }
+    }
+    if (snapshot.dataStall) {
+      const stall = snapshot.dataStall;
+      let reason = "Forwarding is off, so it must wait until WB writes the register file";
+      if (isForwardingEnabled) reason = "A loaded value appears only at the end of MEM, so even forwarding cannot deliver it in time (load-use)";
+      sentences.push(codeText(stages.ID) + " in ID needs to read " + registerName(stall.register) + ", but " + codeText(stall.producer) + " in " + stall.producerStage + " has not produced the value yet. " + reason + ". → Hold ID and IF, and insert a <b>bubble</b> into EX.");
+    }
+    if (snapshot.decodeRedirect) {
+      const redirect = snapshot.decodeRedirect;
+      const flushText = snapshot.flushedEntries.length ? " The 1 instruction that just entered IF is discarded." : "";
+      if (redirect.isRelease) sentences.push("ID computed the target " + toHexadecimal(redirect.target) + " of " + codeText(redirect.entry) + ". Fetching resumes next cycle.");
+      else if (redirect.isPrediction) sentences.push(codeText(redirect.entry) + " in ID is predicted <b>taken</b>, so fetch is redirected to the target " + toHexadecimal(redirect.target) + "." + flushText);
+      else sentences.push("ID computes the target " + toHexadecimal(redirect.target) + " of " + codeText(redirect.entry) + " and redirects fetch." + flushText);
+    }
+    snapshot.events.forEach((event) => {
+      if (event.kind === "predict-not-taken") sentences.push(codeText(event.entry) + " in ID is predicted <b>not taken</b>, so fetch continues at the next address.");
+      if (event.kind === "branch-correct") sentences.push("Resolved in EX: " + codeText(event.entry) + " is " + (event.isTaken ? "taken" : "not taken") + ", and the prediction was correct. No penalty.");
+    });
+    if (snapshot.forwardings.length) {
+      sentences.push(codeText(stages.EX) + " in EX receives " + snapshot.forwardings.map((forwarding) => "the value of " + registerName(forwarding.register) + " directly from the " + forwarding.path + " register").join(", ") + " (forwarding).");
+    }
+    if (branchPolicy === "stall" && !stages.IF && !snapshot.executeRedirect) {
+      const isWaiting = ["ID", "EX"].some((stageName) => PipelineModel.isInstruction(stages[stageName]) && stages[stageName].information.isControl);
+      if (isWaiting) sentences.push("IF sits idle, waiting for the branch or jump to be resolved.");
+    }
+    if (!sentences.length) {
+      if (PipelineModel.isInstruction(stages.WB) && stages.WB.isReal) sentences.push("No hazards: every stage advances by one. " + codeText(stages.WB) + " in WB completes.");
+      else sentences.push("No hazards: every stage advances by one.");
+    }
+    return "<b>Cycle " + snapshot.cycle + ".</b> " + sentences.join(" ");
+  }
+
+  function renderChart() {
+    const totalCycles = result.totals.cycles;
+    let html = '<table><thead><tr><th class="instruction-name">Instruction \\ cycle</th>';
+    for (let cycle = 1; cycle <= totalCycles; cycle += 1) {
+      html += '<th class="' + (cycle === currentCycle ? "current-cycle" : "") + '">' + cycle + "</th>";
+    }
+    html += "</tr></thead><tbody>";
+    result.rows.forEach((row) => {
+      if (row.fetchCycle > currentCycle) return;
+      html += '<tr class="' + (row.isReal ? "" : "wrong-path") + '"><td class="instruction-name"><span class="address">' + row.pc.toString(16).padStart(4, "0") + "</span>" + row.text + "</td>";
+      for (let cycle = 1; cycle <= totalCycles; cycle += 1) {
+        const columnClass = cycle === currentCycle ? " current-column" : "";
+        const cell = cycle <= currentCycle ? row.cells[cycle] : null;
+        if (cell) {
+          html += '<td class="stage-cell stage-' + cell.stage.toLowerCase() + (cell.isStalled ? " is-stalled" : "") + columnClass + '">' + cell.stage + "</td>";
+        } else if (row.flushedAtCycle !== null && cycle === row.flushedAtCycle + 1 && cycle <= currentCycle) {
+          html += '<td class="stage-cell is-flushed' + columnClass + '">✕</td>';
+        } else {
+          html += '<td class="' + columnClass.trim() + '"></td>';
+        }
+      }
+      html += "</tr>";
+    });
+    html += "</tbody></table>";
+    chart.innerHTML = html;
+    // Scroll horizontally so the current cycle column is visible
+    const currentHeader = chart.querySelector("th.current-cycle");
+    const nameHeader = chart.querySelector("th.instruction-name");
+    if (currentHeader && nameHeader) {
+      const visibleLeft = chart.scrollLeft + nameHeader.offsetWidth;
+      const visibleRight = chart.scrollLeft + chart.clientWidth;
+      const columnLeft = currentHeader.offsetLeft;
+      const columnRight = columnLeft + currentHeader.offsetWidth;
+      if (columnRight > visibleRight || columnLeft < visibleLeft) chart.scrollLeft = Math.max(0, columnRight - chart.clientWidth + currentHeader.offsetWidth * 2);
+    }
+    chart.scrollTop = chart.scrollHeight;
+  }
+
+  // Show values as "so far / whole run" so you can compare with the final result while stepping cycle by cycle
+  function renderReadout(snapshot) {
+    const totals = result.totals;
+    const soFar = snapshot ? snapshot.totals : { completed: 0, dataStalls: 0, flushed: 0, controlStalls: 0, conditionalBranches: 0, correctPredictions: 0 };
+    document.getElementById("pipeline-cycle").textContent = currentCycle + " / " + totals.cycles;
+    document.getElementById("pipeline-completed").textContent = soFar.completed + " / " + trace.length;
+    document.getElementById("pipeline-cpi").textContent = totals.completed ? (totals.cycles / totals.completed).toFixed(2) : "—";
+    document.getElementById("pipeline-stalls").textContent = soFar.dataStalls + " / " + totals.dataStalls;
+    let controlLoss = soFar.flushed + " / " + totals.flushed;
+    if (branchPolicy === "stall") controlLoss = soFar.controlStalls + " / " + totals.controlStalls;
+    document.getElementById("pipeline-flushes").textContent = controlLoss;
+    let accuracy = "—";
+    if (branchPolicy === "stall") accuracy = "no prediction";
+    else if (totals.conditionalBranches) accuracy = totals.correctPredictions + "/" + totals.conditionalBranches + " · " + Math.round((totals.correctPredictions / totals.conditionalBranches) * PERCENT) + "%";
+    document.getElementById("pipeline-accuracy").textContent = accuracy;
+  }
+
+  function render() {
+    const snapshot = currentCycle > 0 ? result.snapshots[currentCycle - 1] : null;
+    renderView(snapshot);
+    description.innerHTML = describeSnapshot(snapshot);
+    renderChart();
+    renderReadout(snapshot);
+  }
+
+  /* ---------------- Controls ---------------- */
+  function stopPlaying() {
+    if (playTimer) clearInterval(playTimer);
+    playTimer = null;
+    playButton.textContent = "Auto-play";
+  }
+  function stepForward() {
+    if (!result || currentCycle >= result.snapshots.length) { stopPlaying(); return; }
+    currentCycle += 1;
+    render();
+    if (currentCycle >= result.snapshots.length) stopPlaying();
+  }
+  function startFromSource(source) {
+    stopPlaying();
+    if (loadProgram(source)) resimulate(false);
+  }
+
+  book.segmented("pipeline-preset", (value) => {
+    sourceInput.value = PRESET_PROGRAMS[value];
+    startFromSource(sourceInput.value);
+  });
+  book.segmented("pipeline-forwarding", (value) => {
+    isForwardingEnabled = value === "on";
+    if (trace.length || result) resimulate(true);
+  });
+  book.segmented("pipeline-policy", (value) => {
+    branchPolicy = value;
+    if (trace.length || result) resimulate(true);
+  });
+  document.getElementById("pipeline-assemble").addEventListener("click", () => startFromSource(sourceInput.value));
+  document.getElementById("pipeline-step").addEventListener("click", () => { stopPlaying(); stepForward(); });
+  document.getElementById("pipeline-back").addEventListener("click", () => {
+    stopPlaying();
+    if (currentCycle > 0) { currentCycle -= 1; render(); }
+  });
+  playButton.addEventListener("click", () => {
+    if (playTimer) { stopPlaying(); return; }
+    if (currentCycle >= result.snapshots.length) currentCycle = 0;
+    playTimer = setInterval(stepForward, AUTO_PLAY_INTERVAL_MILLISECONDS);
+    playButton.textContent = "Pause";
+  });
+  document.getElementById("pipeline-end").addEventListener("click", () => {
+    stopPlaying();
+    currentCycle = result.snapshots.length;
+    render();
+  });
+  document.getElementById("pipeline-reset").addEventListener("click", () => {
+    stopPlaying();
+    currentCycle = 0;
+    render();
+  });
+})();
+</script>
+</body>
+</html>

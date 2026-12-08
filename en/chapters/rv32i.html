@@ -1,0 +1,1666 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 A Tour of RV32I · RISC-V Book</title>
+<meta name="description" content="Survey RV32I's 40 instructions in groups — arithmetic, compare, jump, branch, load, store, FENCE, and ECALL — and learn overflow checks, alignment rules, HINTs, and pseudoinstructions by running them in a mini IDE.">
+<link rel="icon" href="../../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/css/style.css">
+<script src="../../assets/js/book.js"></script>
+<script src="../../assets/js/riscv.js"></script>
+<style>
+  /* Figure 5-2: dim the path that is unused when switching between R-type and I-type */
+  .r5-alu-figure .segmented { margin-bottom: 10px; }
+  #r5-alu-svg .r5-alu-dimmable { transition: opacity 0.3s; }
+  #r5-alu-svg[data-mode="r"] .r5-imm-part { opacity: 0.18; }
+  #r5-alu-svg[data-mode="i"] .r5-rs2-part { opacity: 0.18; }
+
+  /* Branch visualization */
+  .r5-branch-table td, .r5-branch-table th { padding: 7px 12px; }
+  .r5-branch-table td:first-child { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+  .r5-branch-table td.r5-condition { font-family: var(--mono); font-size: 13.5px; overflow-wrap: anywhere; }
+  .r5-branch-table tr.r5-taken td { background: var(--ok-soft); }
+
+  /* Load extension visualization */
+  .r5-memory-strip { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  .r5-memory-strip .r5-byte { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); text-align: center; padding: 4px 0 6px; font-family: var(--mono); min-width: 0; transition: background 0.25s, border-color 0.25s; }
+  .r5-memory-strip .r5-byte small { display: block; font-size: 10.5px; color: var(--text-faint); }
+  .r5-memory-strip .r5-byte b { font-size: 15px; }
+  .r5-memory-strip .r5-byte.r5-selected { background: var(--accent-soft); border-color: var(--accent); }
+  .r5-memory-strip .r5-byte.r5-misaligned { background: var(--warn-soft); border-color: var(--warn); }
+  .r5-load-arrow { text-align: center; font-family: var(--mono); font-size: 13.5px; color: var(--text-dim); margin: 10px 0; }
+  .r5-register-bytes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .r5-register-bytes .r5-byte { border: 1px solid var(--border); border-radius: 8px; text-align: center; padding: 4px 0 6px; font-family: var(--mono); min-width: 0; }
+  .r5-register-bytes .r5-byte small { display: block; font-size: 10.5px; color: var(--text-faint); }
+  .r5-register-bytes .r5-byte b { font-size: 16px; }
+  .r5-register-bytes .r5-byte.r5-loaded { background: var(--accent-soft); border-color: var(--accent); }
+  .r5-register-bytes .r5-byte.r5-extended { background: var(--accent-2-soft); border-color: var(--accent-2); }
+  .r5-binary { font-family: var(--mono); font-size: 13px; text-align: center; margin-top: 10px; overflow-wrap: anywhere; line-height: 1.8; }
+  .r5-binary .r5-extended-bit { color: var(--accent-2); font-weight: 700; }
+  .r5-binary .r5-loaded-bit { color: var(--accent); font-weight: 700; }
+  .r5-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-dim); margin-top: 10px; justify-content: center; }
+  .r5-legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .r5-legend .r5-legend-loaded::before { background: var(--accent-soft); border: 1px solid var(--accent); }
+  .r5-legend .r5-legend-extended::before { background: var(--accent-2-soft); border: 1px solid var(--accent-2); }
+  .r5-legend .r5-legend-read::before { background: var(--accent-soft); border: 1px solid var(--accent); }
+  .r5-legend .r5-legend-write::before { background: var(--accent-2-soft); border: 1px solid var(--accent-2); }
+
+  /* Mini IDE */
+  .r5-editor-pad { padding: 14px 18px; }
+  #r5-source { display: block; width: 100%; min-height: 280px; resize: vertical; font-family: var(--mono); font-size: 13.5px; line-height: 1.55; color: var(--text); background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; tab-size: 8; white-space: pre; overflow: auto; }
+  #r5-source:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .r5-assemble-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+  .r5-assemble-status { font-size: 14px; color: var(--text-dim); }
+  .r5-assemble-status.r5-stale { color: var(--warn); font-weight: 700; }
+  .r5-errors { margin-top: 10px; border: 1px solid var(--bad); background: var(--bad-soft); border-radius: 10px; padding: 8px 12px; font-family: var(--mono); font-size: 13px; line-height: 1.6; }
+  .r5-errors b { color: var(--bad); }
+  .r5-ide-grid { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--border); }
+  @media (min-width: 760px) { .r5-ide-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); } }
+  .r5-listing { font-family: var(--mono); font-size: 13px; line-height: 1.5; padding: 10px 0; background: var(--canvas-bg); overflow: auto; max-height: 420px; border-bottom: 1px solid var(--border); }
+  @media (min-width: 760px) { .r5-listing { border-bottom: 0; border-right: 1px solid var(--border); } }
+  .r5-listing .r5-row { display: grid; grid-template-columns: 40px 76px max-content; gap: 8px; padding: 1px 12px; white-space: nowrap; }
+  .r5-listing .r5-row .r5-address, .r5-listing .r5-row .r5-machine-code { color: var(--text-faint); }
+  .r5-listing .r5-row.r5-pseudo .r5-text { color: var(--teal); }
+  .r5-listing .r5-row.r5-current { background: var(--accent-2-soft); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .r5-listing .r5-empty { padding: 8px 12px; color: var(--text-faint); font-family: var(--font); }
+  .r5-panel { padding: 12px; min-width: 0; }
+  .r5-panel-title { font-size: 12.5px; font-weight: 700; color: var(--text-faint); letter-spacing: 0.06em; margin: 0 0 8px; }
+  .r5-register-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 4px; }
+  .r5-register-grid .cell { padding: 4px 7px; font-size: 12.5px; }
+  .r5-register-grid .cell .cell-value { font-size: 12.5px; }
+  .r5-memory-panel { border-top: 1px solid var(--border); padding: 12px 18px; }
+  .r5-memory-grid { display: grid; gap: 4px 14px; grid-template-columns: repeat(auto-fill, minmax(268px, 330px)); font-family: var(--mono); font-size: 12.5px; }
+  .r5-memory-row { display: grid; grid-template-columns: 52px repeat(4, 34px) minmax(0, 1fr); gap: 3px; align-items: center; }
+  .r5-memory-row .r5-memory-address { color: var(--text-faint); }
+  .r5-memory-row .r5-memory-byte { text-align: center; border-radius: 5px; background: var(--surface); line-height: 1.25; padding: 2px 0; }
+  .r5-memory-row .r5-memory-byte small { display: block; font-size: 10px; color: var(--text-faint); min-height: 12px; }
+  .r5-memory-row .r5-memory-byte.r5-read { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+  .r5-memory-row .r5-memory-byte.r5-write { background: var(--accent-2-soft); box-shadow: inset 0 0 0 1px var(--accent-2); }
+  .r5-memory-row .r5-memory-word { text-align: right; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .r5-console { min-height: 44px; }
+  .r5-console .r5-console-status { color: var(--text-faint); }
+  .r5-console .r5-console-error { color: var(--bad); }
+</style>
+</head>
+<body data-chapter="rv32i">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 05</div>
+    <h1>A Tour of RV32I</h1>
+    <p class="lead">Every RISC-V program ultimately rests on <strong>the 40 instructions of the RV32I (or RV64I) base</strong>. With this small set — no multiply, no floating point, no vectors — a C compiler runs and an operating system boots. Chapter 4 showed you the bit layouts; this chapter walks through the instructions group by group to see <strong>what each one does and why it was designed that way</strong>. At the end, you will write a program in an in-browser mini IDE and execute it one instruction at a time.</p>
+    <ul class="objectives">
+      <li>Divide RV32I's 40 instructions into nine groups, and know how the spec counts them.</li>
+      <li>Explain the differences between immediate and register operations, shifts, and <code>slt</code>/<code>sltu</code>.</li>
+      <li>Write out the spec's instruction sequences for checking overflow without flags.</li>
+      <li>Understand <code>jal</code>/<code>jalr</code>, the six branch instructions, and the return-address-stack hint rules.</li>
+      <li>See sign extension and zero extension in loads, little-endian byte order, and alignment rules in pictures.</li>
+      <li>Tell apart FENCE, ECALL, and EBREAK, the HINT space, and pseudoinstructions.</li>
+    </ul>
+    <div class="spec-meta">
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">Unprivileged ISA · RV32I</a>
+      <a class="spec-link" href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">RV32/64G Instruction Set Listings</a>
+      <a class="spec-link" href="https://github.com/riscv-non-isa/riscv-asm-manual" target="_blank" rel="noopener">RISC-V Assembly Manual</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section id="overview">
+    <h2>40 Instructions in Nine Groups</h2>
+    <p>The RV32I chapter of the spec states the instruction count right at the start. Ten register operations, nine immediate operations, two upper-immediate instructions, two jumps, six branches, five loads, three stores, plus <code>fence</code>, <code>ecall</code>, and <code>ebreak</code> add up to exactly 40. The spec goes a step further and notes that a very simple implementation could handle <code>ecall</code>/<code>ebreak</code> as a single "SYSTEM instruction that always traps" and implement <code>fence</code> as a no-op, bringing the count down to <b>38</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 470" role="img" aria-label="A map of RV32I's 40 instructions divided into nine groups">
+        <!-- Row 1 -->
+        <g transform="translate(10,10)">
+          <rect width="270" height="130" rx="12" class="f-accent-soft"/>
+          <text x="14" y="24" class="t-accent">Integer ops · immediate</text><text x="256" y="24" text-anchor="end" class="t-faint">9 · I-type</text>
+          <g class="t-mono">
+            <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">addi</text>
+            <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">slti</text>
+            <rect x="137" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="55" text-anchor="middle" class="t-mono">sltiu</text>
+            <rect x="201" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="230" y="55" text-anchor="middle" class="t-mono">xori</text>
+            <rect x="9" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="85" text-anchor="middle" class="t-mono">ori</text>
+            <rect x="73" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="85" text-anchor="middle" class="t-mono">andi</text>
+            <rect x="137" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="85" text-anchor="middle" class="t-mono">slli</text>
+            <rect x="201" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="230" y="85" text-anchor="middle" class="t-mono">srli</text>
+            <rect x="9" y="98" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="115" text-anchor="middle" class="t-mono">srai</text>
+          </g>
+        </g>
+        <g transform="translate(295,10)">
+          <rect width="270" height="130" rx="12" class="f-accent-soft"/>
+          <text x="14" y="24" class="t-accent">Integer ops · register</text><text x="256" y="24" text-anchor="end" class="t-faint">10 · R-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">add</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">sub</text>
+          <rect x="137" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="55" text-anchor="middle" class="t-mono">sll</text>
+          <rect x="201" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="230" y="55" text-anchor="middle" class="t-mono">slt</text>
+          <rect x="9" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="85" text-anchor="middle" class="t-mono">sltu</text>
+          <rect x="73" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="85" text-anchor="middle" class="t-mono">xor</text>
+          <rect x="137" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="85" text-anchor="middle" class="t-mono">srl</text>
+          <rect x="201" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="230" y="85" text-anchor="middle" class="t-mono">sra</text>
+          <rect x="9" y="98" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="115" text-anchor="middle" class="t-mono">or</text>
+          <rect x="73" y="98" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="115" text-anchor="middle" class="t-mono">and</text>
+        </g>
+        <g transform="translate(580,10)">
+          <rect width="270" height="130" rx="12" class="f-accent-soft"/>
+          <text x="14" y="24" class="t-accent">Upper immediate</text><text x="256" y="24" text-anchor="end" class="t-faint">2 · U-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">lui</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">auipc</text>
+          <text x="14" y="90" class="t-dim">A pair that builds 32-bit constants</text>
+          <text x="14" y="110" class="t-dim">and pc-relative addresses (Ch. 4)</text>
+        </g>
+        <!-- Row 2 -->
+        <g transform="translate(10,160)">
+          <rect width="270" height="130" rx="12" class="f-gold-soft"/>
+          <text x="14" y="24" class="t-gold">Unconditional jump</text><text x="256" y="24" text-anchor="end" class="t-faint">2 · J/I-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">jal</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">jalr</text>
+          <text x="14" y="90" class="t-dim">Calls · returns · indirect jumps</text>
+          <text x="14" y="110" class="t-dim">Leaves return address (pc+4) in rd</text>
+        </g>
+        <g transform="translate(295,160)">
+          <rect width="270" height="130" rx="12" class="f-gold-soft"/>
+          <text x="14" y="24" class="t-gold">Conditional branch</text><text x="256" y="24" text-anchor="end" class="t-faint">6 · B-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">beq</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">bne</text>
+          <rect x="137" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="55" text-anchor="middle" class="t-mono">blt</text>
+          <rect x="201" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="230" y="55" text-anchor="middle" class="t-mono">bge</text>
+          <rect x="9" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="85" text-anchor="middle" class="t-mono">bltu</text>
+          <rect x="73" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="85" text-anchor="middle" class="t-mono">bgeu</text>
+          <text x="14" y="115" class="t-dim">Compare two registers and branch</text>
+        </g>
+        <g transform="translate(580,160)">
+          <rect width="270" height="130" rx="12" class="f-teal-soft"/>
+          <text x="14" y="24" class="t-teal" style="font-size:14px">Load</text><text x="256" y="24" text-anchor="end" class="t-faint">5 · I-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">lb</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">lh</text>
+          <rect x="137" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="55" text-anchor="middle" class="t-mono">lw</text>
+          <rect x="9" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="85" text-anchor="middle" class="t-mono">lbu</text>
+          <rect x="73" y="68" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="85" text-anchor="middle" class="t-mono">lhu</text>
+          <text x="14" y="115" class="t-dim">u suffix: zero-ext; else sign-ext</text>
+        </g>
+        <!-- Row 3 -->
+        <g transform="translate(10,310)">
+          <rect width="270" height="130" rx="12" class="f-teal-soft"/>
+          <text x="14" y="24" class="t-teal" style="font-size:14px">Store</text><text x="256" y="24" text-anchor="end" class="t-faint">3 · S-type</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">sb</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">sh</text>
+          <rect x="137" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="166" y="55" text-anchor="middle" class="t-mono">sw</text>
+          <text x="14" y="90" class="t-dim">Writes the low 8/16/32 bits of rs2</text>
+          <text x="14" y="110" class="t-dim">to address rs1 + offset</text>
+        </g>
+        <g transform="translate(295,310)">
+          <rect width="270" height="130" rx="12" class="f-violet-soft"/>
+          <text x="14" y="24" class="t-violet" style="font-size:14px">Memory ordering</text><text x="256" y="24" text-anchor="end" class="t-faint">1</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">fence</text>
+          <text x="14" y="90" class="t-dim">fence.tso · pause are special</text>
+          <text x="14" y="110" class="t-dim">fence encodings, not counted</text>
+        </g>
+        <g transform="translate(580,310)">
+          <rect width="270" height="130" rx="12" class="f-violet-soft"/>
+          <text x="14" y="24" class="t-violet" style="font-size:14px">Env call · breakpoint</text><text x="256" y="24" text-anchor="end" class="t-faint">2</text>
+          <rect x="9" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="38" y="55" text-anchor="middle" class="t-mono">ecall</text>
+          <rect x="73" y="38" width="58" height="24" rx="6" class="f-elev"/><text x="102" y="55" text-anchor="middle" class="t-mono">ebreak</text>
+          <text x="14" y="90" class="t-dim">Traps that hand control to the env.</text>
+          <text x="14" y="110" class="t-dim">(OS · firmware · debugger)</text>
+        </g>
+        <text x="430" y="462" text-anchor="middle" class="t-dim">9 + 10 + 2 + 2 + 6 + 5 + 3 + 1 + 2 = 40</text>
+      </svg></div>
+      <figcaption><b>Figure 5-1.</b> The 40 instructions of RV32I. Indigo marks computation, gold control flow, teal memory access, and violet ordering and environment instructions. The CSR instructions (Zicsr, Chapter 16) and <code>fence.i</code> (Zifencei) are not part of the base; they belong to separate extensions.</figcaption>
+    </figure>
+
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“RV32I contains 40 unique instructions, though a simple implementation might cover the ECALL/EBREAK instructions with a single SYSTEM hardware instruction that always traps …”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#rv32" target="_blank" rel="noopener">Volume I, RV32I Base Integer Instruction Set, Version 2.1</a> — The spec's instruction listing table (RV32/64G Listings) also gives <code>FENCE.TSO</code> and <code>PAUSE</code> their own rows, but both are specific encodings of FENCE, so they are not included in the count of 40.</p></div>
+
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Group</th><th>Instructions</th><th class="number">Count</th><th>Format</th><th>Section</th></tr></thead>
+      <tbody>
+        <tr><td>Integer ops · immediate</td><td><code>addi slti sltiu xori ori andi slli srli srai</code></td><td class="number">9</td><td>I</td><td><a href="#computational">Integer computation</a></td></tr>
+        <tr><td>Integer ops · register</td><td><code>add sub sll slt sltu xor srl sra or and</code></td><td class="number">10</td><td>R</td><td><a href="#computational">Integer computation</a></td></tr>
+        <tr><td>Upper immediate</td><td><code>lui auipc</code></td><td class="number">2</td><td>U</td><td><a href="encoding.html">Chapter 4</a></td></tr>
+        <tr><td>Unconditional jump</td><td><code>jal jalr</code></td><td class="number">2</td><td>J · I</td><td><a href="#control">Control flow</a></td></tr>
+        <tr><td>Conditional branch</td><td><code>beq bne blt bge bltu bgeu</code></td><td class="number">6</td><td>B</td><td><a href="#control">Control flow</a></td></tr>
+        <tr><td>Load</td><td><code>lb lh lw lbu lhu</code></td><td class="number">5</td><td>I</td><td><a href="#memory">Loads and stores</a></td></tr>
+        <tr><td>Store</td><td><code>sb sh sw</code></td><td class="number">3</td><td>S</td><td><a href="#memory">Loads and stores</a></td></tr>
+        <tr><td>Memory ordering</td><td><code>fence</code></td><td class="number">1</td><td>I</td><td><a href="#fence-system">FENCE·ECALL</a></td></tr>
+        <tr><td>Env call · breakpoint</td><td><code>ecall ebreak</code></td><td class="number">2</td><td>I</td><td><a href="#fence-system">FENCE·ECALL</a></td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout history"><strong>RV32I Version 2.1</strong><p>RV32I was ratified as version 2.1 in 2019, and the meaning of its instructions has not changed since. Around that time, the CSR instructions, counters, and <code>fence.i</code> that used to live in the base were split off into the separate Zicsr, Zicntr, and Zifencei extensions. That is why today's RV32I truly is a minimal set containing only "integer computation, memory access, and control flow."</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="computational">
+    <h2>Integer Computation: Immediate and Register</h2>
+    <p>The 19 computational instructions split into two twin groups. <b>Register-immediate</b> instructions (I-type) take rs1 and a 12-bit immediate as operands; <b>register-register</b> instructions (R-type) take rs1 and rs2. The result always goes to rd, and memory is never touched. That is because RISC-V is a <span class="term">load-store architecture</span>, in which only load and store instructions read and write memory.</p>
+
+    <figure class="diagram r5-alu-figure">
+      <div class="segmented" id="r5-alu-mode"><button data-value="r" class="on">add (R-type)</button><button data-value="i">addi (I-type)</button></div>
+      <div class="scroll-x"><svg viewBox="0 0 860 300" id="r5-alu-svg" data-mode="r" role="img" aria-label="Datapath that selects the ALU's second input from either rs2 or the immediate">
+        <defs>
+          <marker id="r5-alu-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+          <path id="r5-alu-rs1-path" d="M210 100 H468"/>
+          <path id="r5-alu-out-path" d="M560 155 H648"/>
+        </defs>
+        <text x="20" y="28" class="t-mono" id="r5-alu-instruction">add  a0, a1, a2</text>
+        <!-- Register file -->
+        <rect x="40" y="50" width="170" height="150" rx="12" class="f-accent-soft"/>
+        <text x="125" y="78" text-anchor="middle" class="t t-bold">Register file</text>
+        <text x="125" y="104" text-anchor="middle" class="t-dim">rs1 → a1</text>
+        <text x="125" y="168" text-anchor="middle" class="t-dim r5-alu-dimmable r5-rs2-part">rs2 → a2</text>
+        <!-- Immediate generation -->
+        <g class="r5-alu-dimmable r5-imm-part">
+          <rect x="40" y="220" width="170" height="60" rx="12" class="f-gold-soft"/>
+          <text x="125" y="245" text-anchor="middle" class="t t-bold">Immediate gen</text>
+          <text x="125" y="266" text-anchor="middle" class="t-faint">sign-extend imm[11:0]</text>
+          <path d="M210 250 H300 V215 H328" class="s-gold flow-dash" marker-end="url(#r5-alu-arrow)"/>
+          <text x="255" y="242" text-anchor="middle" class="t-gold" style="font-size:12px">I-type</text>
+        </g>
+        <!-- Paths -->
+        <use href="#r5-alu-rs1-path" class="s-accent flow-dash" marker-end="url(#r5-alu-arrow)"/>
+        <text x="300" y="92" text-anchor="middle" class="t-faint">rs1 value</text>
+        <g class="r5-alu-dimmable r5-rs2-part">
+          <path d="M210 165 H328" class="s-accent flow-dash" marker-end="url(#r5-alu-arrow)"/>
+          <text x="270" y="157" text-anchor="middle" class="t-accent" style="font-size:12px">R-type: rs2 value</text>
+        </g>
+        <!-- Multiplexer -->
+        <polygon points="330,140 372,156 372,224 330,240" class="f-surface"/>
+        <text x="351" y="194" text-anchor="middle" class="t-faint" style="font-size:11px">mux</text>
+        <path d="M372 190 H468" class="s-accent flow-dash" marker-end="url(#r5-alu-arrow)"/>
+        <!-- ALU -->
+        <polygon points="470,66 560,108 560,202 470,244 470,170 492,155 470,140" class="f-violet-soft"/>
+        <text x="526" y="160" text-anchor="middle" class="t t-bold">ALU</text>
+        <text x="515" y="270" text-anchor="middle" class="t-dim" id="r5-alu-operation">funct3=000 · funct7=0000000 → add</text>
+        <!-- Result -->
+        <use href="#r5-alu-out-path" class="s-accent flow-dash" marker-end="url(#r5-alu-arrow)"/>
+        <rect x="650" y="118" width="190" height="74" rx="12" class="f-ok-soft"/>
+        <text x="745" y="146" text-anchor="middle" class="t t-bold">rd ← result</text>
+        <text x="745" y="172" text-anchor="middle" class="t-mono" id="r5-alu-result">a0 = a1 + a2</text>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.8s" begin="-0.6s" repeatCount="indefinite"><mpath href="#r5-alu-rs1-path"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.2s" begin="-0.3s" repeatCount="indefinite"><mpath href="#r5-alu-out-path"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 5-2.</b> The same ALU handles both groups. The only difference is whether the second operand is the value of rs2 or a sign-extended 12-bit immediate. Toggle between <code>add</code> and <code>addi</code> with the buttons above and the unused path fades out. This also shows why there is no <code>subi</code> on the immediate side: you can simply add a negative immediate, as in <code>addi rd, rs1, -5</code>.</figcaption>
+    </figure>
+
+    <h3>Register-Immediate Instructions</h3>
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Operation</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>addi</td><td>rd ← rs1 + sext(imm)</td><td>Ignores overflow and keeps only the low 32 bits. The basis of <code>mv</code>, <code>nop</code>, and <code>li</code> (small values)</td></tr>
+        <tr><td>slti</td><td>rd ← (rs1 &lt; sext(imm)) ? 1 : 0</td><td>Signed comparison</td></tr>
+        <tr><td>sltiu</td><td>rd ← (rs1 &lt;<sub>u</sub> sext(imm)) ? 1 : 0</td><td>The immediate is <b>sign-extended first</b>, then compared as unsigned. <code>sltiu rd, rs, 1</code> = <code>seqz</code></td></tr>
+        <tr><td>andi · ori · xori</td><td>rd ← rs1 op sext(imm)</td><td><code>xori rd, rs, -1</code> = bitwise NOT (<code>not</code>)</td></tr>
+        <tr><td>slli · srli · srai</td><td>rd ← rs1 shifted by shamt</td><td>shamt is imm[4:0]. <code>srai</code> is distinguished by inst[30]=1</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>sltiu</code> looks odd at first. Because it sign-extends the immediate and then compares as unsigned numbers, <code>sltiu rd, rs, -1</code> means "is rs less than 0xffffffff?" This rule lets a single instruction compare against both ends of the immediate range — values near 0 and values near 2<sup>32</sup>. The most useful case is <code>sltiu rd, rs, 1</code>. The only unsigned number less than 1 is 0, so this computes "is rs zero?" in one instruction.</p>
+
+    <h3>Shifts</h3>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 760 270" role="img" aria-label="Logical left, logical right, and arithmetic right shifts, drawn reduced to 8 bits">
+        <!-- Original value -->
+        <text x="20" y="54" class="t t-bold">Original rs1</text>
+        <g transform="translate(240,32)">
+          <rect x="0" width="44" height="32" rx="5" class="f-violet-soft"/><text x="22" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="46" width="44" height="32" rx="5" class="f-surface"/><text x="68" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="92" width="44" height="32" rx="5" class="f-surface"/><text x="114" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="138" width="44" height="32" rx="5" class="f-surface"/><text x="160" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="184" width="44" height="32" rx="5" class="f-surface"/><text x="206" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="230" width="44" height="32" rx="5" class="f-surface"/><text x="252" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="276" width="44" height="32" rx="5" class="f-surface"/><text x="298" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="322" width="44" height="32" rx="5" class="f-surface"/><text x="344" y="22" text-anchor="middle" class="t-mono">0</text>
+        </g>
+        <text x="625" y="54" class="t-faint" style="font-size:12px">MSB = sign bit</text>
+        <!-- sll -->
+        <text x="20" y="114" class="t t-bold">sll · slli by 2</text>
+        <g transform="translate(240,92)">
+          <rect x="0" width="44" height="32" rx="5" class="f-surface"/><text x="22" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="46" width="44" height="32" rx="5" class="f-surface"/><text x="68" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="92" width="44" height="32" rx="5" class="f-surface"/><text x="114" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="138" width="44" height="32" rx="5" class="f-surface"/><text x="160" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="184" width="44" height="32" rx="5" class="f-surface"/><text x="206" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="230" width="44" height="32" rx="5" class="f-surface"/><text x="252" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="276" width="44" height="32" rx="5" class="f-gold-soft"/><text x="298" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="322" width="44" height="32" rx="5" class="f-gold-soft"/><text x="344" y="22" text-anchor="middle" class="t-mono">0</text>
+        </g>
+        <text x="625" y="114" class="t-dim" style="font-size:12px">0s in from right</text>
+        <!-- srl -->
+        <text x="20" y="174" class="t t-bold">srl · srli by 2</text>
+        <g transform="translate(240,152)">
+          <rect x="0" width="44" height="32" rx="5" class="f-gold-soft"/><text x="22" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="46" width="44" height="32" rx="5" class="f-gold-soft"/><text x="68" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="92" width="44" height="32" rx="5" class="f-surface"/><text x="114" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="138" width="44" height="32" rx="5" class="f-surface"/><text x="160" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="184" width="44" height="32" rx="5" class="f-surface"/><text x="206" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="230" width="44" height="32" rx="5" class="f-surface"/><text x="252" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="276" width="44" height="32" rx="5" class="f-surface"/><text x="298" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="322" width="44" height="32" rx="5" class="f-surface"/><text x="344" y="22" text-anchor="middle" class="t-mono">0</text>
+        </g>
+        <text x="625" y="174" class="t-dim" style="font-size:12px">0s in from left</text>
+        <!-- sra -->
+        <text x="20" y="234" class="t t-bold">sra · srai by 2</text>
+        <g transform="translate(240,212)">
+          <rect x="0" width="44" height="32" rx="5" class="f-violet-soft"/><text x="22" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="46" width="44" height="32" rx="5" class="f-violet-soft"/><text x="68" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="92" width="44" height="32" rx="5" class="f-violet-soft"/><text x="114" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="138" width="44" height="32" rx="5" class="f-surface"/><text x="160" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="184" width="44" height="32" rx="5" class="f-surface"/><text x="206" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="230" width="44" height="32" rx="5" class="f-surface"/><text x="252" y="22" text-anchor="middle" class="t-mono">1</text>
+          <rect x="276" width="44" height="32" rx="5" class="f-surface"/><text x="298" y="22" text-anchor="middle" class="t-mono">0</text>
+          <rect x="322" width="44" height="32" rx="5" class="f-surface"/><text x="344" y="22" text-anchor="middle" class="t-mono">0</text>
+        </g>
+        <text x="625" y="234" class="t-dim" style="font-size:12px">sign bit copied</text>
+      </svg></div>
+      <figcaption><b>Figure 5-3.</b> The three shifts, drawn reduced to 8 bits (the real registers are 32 bits). Gold cells are the newly shifted-in 0s; violet cells are copies of the sign bit. An arithmetic left shift would give the same result as a logical one, so there is no separate instruction for it. Register shifts (<code>sll srl sra</code>) use only the low 5 bits of rs2 as the shift amount.</figcaption>
+    </figure>
+
+    <h3>Register-Register Instructions and NOP</h3>
+    <p>The ten R-type instructions nearly mirror the immediate group. The only difference is the presence of <code>sub</code> (the immediate side does not need a <code>subi</code>, since you can add a negative number). <code>add</code> and <code>sub</code>, as well as <code>srl</code> and <code>sra</code>, share the same funct3 and differ only in the single bit inst[30]. <code>slt</code>/<code>sltu</code> leave a comparison result of 0 or 1 in a register, so conditions can be handled as values without a flags register. <code>sltu rd, x0, rs2</code> computes "is rs2 nonzero?" (<code>snez</code>).</p>
+    <p>An instruction that does nothing is also needed — for alignment padding, for timing adjustments, as a placeholder to patch later, and so on. RISC-V does not define a dedicated instruction for this; it designates <code>addi x0, x0, 0</code> (machine code <code>0x00000013</code>). Since a value written to x0 is discarded, no architectural state changes.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“NOP is encoded as ADDI x0, x0, 0.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-3-nop-instruction" target="_blank" rel="noopener">RV32I, NOP Instruction</a> — The spec's commentary gives the reasons for choosing ADDI: it reads only one register and so uses the fewest resources, and the adder is the most common unit in any implementation and can even be executed in the address-generation unit.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="overflow">
+    <h2>Overflow Is Checked in Software</h2>
+    <p>x86 and Arm set carry and overflow flags based on the result of an addition. RISC-V has no such flags. <code>add</code> keeps only the low 32 bits of the result and silently discards the fact that it overflowed. Flags effectively give every arithmetic instruction an extra "hidden output," which makes register renaming and dependency tracking harder in an out-of-order core. Instead, RISC-V recommends <b>checking with branch instructions only when needed</b>.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 370" role="img" aria-label="A 4-bit number wheel showing the boundaries of unsigned carry and signed overflow">
+        <circle cx="210" cy="185" r="118" fill="none" stroke="var(--border)" stroke-width="10"/>
+        <circle cx="210.0" cy="67.0" r="15" class="f-teal-soft"/><text x="210.0" y="71.0" text-anchor="middle" class="t-mono" style="font-size:10px">0000</text>
+        <text x="210.0" y="109.0" text-anchor="middle" class="t-teal" style="font-size:12px">0</text>
+        <text x="210.0" y="37.0" text-anchor="middle" class="t-violet" style="font-size:12px">0</text>
+        <circle cx="255.2" cy="76.0" r="15" class="f-teal-soft"/><text x="255.2" y="80.0" text-anchor="middle" class="t-mono" style="font-size:10px">0001</text>
+        <text x="240.6" y="115.1" text-anchor="middle" class="t-teal" style="font-size:12px">1</text>
+        <text x="268.2" y="48.6" text-anchor="middle" class="t-violet" style="font-size:12px">+1</text>
+        <circle cx="293.4" cy="101.6" r="15" class="f-teal-soft"/><text x="293.4" y="105.6" text-anchor="middle" class="t-mono" style="font-size:10px">0010</text>
+        <text x="266.6" y="132.4" text-anchor="middle" class="t-teal" style="font-size:12px">2</text>
+        <text x="317.5" y="81.5" text-anchor="middle" class="t-violet" style="font-size:12px">+2</text>
+        <circle cx="319.0" cy="139.8" r="15" class="f-teal-soft"/><text x="319.0" y="143.8" text-anchor="middle" class="t-mono" style="font-size:10px">0011</text>
+        <text x="283.9" y="158.4" text-anchor="middle" class="t-teal" style="font-size:12px">3</text>
+        <text x="350.4" y="130.8" text-anchor="middle" class="t-violet" style="font-size:12px">+3</text>
+        <circle cx="328.0" cy="185.0" r="15" class="f-teal-soft"/><text x="328.0" y="189.0" text-anchor="middle" class="t-mono" style="font-size:10px">0100</text>
+        <text x="290.0" y="189.0" text-anchor="middle" class="t-teal" style="font-size:12px">4</text>
+        <text x="362.0" y="189.0" text-anchor="middle" class="t-violet" style="font-size:12px">+4</text>
+        <circle cx="319.0" cy="230.2" r="15" class="f-teal-soft"/><text x="319.0" y="234.2" text-anchor="middle" class="t-mono" style="font-size:10px">0101</text>
+        <text x="283.9" y="219.6" text-anchor="middle" class="t-teal" style="font-size:12px">5</text>
+        <text x="350.4" y="247.2" text-anchor="middle" class="t-violet" style="font-size:12px">+5</text>
+        <circle cx="293.4" cy="268.4" r="15" class="f-teal-soft"/><text x="293.4" y="272.4" text-anchor="middle" class="t-mono" style="font-size:10px">0110</text>
+        <text x="266.6" y="245.6" text-anchor="middle" class="t-teal" style="font-size:12px">6</text>
+        <text x="317.5" y="296.5" text-anchor="middle" class="t-violet" style="font-size:12px">+6</text>
+        <circle cx="255.2" cy="294.0" r="15" class="f-teal-soft"/><text x="255.2" y="298.0" text-anchor="middle" class="t-mono" style="font-size:10px">0111</text>
+        <text x="240.6" y="262.9" text-anchor="middle" class="t-teal" style="font-size:12px">7</text>
+        <text x="268.2" y="329.4" text-anchor="middle" class="t-violet" style="font-size:12px">+7</text>
+        <circle cx="210.0" cy="303.0" r="15" class="f-violet-soft"/><text x="210.0" y="307.0" text-anchor="middle" class="t-mono" style="font-size:10px">1000</text>
+        <text x="210.0" y="269.0" text-anchor="middle" class="t-teal" style="font-size:12px">8</text>
+        <text x="210.0" y="341.0" text-anchor="middle" class="t-violet" style="font-size:12px">-8</text>
+        <circle cx="164.8" cy="294.0" r="15" class="f-violet-soft"/><text x="164.8" y="298.0" text-anchor="middle" class="t-mono" style="font-size:10px">1001</text>
+        <text x="179.4" y="262.9" text-anchor="middle" class="t-teal" style="font-size:12px">9</text>
+        <text x="151.8" y="329.4" text-anchor="middle" class="t-violet" style="font-size:12px">-7</text>
+        <circle cx="126.6" cy="268.4" r="15" class="f-violet-soft"/><text x="126.6" y="272.4" text-anchor="middle" class="t-mono" style="font-size:10px">1010</text>
+        <text x="153.4" y="245.6" text-anchor="middle" class="t-teal" style="font-size:12px">10</text>
+        <text x="102.5" y="296.5" text-anchor="middle" class="t-violet" style="font-size:12px">-6</text>
+        <circle cx="101.0" cy="230.2" r="15" class="f-violet-soft"/><text x="101.0" y="234.2" text-anchor="middle" class="t-mono" style="font-size:10px">1011</text>
+        <text x="136.1" y="219.6" text-anchor="middle" class="t-teal" style="font-size:12px">11</text>
+        <text x="69.6" y="247.2" text-anchor="middle" class="t-violet" style="font-size:12px">-5</text>
+        <circle cx="92.0" cy="185.0" r="15" class="f-violet-soft"/><text x="92.0" y="189.0" text-anchor="middle" class="t-mono" style="font-size:10px">1100</text>
+        <text x="130.0" y="189.0" text-anchor="middle" class="t-teal" style="font-size:12px">12</text>
+        <text x="58.0" y="189.0" text-anchor="middle" class="t-violet" style="font-size:12px">-4</text>
+        <circle cx="101.0" cy="139.8" r="15" class="f-violet-soft"/><text x="101.0" y="143.8" text-anchor="middle" class="t-mono" style="font-size:10px">1101</text>
+        <text x="136.1" y="158.4" text-anchor="middle" class="t-teal" style="font-size:12px">13</text>
+        <text x="69.6" y="130.8" text-anchor="middle" class="t-violet" style="font-size:12px">-3</text>
+        <circle cx="126.6" cy="101.6" r="15" class="f-violet-soft"/><text x="126.6" y="105.6" text-anchor="middle" class="t-mono" style="font-size:10px">1110</text>
+        <text x="153.4" y="132.4" text-anchor="middle" class="t-teal" style="font-size:12px">14</text>
+        <text x="102.5" y="81.5" text-anchor="middle" class="t-violet" style="font-size:12px">-2</text>
+        <circle cx="164.8" cy="76.0" r="15" class="f-violet-soft"/><text x="164.8" y="80.0" text-anchor="middle" class="t-mono" style="font-size:10px">1111</text>
+        <text x="179.4" y="115.1" text-anchor="middle" class="t-teal" style="font-size:12px">15</text>
+        <text x="151.8" y="48.6" text-anchor="middle" class="t-violet" style="font-size:12px">-1</text>
+        <line x1="202.2" y1="145.8" x2="176.8" y2="18.3" class="s-bad" stroke-width="3"/>
+        <line x1="217.8" y1="224.2" x2="243.2" y2="351.7" class="s-gold" stroke-width="3"/>
+        <!-- Explanation -->
+        <g transform="translate(430,30)">
+          <text x="0" y="0" class="t t-bold">Same bits, two readings</text>
+          <text x="0" y="24" class="t-teal">Inner numbers: unsigned (0 … 15)</text>
+          <text x="0" y="46" class="t-violet">Outer numbers: signed (−8 … +7)</text>
+          <rect x="0" y="70" width="410" height="104" rx="10" class="f-bad-soft"/>
+          <text x="14" y="94" class="t-bad">Red line = unsigned carry</text>
+          <text x="14" y="118" class="t-mono">1111 + 0010 = 0001  (15 + 2 → 1)</text>
+          <text x="14" y="140" class="t-dim">Wrapping makes the sum smaller than an operand</text>
+          <text x="14" y="160" class="t-dim">→ checked with a single bltu</text>
+          <rect x="0" y="192" width="410" height="104" rx="10" class="f-gold-soft"/>
+          <text x="14" y="216" class="t-gold">Gold line = signed overflow</text>
+          <text x="14" y="240" class="t-mono">0111 + 0001 = 1000  (+7 + 1 → −8)</text>
+          <text x="14" y="262" class="t-dim">pos + pos gives neg; neg + neg gives pos</text>
+          <text x="14" y="282" class="t-dim">→ checked with two compares and a branch</text>
+        </g>
+      </svg></div>
+      <figcaption><b>Figure 5-4.</b> A number wheel reduced to 4 bits. Addition means moving clockwise around the wheel. Under the unsigned reading, the result is wrong when you cross the red line (1111→0000); under the signed reading, when you cross the gold line (0111→1000). The same holds for 32 bits; the boundaries simply become 0xffffffff→0 and 0x7fffffff→0x80000000.</figcaption>
+    </figure>
+
+    <p>The spec gives the checking sequences for three cases verbatim. Unsigned addition needs just one branch, using the property that "if the sum is less than one of the operands, it overflowed." Signed addition where the sign of one operand is known in advance (for example, a positive immediate) also needs just one branch. General signed addition adds three instructions, using the property that overflow occurred if "is rs2 negative?" and "is the sum less than rs1?" disagree.</p>
+    <div class="codebox" data-title="Overflow-check sequences from the spec" id="r5-overflow-code"></div>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“We did not include special instruction-set support for overflow checks on integer arithmetic operations in the base instruction set, as many overflow checks can be cheaply implemented using RISC-V branches.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-integer-computational-instructions" target="_blank" rel="noopener">RV32I, Integer Computational Instructions</a> — For languages that require overflow checks (Rust debug builds, some runtimes), the compiler inserts these sequences.</p></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>What to check</th><th>Extra instructions</th><th>Principle</th></tr></thead>
+      <tbody>
+        <tr><td>Carry in unsigned addition</td><td class="number">1</td><td>sum &lt;<sub>u</sub> operand ⇔ wrapped around</td></tr>
+        <tr><td>Signed addition, one sign known</td><td class="number">1</td><td>Adding a positive number made the sum smaller ⇒ overflow</td></tr>
+        <tr><td>Signed addition, general</td><td class="number">3</td><td>Overflow if (rs2 &lt; 0) ≠ (sum &lt; rs1)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>Try this</strong><p>Pick the <b>Overflow</b> example in the mini IDE at the end of this chapter. It checks 0x7fffffff + 1 with the four instructions above, and catches the carry of 0xffffffff + 2 with <code>bltu</code>.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="control">
+    <h2>Control Flow: Jumps and Branches</h2>
+    <h3>jal and jalr</h3>
+    <p><code>jal rd, offset</code> jumps to pc plus a 20-bit signed offset (in units of 2 bytes) and <b>leaves the address of the next instruction, pc+4, in rd</b>. The offset range is ±1 MiB. Giving x0 as rd turns it into a plain jump that discards the return address, which the assembler displays as the pseudoinstruction <code>j</code>. The calling convention uses <code>ra</code> (x1) as the return-address register and <code>t0</code> (x5) as the alternate link register.</p>
+    <p><code>jalr rd, offset(rs1)</code> is I-type. Its target address is <code>(rs1 + sext(imm)) &amp; ~1</code>, that is, the sum with its lowest bit cleared to 0. Because it goes to an address held in a register, it is used for function returns (<code>ret</code> = <code>jalr x0, 0(ra)</code>) and for indirect jumps such as function pointers and switch tables. Paired with <code>auipc</code>, it can jump anywhere within ±2 GiB of pc.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 300" role="img" aria-label="Calling a function with jal and returning with ret">
+        <defs>
+          <path id="r5-call-path" d="M342 122 C420 50 450 50 510 92"/>
+          <path id="r5-return-path" d="M510 122 C450 196 420 196 342 152"/>
+          <marker id="r5-call-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent-2)"/></marker>
+          <marker id="r5-return-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+        </defs>
+        <!-- Caller -->
+        <rect x="30" y="40" width="320" height="190" rx="12" class="f-elev"/>
+        <text x="46" y="64" class="t-accent">main</text>
+        <text x="46" y="96" class="t-faint">0x0008</text><text x="112" y="96" class="t-mono">li   a0, 21</text>
+        <rect x="38" y="108" width="304" height="24" rx="6" class="f-gold-soft"/>
+        <text x="46" y="126" class="t-faint">0x000c</text><text x="112" y="126" class="t-mono">jal  ra, double</text>
+        <rect x="38" y="138" width="304" height="24" rx="6" class="f-ok-soft"/>
+        <text x="46" y="156" class="t-faint">0x0010</text><text x="112" y="156" class="t-mono">mv   s0, a0</text>
+        <text x="46" y="186" class="t-faint">0x0014</text><text x="112" y="186" class="t-mono">…</text>
+        <!-- Callee -->
+        <rect x="510" y="40" width="320" height="190" rx="12" class="f-elev"/>
+        <text x="526" y="64" class="t-accent">double:</text>
+        <rect x="518" y="78" width="304" height="24" rx="6" class="f-gold-soft"/>
+        <text x="526" y="96" class="t-faint">0x0040</text><text x="592" y="96" class="t-mono">add  a0, a0, a0</text>
+        <rect x="518" y="108" width="304" height="24" rx="6" class="f-ok-soft"/>
+        <text x="526" y="126" class="t-faint">0x0044</text><text x="592" y="126" class="t-mono">ret</text>
+        <text x="526" y="156" class="t-faint">ret = jalr zero, 0(ra)</text>
+        <!-- Flow -->
+        <use href="#r5-call-path" class="s-gold flow-dash" marker-end="url(#r5-call-arrow)"/>
+        <use href="#r5-return-path" class="s-ok flow-dash" marker-end="url(#r5-return-arrow)"/>
+        <circle r="6" fill="var(--accent-2)"><animateMotion dur="2s" begin="-0.5s" repeatCount="indefinite"><mpath href="#r5-call-path"/></animateMotion></circle>
+        <circle r="6" fill="var(--ok)"><animateMotion dur="2s" begin="-1.5s" repeatCount="indefinite"><mpath href="#r5-return-path"/></animateMotion></circle>
+        <text x="430" y="40" text-anchor="middle" class="t-gold" style="font-size:13px">jal: ra ← 0x0010</text>
+        <text x="430" y="210" text-anchor="middle" class="t-ok" style="font-size:13px">ret: pc ← ra</text>
+        <rect x="345" y="240" width="170" height="40" rx="10" class="f-accent-soft"/>
+        <text x="430" y="265" text-anchor="middle" class="t-mono">ra = 0x00000010</text>
+      </svg></div>
+      <figcaption><b>Figure 5-5.</b> Function call and return. <code>jal</code> writes the address of the very next instruction (0x0010) into <code>ra</code> as it jumps, and the <code>ret</code> at the end of the function returns using that value. Unlike x86's <code>call</code>, the call instruction itself never touches the stack. Whether <code>ra</code> is saved on the stack is decided by the calling convention (Chapter 7).</figcaption>
+    </figure>
+
+    <h3>Return-Address Stack Hints</h3>
+    <p>High-performance cores include a predictor called a <span class="term">return-address stack</span><span class="english">(RAS)</span> to guess the destination of a <code>ret</code> ahead of time. The problem is that the hardware has no way of knowing which <code>jalr</code> is a "call" and which is a "return." The spec therefore defines hints based on whether rd and rs1 are link registers (x1 or x5). When compilers honor this convention, predictions are accurate.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>rd is x1/x5</th><th>rs1 is x1/x5</th><th>rd = rs1</th><th>RAS action</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>No</td><td>No</td><td>—</td><td>None</td><td><code>jr t1</code> indirect jump</td></tr>
+        <tr><td>No</td><td>Yes</td><td>—</td><td><b>Pop</b></td><td><code>ret</code> = <code>jalr x0, 0(ra)</code></td></tr>
+        <tr><td>Yes</td><td>No</td><td>—</td><td><b>Push</b></td><td><code>jalr ra, 0(t1)</code> call through function pointer</td></tr>
+        <tr><td>Yes</td><td>Yes</td><td>No</td><td>Pop, then push</td><td>Coroutine switch (<code>jalr ra, 0(t0)</code>)</td></tr>
+        <tr><td>Yes</td><td>Yes</td><td>Yes</td><td>Push</td><td><code>auipc ra, …</code> + <code>jalr ra, …(ra)</code> far call</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>jal</code> is also treated as a push hint when rd is x1 or x5. These hints affect only performance, never results. Code that breaks the rules still runs correctly; it just runs slower because predictions miss.</p>
+
+    <h3>Six Conditional Branches</h3>
+    <p>A branch instruction compares two registers directly and, if the condition holds, adds a 12-bit offset (in units of 2 bytes) to pc. The range is ±4 KiB. Because comparison and branching are combined in one instruction, no flags are needed, and three pairs — equality (<code>beq</code>/<code>bne</code>), signed magnitude (<code>blt</code>/<code>bge</code>), and unsigned magnitude (<code>bltu</code>/<code>bgeu</code>) — can express every comparison. "Greater than" and "less than or equal" only require swapping the operands, so <code>bgt</code>/<code>ble</code> are pseudoinstructions.</p>
+
+    <div class="sim" id="r5-branch-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Branch Evaluator: Signed vs. Unsigned Comparison</h3></div>
+      <div class="sim-view"><canvas id="r5-branch-canvas" aria-label="Two register values plotted on a signed number line and an unsigned number line"></canvas></div>
+      <div class="sim-pad" style="padding:0">
+        <div class="table-wrap" style="margin:0;border:0;border-radius:0;border-top:1px solid var(--border)"><table class="r5-branch-table compact">
+          <thead><tr><th>Instruction</th><th>Condition (current values)</th><th>Result</th></tr></thead>
+          <tbody id="r5-branch-rows"></tbody>
+        </table></div>
+      </div>
+      <div class="sim-controls">
+        <label class="control"><span>rs1 (t0) <output id="r5-branch-first-output"></output></span><input type="range" id="r5-branch-first" min="0" max="28" value="13"></label>
+        <label class="control"><span>rs2 (t1) <output id="r5-branch-second-output"></output></span><input type="range" id="r5-branch-second" min="0" max="28" value="15"></label>
+        <div class="control"><span>Presets</span><div class="button-row">
+          <button class="button" data-first="13" data-second="15">−1 vs 1</button>
+          <button class="button" data-first="19" data-second="19">5 vs 5</button>
+          <button class="button" data-first="28" data-second="0">max vs min</button>
+          <button class="button" data-first="2" data-second="4">−1000 vs −10</button>
+        </div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">t0 (hex)</span><span class="value" id="r5-branch-first-hex">—</span></div>
+        <div class="stat"><span class="key">t1 (hex)</span><span class="value" id="r5-branch-second-hex">—</span></div>
+        <div class="stat"><span class="key">Branches taken</span><span class="value" id="r5-branch-count">—</span></div>
+      </div>
+      <div class="sim-note">Try <b>−1 vs 1</b>. On the signed number line, −1 lies to the left of 1, so <code>blt</code> is taken; but on the unsigned number line, 0xffffffff flies off to the far right end, so <code>bltu</code> is not taken. The same bit pattern means different things depending on which instruction compares it.</div>
+    </div>
+
+    <h3>Target Address Alignment</h3>
+    <p>In RV32I without the C extension, instructions must lie on 4-byte boundaries (IALIGN=32). If the target of a jump or a <b>taken</b> branch is not a multiple of 4, an <span class="term">instruction-address-misaligned exception</span> occurs, and the exception is reported on the jump or branch instruction itself, not on the target. A branch that is not taken raises no exception even if its target is misaligned. Offsets are in 2-byte units to accommodate the 16-bit instructions of the C extension (Chapter 13). With the C extension, IALIGN=16, and jumps to 2-byte boundaries become possible.</p>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“Plain unconditional jumps (assembler pseudoinstruction J) are encoded as a JAL with rd=x0.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-1-unconditional-jumps" target="_blank" rel="noopener">RV32I, Unconditional Jumps</a> — The same section gives JAL's range as "±1 MiB," and the conditional-branch section gives the branch range as "±4 KiB."</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="memory">
+    <h2>Loads and Stores</h2>
+    <p>A memory address is always formed in exactly one way: <b>rs1 + a sign-extended 12-bit offset</b>. There are no complex addressing modes such as index registers or auto-increment. If you need them, compute the address beforehand with <code>add</code>. This way, address calculation always takes just one adder, and each instruction writes at most one register, which keeps the pipeline simple.</p>
+
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 900 300" role="img" aria-label="Datapath of an lb instruction: add the base address and offset, read a byte from memory, sign-extend it, and write it to rd">
+        <defs>
+          <marker id="r5-load-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--teal)"/></marker>
+          <path id="r5-load-base-path" d="M170 68 C205 68 210 100 220 118"/>
+          <path id="r5-load-offset-path" d="M170 208 C205 208 210 176 220 158"/>
+          <path id="r5-load-address-path" d="M266 138 H298"/>
+          <path id="r5-load-memory-path" d="M440 138 H488"/>
+          <path id="r5-load-data-path" d="M640 138 H678"/>
+          <path id="r5-load-result-path" d="M790 138 H818"/>
+        </defs>
+        <text x="20" y="24" class="t-mono">lb  t2, 3(a0)</text>
+        <rect x="20" y="40" width="150" height="56" rx="10" class="f-teal-soft"/>
+        <text x="95" y="62" text-anchor="middle" class="t-dim">base rs1 (a0)</text>
+        <text x="95" y="84" text-anchor="middle" class="t-mono">0x00002000</text>
+        <rect x="20" y="180" width="150" height="56" rx="10" class="f-gold-soft"/>
+        <text x="95" y="202" text-anchor="middle" class="t-dim">imm offset</text>
+        <text x="95" y="224" text-anchor="middle" class="t-mono">+3</text>
+        <circle cx="240" cy="138" r="26" class="f-surface"/>
+        <text x="240" y="145" text-anchor="middle" class="t t-bold" style="font-size:20px">+</text>
+        <rect x="300" y="112" width="140" height="52" rx="10" class="f-accent-soft"/>
+        <text x="370" y="132" text-anchor="middle" class="t-dim">effective address</text>
+        <text x="370" y="153" text-anchor="middle" class="t-mono">0x00002003</text>
+        <!-- Memory -->
+        <rect x="490" y="20" width="150" height="250" rx="12" class="f-elev"/>
+        <text x="565" y="42" text-anchor="middle" class="t t-bold">Memory</text>
+        <text x="502" y="69" class="t-faint">0x2000</text><text x="612" y="69" text-anchor="middle" class="t-mono">12</text>
+        <text x="502" y="95" class="t-faint">0x2001</text><text x="612" y="95" text-anchor="middle" class="t-mono">34</text>
+        <text x="502" y="121" class="t-faint">0x2002</text><text x="612" y="121" text-anchor="middle" class="t-mono">56</text>
+        <rect x="496" y="127" width="138" height="24" rx="6" class="f-gold-soft pulse"/>
+        <text x="502" y="144" class="t-faint">0x2003</text><text x="612" y="144" text-anchor="middle" class="t-mono t-bold">9c</text>
+        <text x="502" y="173" class="t-faint">0x2004</text><text x="612" y="173" text-anchor="middle" class="t-mono">00</text>
+        <text x="502" y="199" class="t-faint">0x2005</text><text x="612" y="199" text-anchor="middle" class="t-mono">ff</text>
+        <text x="502" y="225" class="t-faint">0x2006</text><text x="612" y="225" text-anchor="middle" class="t-mono">7f</text>
+        <text x="502" y="251" class="t-faint">0x2007</text><text x="612" y="251" text-anchor="middle" class="t-mono">80</text>
+        <!-- Extension and rd -->
+        <rect x="680" y="100" width="110" height="76" rx="10" class="f-violet-soft"/>
+        <text x="735" y="124" text-anchor="middle" class="t t-bold">Extend</text>
+        <text x="735" y="145" text-anchor="middle" class="t-dim">lb: sign</text>
+        <text x="735" y="164" text-anchor="middle" class="t-dim">lbu: 0</text>
+        <rect x="820" y="110" width="66" height="56" rx="10" class="f-ok-soft"/>
+        <text x="853" y="143" text-anchor="middle" class="t t-bold">rd</text>
+        <text x="770" y="214" text-anchor="middle" class="t-mono">lb  → 0xffffff9c (−100)</text>
+        <text x="770" y="238" text-anchor="middle" class="t-mono">lbu → 0x0000009c (156)</text>
+        <!-- Flow -->
+        <use href="#r5-load-base-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <use href="#r5-load-offset-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <use href="#r5-load-address-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <use href="#r5-load-memory-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <use href="#r5-load-data-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <use href="#r5-load-result-path" class="s-line flow-dash" marker-end="url(#r5-load-arrow)"/>
+        <circle r="5" fill="var(--teal)"><animateMotion dur="1.4s" begin="-0.2s" repeatCount="indefinite"><mpath href="#r5-load-base-path"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent-2)"><animateMotion dur="1.4s" begin="-0.2s" repeatCount="indefinite"><mpath href="#r5-load-offset-path"/></animateMotion></circle>
+        <circle r="5" fill="var(--accent)"><animateMotion dur="1.4s" begin="-0.7s" repeatCount="indefinite"><mpath href="#r5-load-memory-path"/></animateMotion></circle>
+        <circle r="5" fill="var(--violet)"><animateMotion dur="1.4s" begin="-1.1s" repeatCount="indefinite"><mpath href="#r5-load-data-path"/></animateMotion></circle>
+      </svg></div>
+      <figcaption><b>Figure 5-6.</b> The datapath of a load instruction. It adds the base address and the offset to form the effective address, widens the byte read from memory to 32 bits, and writes it to rd. The most significant bit of 0x9c is 1, so <code>lb</code> fills the upper 24 bits with 1s to produce −100, while <code>lbu</code> fills them with 0s to produce 156.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table class="instruction-table compact">
+      <thead><tr><th>Instruction</th><th>Size read/written</th><th>How rd is filled</th></tr></thead>
+      <tbody>
+        <tr><td>lw</td><td>32 bits</td><td>As is (on RV32 there are no bits left to extend)</td></tr>
+        <tr><td>lh · lhu</td><td>16 bits</td><td>Sign extension · zero extension</td></tr>
+        <tr><td>lb · lbu</td><td>8 bits</td><td>Sign extension · zero extension</td></tr>
+        <tr><td>sw · sh · sb</td><td>32 · 16 · 8 bits</td><td>Only the low bits of rs2 are written to memory (stores need no extension)</td></tr>
+      </tbody>
+    </table></div>
+    <p>The reason there are no unsigned variants of the stores is simple. The writing side only has to truncate and write the low bits, so the sign never matters. Also, a load with rd = x0 merely discards the value; the actual memory access, and any exception it causes, still happens. That is because simply reading a device register can have side effects.</p>
+
+    <h3>Little-Endian Order and Alignment</h3>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 290" role="img" aria-label="How sw stores bytes in little-endian order, and examples of naturally aligned accesses">
+        <text x="40" y="20" class="t-mono">sw t0, 0(a0)   t0 = 0x12345678</text>
+        <!-- Register -->
+        <text x="85" y="44" text-anchor="middle" class="t-faint">[31:24]</text><text x="175" y="44" text-anchor="middle" class="t-faint">[23:16]</text><text x="265" y="44" text-anchor="middle" class="t-faint">[15:8]</text><text x="355" y="44" text-anchor="middle" class="t-faint">[7:0]</text>
+        <rect x="40" y="52" width="90" height="38" rx="6" class="f-teal-soft"/><text x="85" y="77" text-anchor="middle" class="t-mono">12</text>
+        <rect x="130" y="52" width="90" height="38" rx="6" class="f-teal-soft"/><text x="175" y="77" text-anchor="middle" class="t-mono">34</text>
+        <rect x="220" y="52" width="90" height="38" rx="6" class="f-teal-soft"/><text x="265" y="77" text-anchor="middle" class="t-mono">56</text>
+        <rect x="310" y="52" width="90" height="38" rx="6" class="f-gold-soft"/><text x="355" y="77" text-anchor="middle" class="t-mono">78</text>
+        <!-- Crossed connections -->
+        <line x1="85" y1="92" x2="355" y2="148" class="s-line"/>
+        <line x1="175" y1="92" x2="265" y2="148" class="s-line"/>
+        <line x1="265" y1="92" x2="175" y2="148" class="s-line"/>
+        <line x1="355" y1="92" x2="85" y2="148" class="s-gold"/>
+        <!-- Memory -->
+        <rect x="40" y="150" width="90" height="38" rx="6" class="f-gold-soft"/><text x="85" y="175" text-anchor="middle" class="t-mono">78</text>
+        <rect x="130" y="150" width="90" height="38" rx="6" class="f-elev"/><text x="175" y="175" text-anchor="middle" class="t-mono">56</text>
+        <rect x="220" y="150" width="90" height="38" rx="6" class="f-elev"/><text x="265" y="175" text-anchor="middle" class="t-mono">34</text>
+        <rect x="310" y="150" width="90" height="38" rx="6" class="f-elev"/><text x="355" y="175" text-anchor="middle" class="t-mono">12</text>
+        <text x="85" y="206" text-anchor="middle" class="t-faint">0x2000</text><text x="175" y="206" text-anchor="middle" class="t-faint">0x2001</text><text x="265" y="206" text-anchor="middle" class="t-faint">0x2002</text><text x="355" y="206" text-anchor="middle" class="t-faint">0x2003</text>
+        <text x="40" y="240" class="t-dim">Lowest byte (0x78) goes to the lowest address</text>
+        <text x="40" y="262" class="t-dim">→ lb 0(a0) gives 0x78, lw 0(a0) gives 0x12345678</text>
+        <!-- Alignment -->
+        <text x="470" y="20" class="t t-bold">Natural alignment: address = multiple of size</text>
+        <g transform="translate(470,34)">
+          <rect x="0" width="44" height="30" rx="5" class="f-surface"/><text x="22" y="20" text-anchor="middle" class="t-mono">+0</text>
+          <rect x="44" width="44" height="30" rx="5" class="f-surface"/><text x="66" y="20" text-anchor="middle" class="t-mono">+1</text>
+          <rect x="88" width="44" height="30" rx="5" class="f-surface"/><text x="110" y="20" text-anchor="middle" class="t-mono">+2</text>
+          <rect x="132" width="44" height="30" rx="5" class="f-surface"/><text x="154" y="20" text-anchor="middle" class="t-mono">+3</text>
+          <rect x="176" width="44" height="30" rx="5" class="f-surface"/><text x="198" y="20" text-anchor="middle" class="t-mono">+4</text>
+          <rect x="220" width="44" height="30" rx="5" class="f-surface"/><text x="242" y="20" text-anchor="middle" class="t-mono">+5</text>
+          <rect x="264" width="44" height="30" rx="5" class="f-surface"/><text x="286" y="20" text-anchor="middle" class="t-mono">+6</text>
+          <rect x="308" width="44" height="30" rx="5" class="f-surface"/><text x="330" y="20" text-anchor="middle" class="t-mono">+7</text>
+          <!-- Row 1 -->
+          <rect x="2" y="42" width="172" height="24" rx="6" class="f-ok-soft"/><text x="88" y="59" text-anchor="middle" class="t-mono">lw +0 ✓</text>
+          <rect x="178" y="42" width="172" height="24" rx="6" class="f-ok-soft"/><text x="264" y="59" text-anchor="middle" class="t-mono">lw +4 ✓</text>
+          <!-- Row 2 -->
+          <rect x="90" y="72" width="84" height="24" rx="6" class="f-ok-soft"/><text x="132" y="89" text-anchor="middle" class="t-mono">lh +2 ✓</text>
+          <rect x="266" y="72" width="84" height="24" rx="6" class="f-ok-soft"/><text x="308" y="89" text-anchor="middle" class="t-mono">lh +6 ✓</text>
+          <!-- Row 3 -->
+          <rect x="90" y="102" width="172" height="24" rx="6" class="f-bad-soft"/><text x="176" y="119" text-anchor="middle" class="t-mono">lw +2 ✗</text>
+          <!-- Row 4 -->
+          <rect x="134" y="132" width="84" height="24" rx="6" class="f-bad-soft"/><text x="176" y="149" text-anchor="middle" class="t-mono">lh +3 ✗</text>
+          <rect x="222" y="132" width="40" height="24" rx="6" class="f-ok-soft"/><text x="242" y="149" text-anchor="middle" class="t-mono" style="font-size:11px">lb ✓</text>
+        </g>
+        <text x="470" y="216" class="t-dim">✓ Aligned: must not raise an exception</text>
+        <text x="470" y="240" class="t-dim">✗ Misaligned: up to the execution env. (EEI)</text>
+        <text x="470" y="262" class="t-faint">handled in HW · trap and emulate · exception</text>
+      </svg></div>
+      <figcaption><b>Figure 5-7.</b> Left: RISC-V's default memory system is little-endian. The lowest byte of a 32-bit value goes to the lowest address (an optional feature that switches data accesses to big-endian is defined in the privileged spec). Right: naturally aligned accesses, whose addresses are multiples of the access size, and misaligned accesses that straddle a boundary. Byte accesses are always aligned.</figcaption>
+    </figure>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“… loads and stores whose effective addresses are naturally aligned shall not raise an address-misaligned exception.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst" target="_blank" rel="noopener">RV32I, Load and Store Instructions</a> — Depending on the execution environment interface (EEI), a misaligned access may complete normally or may raise an exception. Even when it completes, the spec does not guarantee that a misaligned access is atomic.</p></div>
+
+    <div class="sim" id="r5-load-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Load Extension Explorer: lb · lbu · lh · lhu · lw</h3></div>
+      <div class="sim-pad">
+        <div class="r5-memory-strip" id="r5-load-memory"></div>
+        <div class="r5-load-arrow" id="r5-load-arrow">↓</div>
+        <div class="r5-register-bytes" id="r5-load-register"></div>
+        <div class="r5-binary" id="r5-load-binary"></div>
+        <div class="r5-legend"><span class="r5-legend-loaded">Bits read from memory</span><span class="r5-legend-extended">Bits filled by extension</span></div>
+      </div>
+      <div class="step-description" id="r5-load-description"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Instruction</span><div class="segmented" id="r5-load-instruction"><button data-value="lb" class="on">lb</button><button data-value="lbu">lbu</button><button data-value="lh">lh</button><button data-value="lhu">lhu</button><button data-value="lw">lw</button></div></div>
+        <label class="control"><span>Offset <output id="r5-load-offset-output"></output></span><input type="range" id="r5-load-offset" min="0" max="7" value="0"></label>
+        <label class="control"><span>Memory bytes (8 hex values, starting at 0x2000)</span><input type="text" id="r5-load-bytes" value="9c ff 7f 80 34 12 cd ab" spellcheck="false" style="width:17.5em;max-width:100%"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">rd (hex)</span><span class="value" id="r5-load-hex">—</span></div>
+        <div class="stat"><span class="key">Signed value</span><span class="value" id="r5-load-signed">—</span></div>
+        <div class="stat"><span class="key">Unsigned value</span><span class="value" id="r5-load-unsigned">—</span></div>
+        <div class="stat"><span class="key">Alignment</span><span class="value" id="r5-load-alignment">—</span></div>
+      </div>
+      <div class="sim-note">At offset 0, switch back and forth between <code>lb</code> and <code>lbu</code> to watch 0x9c split into −100 and 156. Then pick <code>lh</code> and move the offset to 1 or 3, and a misaligned-access warning appears. The fact that the order of the byte cells and the order of the register cells are reversed is exactly what little-endian means.</div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="fence-system">
+    <h2>FENCE, ECALL, EBREAK</h2>
+    <h3>FENCE: Ordering Memory Accesses</h3>
+    <p>Within a single hart, instructions appear to execute in program order, but <b>as seen by other harts or devices</b>, memory accesses can appear out of order (the RVWMO memory model, Chapter 11). <code>fence</code> pins down an ordering: "make certain kinds of accesses before me visible before certain kinds of accesses after me." There are four kinds: device input (I), device output (O), memory reads (R), and memory writes (W).</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 250" role="img" aria-label="Bit fields of the FENCE instruction and the ordering guaranteed between the predecessor and successor sets">
+        <defs><marker id="r5-fence-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--violet)"/></marker></defs>
+        <g class="t-faint" style="font-size:11px">
+          <text x="24" y="30" class="t-faint">31</text><text x="118" y="30" text-anchor="end" class="t-faint">28</text>
+          <text x="126" y="30" class="t-faint">27</text><text x="221" y="30" text-anchor="end" class="t-faint">24</text>
+          <text x="229" y="30" class="t-faint">23</text><text x="323" y="30" text-anchor="end" class="t-faint">20</text>
+          <text x="331" y="30" class="t-faint">19</text><text x="451" y="30" text-anchor="end" class="t-faint">15</text>
+          <text x="459" y="30" class="t-faint">14</text><text x="528" y="30" text-anchor="end" class="t-faint">12</text>
+          <text x="536" y="30" class="t-faint">11</text><text x="656" y="30" text-anchor="end" class="t-faint">7</text>
+          <text x="664" y="30" class="t-faint">6</text><text x="836" y="30" text-anchor="end" class="t-faint">0</text>
+        </g>
+        <rect x="20" y="38" width="102.5" height="58" class="f-violet-soft"/>
+        <rect x="122.5" y="38" width="102.5" height="58" class="f-gold-soft"/>
+        <rect x="225" y="38" width="102.5" height="58" class="f-gold-soft"/>
+        <rect x="327.5" y="38" width="128.1" height="58" class="f-teal-soft"/>
+        <rect x="455.6" y="38" width="76.9" height="58" class="f-violet-soft"/>
+        <rect x="532.5" y="38" width="128.1" height="58" class="f-teal-soft"/>
+        <rect x="660.6" y="38" width="179.4" height="58" class="f-accent-soft"/>
+        <text x="71" y="62" text-anchor="middle" class="t t-bold">fm</text><text x="71" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">0000·1000</text>
+        <text x="174" y="62" text-anchor="middle" class="t t-bold">pred</text><text x="174" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">PI PO PR PW</text>
+        <text x="276" y="62" text-anchor="middle" class="t t-bold">succ</text><text x="276" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">SI SO SR SW</text>
+        <text x="392" y="62" text-anchor="middle" class="t t-bold">rs1</text><text x="392" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">00000</text>
+        <text x="494" y="62" text-anchor="middle" class="t t-bold">funct3</text><text x="494" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">000</text>
+        <text x="597" y="62" text-anchor="middle" class="t t-bold">rd</text><text x="597" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">00000</text>
+        <text x="750" y="62" text-anchor="middle" class="t t-bold">opcode</text><text x="750" y="84" text-anchor="middle" class="t-mono" style="font-size:12px">0001111 (MISC-MEM)</text>
+        <!-- Ordering guarantee diagram -->
+        <rect x="20" y="140" width="250" height="80" rx="12" class="f-gold-soft"/>
+        <text x="145" y="170" text-anchor="middle" class="t t-bold">Accesses before fence</text>
+        <text x="145" y="194" text-anchor="middle" class="t-dim">kinds set in pred (e.g. W)</text>
+        <rect x="380" y="130" width="100" height="100" rx="12" class="f-violet-soft"/>
+        <text x="430" y="186" text-anchor="middle" class="t t-bold">fence</text>
+        <rect x="590" y="140" width="250" height="80" rx="12" class="f-gold-soft"/>
+        <text x="715" y="170" text-anchor="middle" class="t t-bold">Accesses after fence</text>
+        <text x="715" y="194" text-anchor="middle" class="t-dim">kinds set in succ (e.g. R, W)</text>
+        <path d="M272 180 H376" class="s-line flow-dash" marker-end="url(#r5-fence-arrow)"/>
+        <path d="M482 180 H586" class="s-line flow-dash" marker-end="url(#r5-fence-arrow)"/>
+        <text x="324" y="170" text-anchor="middle" class="t-faint">seen first</text>
+        <text x="534" y="170" text-anchor="middle" class="t-faint">then</text>
+      </svg></div>
+      <figcaption><b>Figure 5-8.</b> The bit fields of FENCE. Choosing I, O, R, and W bits in pred (the predecessor set) and succ (the successor set) determines which accesses must stay ordered. fm is the fence mode: 0000 means a normal fence, and 1000 means FENCE.TSO. rs1 and rd are reserved for finer-grained fences in the future and are currently set to 0.</figcaption>
+    </figure>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Assembly</th><th>Fields</th><th>Machine code</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>fence</code> (= <code>fence iorw, iorw</code>)</td><td>pred=IORW, succ=IORW</td><td><code>0x0ff0000f</code></td><td>Orders all memory and device accesses</td></tr>
+        <tr><td><code>fence rw, rw</code></td><td>pred=RW, succ=RW</td><td><code>0x0330000f</code></td><td>Orders memory accesses only</td></tr>
+        <tr><td><code>fence.tso</code></td><td>fm=1000, pred=RW, succ=RW</td><td><code>0x8330000f</code></td><td>TSO ordering (only write→read reordering is allowed). Implementations that do not support it may treat it as <code>fence rw,rw</code></td></tr>
+        <tr><td><code>pause</code></td><td>pred=W, succ=0</td><td><code>0x0100000f</code></td><td>Zihintpause. A HINT to pause briefly in a spin loop</td></tr>
+      </tbody>
+    </table></div>
+    <p>In a program that uses only a single hart, FENCE has practically nothing to do. The spec therefore says a simple implementation may treat FENCE like a NOP (an implementation that always performs memory accesses in order preserves ordering by that fact alone). This chapter's emulator does exactly that. <code>fence.i</code>, which synchronizes with the instruction cache, belongs to the Zifencei extension (Chapter 16).</p>
+
+    <h3>ECALL and EBREAK</h3>
+    <p>Both instructions use the SYSTEM opcode (1110011) with all other fields zero, differing only in imm[11:0]. <code>ecall</code> (imm=0, <code>0x00000073</code>) <b>requests a service from the execution environment</b>, and <code>ebreak</code> (imm=1, <code>0x00100073</code>) <b>hands control to a debugger</b>. Both raise an exception (a trap), and which registers carry what in a request is defined not by the ISA but by the execution environment. An <code>ecall</code> from a user program is received by the operating system, and an <code>ecall</code> from the operating system is received by the SBI firmware (Chapters 18 and 22).</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>a7 (call number)</th><th>This book's emulator convention</th><th>For reference: Linux RISC-V</th></tr></thead>
+      <tbody>
+        <tr><td class="number">1</td><td>Print a0 as a decimal integer</td><td>—</td></tr>
+        <tr><td class="number">4</td><td>Print the null-terminated string pointed to by a0</td><td>—</td></tr>
+        <tr><td class="number">11</td><td>Print the low byte of a0 as a character</td><td>—</td></tr>
+        <tr><td class="number">10</td><td>Exit the program</td><td>—</td></tr>
+        <tr><td class="number">93</td><td>Exit with a0 as the exit code</td><td><code>exit</code> (64 is <code>write</code>)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout deep"><strong>Semihosting: Three Special Lines Wrapped Around ebreak</strong><p>When a board has no operating system, borrowing file I/O from the host PC through the debugger is called semihosting. The spec designates the three-line sequence <code>slli x0, x0, 0x1f</code> · <code>ebreak</code> · <code>srai x0, x0, 7</code> as the marker for a semihosting call. The two surrounding instructions are HINTs that write to x0 and have no effect, but the debugger uses this surrounding pattern to tell a semihosting request apart from an ordinary breakpoint.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="hints">
+    <h2>HINTs: The Use of Instructions That Change Nothing</h2>
+    <p>A computational instruction with rd = x0 discards its result and so does not change architectural state. There are millions of such encodings. Rather than leave this space idle, RISC-V designated it as <span class="term">HINT</span><span class="english">(hint instructions)</span>. HINTs convey performance-related suggestions to the microarchitecture and have no effect other than advancing pc and changing performance counters. So <b>an older implementation that does not know a HINT can simply execute it as a NOP</b>. In other words, even when new features are added, the same binary still runs unchanged on older hardware.</p>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 290" role="img" aria-label="Examples of instructions with rd = x0 used as HINTs, and the split between standard and custom HINT space">
+        <defs><marker id="r5-hint-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-faint)"/></marker></defs>
+        <text x="20" y="24" class="t t-bold">rd = x0 → uses for instructions whose result is discarded</text>
+        <g transform="translate(20,40)">
+          <rect width="620" height="34" rx="8" class="f-ok-soft"/><text x="14" y="22" class="t-mono">addi x0, x0, 0</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">Official NOP (excluded from HINTs)</text>
+        </g>
+        <g transform="translate(20,82)">
+          <rect width="620" height="34" rx="8" class="f-accent-soft"/><text x="14" y="22" class="t-mono">add x0, x0, x2 … x5</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">NTL.P1 · PALL · S1 · ALL (Zihintntl)</text>
+        </g>
+        <g transform="translate(20,124)">
+          <rect width="620" height="34" rx="8" class="f-accent-soft"/><text x="14" y="22" class="t-mono">fence w, 0</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">PAUSE (Zihintpause)</text>
+        </g>
+        <g transform="translate(20,166)">
+          <rect width="620" height="34" rx="8" class="f-accent-soft"/><text x="14" y="22" class="t-mono">slli x0,x0,31 · srai x0,x0,7</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">Semihosting entry/exit markers</text>
+        </g>
+        <g transform="translate(20,208)">
+          <rect width="620" height="34" rx="8" class="f-accent-soft"/><text x="14" y="22" class="t-mono">lui x0, … · sub x0, …</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">Reserved for future standard HINTs</text>
+        </g>
+        <g transform="translate(20,250)">
+          <rect width="620" height="34" rx="8" class="f-gold-soft"/><text x="14" y="22" class="t-mono">slti x0, … · slt x0, …</text><path d="M250 17 H300" class="s-line" marker-end="url(#r5-hint-arrow)"/><text x="312" y="22" class="t">Custom HINTs (never used by standard)</text>
+        </g>
+        <!-- Ratio bar -->
+        <rect x="680" y="40" width="50" height="221" rx="4" class="f-accent-soft"/>
+        <rect x="680" y="261" width="50" height="23" rx="4" class="f-gold-soft"/>
+        <text x="742" y="150" class="t-accent">Standard</text>
+        <text x="742" y="170" class="t-accent">≈ 91%</text>
+        <text x="742" y="277" class="t-gold" style="font-size:13px">Custom 9%</text>
+      </svg></div>
+      <figcaption><b>Figure 5-9.</b> The HINT space of RV32I. Immediate and register operations with rd=x0, along with some FENCE encodings, are designated as HINTs; about 91% of them are for standard HINTs and the rest are for custom use. <code>addi x0, x0, 0</code> is reserved for NOP and is therefore left out of the HINT table.</figcaption>
+    </figure>
+    <div class="callout spec"><strong>From the spec</strong>
+      <blockquote>“RV32I reserves a large encoding space for HINT instructions, which are usually used to communicate performance hints to the microarchitecture.”</blockquote>
+      <p><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-9-hint-instructions" target="_blank" rel="noopener">RV32I, HINT Instructions</a> — Table 4 in the same section lists the conditions and number of code points for each instruction.</p></div>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Instruction</th><th>Condition</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>lui</code>, <code>auipc</code></td><td>rd=x0</td><td>Future standard HINTs</td></tr>
+        <tr><td><code>addi</code></td><td>rd=x0, and rs1≠x0 or imm≠0</td><td>Future standard HINTs</td></tr>
+        <tr><td><code>add</code></td><td>rd=x0, rs1=x0, rs2=x2…x5</td><td>NTL.P1 · NTL.PALL · NTL.S1 · NTL.ALL</td></tr>
+        <tr><td><code>slli</code> / <code>srai</code></td><td>rd=rs1=x0, shamt=31 / 7</td><td>Semihosting entry / exit marker</td></tr>
+        <tr><td><code>fence</code></td><td>rd=rs1=x0, fm=0, pred=W, succ=0</td><td>PAUSE</td></tr>
+        <tr><td><code>slti sltiu srli slt sltu</code>, etc.</td><td>rd=x0</td><td>Custom HINTs</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="pseudo">
+    <h2>Pseudoinstructions: A Convenience from the Assembler</h2>
+    <p>RV32I has no <code>mv</code>, no <code>ret</code>, and no <code>not</code>. All of them are <span class="term">pseudoinstructions</span> built from existing instructions by plugging in x0 or a particular immediate. The hardware keeps its instruction count small, and people get to use readable names. The pseudoinstruction table used to be in an appendix of Volume I of the ISA manual, but it has been removed from the current edition (v20260120). Today, the standard list is maintained by the <a href="https://github.com/riscv-non-isa/riscv-asm-manual" target="_blank" rel="noopener">RISC-V Assembly Manual</a>, a non-ISA document from RISC-V International.</p>
+    <div class="table-wrap"><table class="compact">
+      <thead><tr><th>Pseudoinstruction</th><th>Actual instruction(s)</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>nop</code></td><td><code>addi x0, x0, 0</code></td><td>Do nothing</td></tr>
+        <tr><td><code>li rd, imm</code></td><td>Varies with the value (<code>addi</code> or <code>lui</code>+<code>addi</code>)</td><td>Load a constant</td></tr>
+        <tr><td><code>la rd, symbol</code></td><td><code>auipc rd, hi</code> + <code>addi rd, rd, lo</code></td><td>Load an address (pc-relative)</td></tr>
+        <tr><td><code>mv rd, rs</code></td><td><code>addi rd, rs, 0</code></td><td>Copy a register</td></tr>
+        <tr><td><code>not rd, rs</code></td><td><code>xori rd, rs, -1</code></td><td>One's complement</td></tr>
+        <tr><td><code>neg rd, rs</code></td><td><code>sub rd, x0, rs</code></td><td>Two's complement (negate)</td></tr>
+        <tr><td><code>seqz rd, rs</code></td><td><code>sltiu rd, rs, 1</code></td><td>1 if rs == 0</td></tr>
+        <tr><td><code>snez rd, rs</code></td><td><code>sltu rd, x0, rs</code></td><td>1 if rs ≠ 0</td></tr>
+        <tr><td><code>beqz</code> / <code>bnez rs, off</code></td><td><code>beq</code> / <code>bne rs, x0, off</code></td><td>Branch by comparing with 0</td></tr>
+        <tr><td><code>bgt rs, rt, off</code></td><td><code>blt rt, rs, off</code></td><td>Branch if greater (operands swapped)</td></tr>
+        <tr><td><code>ble rs, rt, off</code></td><td><code>bge rt, rs, off</code></td><td>Branch if less than or equal</td></tr>
+        <tr><td><code>j off</code></td><td><code>jal x0, off</code></td><td>Jump</td></tr>
+        <tr><td><code>jr rs</code></td><td><code>jalr x0, 0(rs)</code></td><td>Jump to register</td></tr>
+        <tr><td><code>ret</code></td><td><code>jalr x0, 0(x1)</code></td><td>Return from function</td></tr>
+        <tr><td><code>call off</code></td><td><code>auipc x1, hi</code> + <code>jalr x1, lo(x1)</code></td><td>Call a far-away function</td></tr>
+        <tr><td><code>tail off</code></td><td><code>auipc x6, hi</code> + <code>jalr x0, lo(x6)</code></td><td>Tail call (jump without a return address)</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div class="scroll-x"><svg viewBox="0 0 860 260" role="img" aria-label="The assembler expanding pseudoinstructions into actual instructions">
+        <rect x="20" y="30" width="270" height="210" rx="12" class="f-elev"/>
+        <text x="155" y="54" text-anchor="middle" class="t t-bold">Source (pseudo)</text>
+        <text x="40" y="92" class="t-mono">li   a0, 0x12345678</text>
+        <text x="40" y="146" class="t-mono">call square</text>
+        <text x="40" y="188" class="t-mono">ret</text>
+        <text x="40" y="218" class="t-mono">not  t0, t1</text>
+        <rect x="520" y="30" width="320" height="210" rx="12" class="f-elev"/>
+        <text x="680" y="54" text-anchor="middle" class="t t-bold">Actual instructions (machine code)</text>
+        <rect x="528" y="70" width="304" height="48" rx="6" class="f-accent-soft"/>
+        <text x="538" y="89" class="t-mono">lui  a0, 0x12345</text>
+        <text x="538" y="110" class="t-mono">addi a0, a0, 0x678</text>
+        <rect x="528" y="124" width="304" height="48" rx="6" class="f-gold-soft"/>
+        <text x="538" y="143" class="t-mono">auipc ra, %pcrel_hi(square)</text>
+        <text x="538" y="164" class="t-mono">jalr ra, %pcrel_lo(…)(ra)</text>
+        <rect x="528" y="176" width="304" height="26" rx="6" class="f-ok-soft"/>
+        <text x="538" y="194" class="t-mono">jalr zero, 0(ra)</text>
+        <rect x="528" y="206" width="304" height="26" rx="6" class="f-violet-soft"/>
+        <text x="538" y="224" class="t-mono">xori t0, t1, -1</text>
+        <path d="M200 88 C400 88 400 94 526 94" class="s-accent flow-dash"/>
+        <path d="M140 142 C400 142 400 148 526 148" class="s-gold flow-dash"/>
+        <path d="M80 184 C400 184 400 189 526 189" class="s-ok flow-dash"/>
+        <path d="M150 214 C400 214 400 219 526 219" class="s-line flow-dash"/>
+        <rect x="345" y="40" width="120" height="190" rx="12" class="f-surface"/>
+        <text x="405" y="128" text-anchor="middle" class="t t-bold">Assembler</text>
+        <text x="405" y="150" text-anchor="middle" class="t-faint">expand ·</text>
+        <text x="405" y="168" text-anchor="middle" class="t-faint">resolve labels</text>
+      </svg></div>
+      <figcaption><b>Figure 5-10.</b> The assembler expanding pseudoinstructions. <code>li</code> and <code>call</code> become two instructions depending on the value or the distance. Since 0x678 is positive, 0x12345 goes into <code>lui</code> unchanged; but if the low 12 bits are 0x800 or greater, <code>addi</code> ends up adding a negative number, so 1 must be added to the upper part (Chapter 4).</figcaption>
+    </figure>
+    <div class="callout warn"><strong>Simplifications in This Book's Emulator</strong><p>Because programs fit within 64 KiB, the assembler in the mini IDE below turns <code>call</code>/<code>tail</code> into a single <code>jal ra</code>/<code>jal x0</code> (which suffices within ±1 MiB). Real GNU and LLVM assemblers emit the two-instruction <code>auipc</code>+<code>jalr</code> sequence when the distance is not yet known, and the linker shrinks it to <code>jal</code> when the target is close — a process called <b>linker relaxation</b>. Also, this IDE's <code>li</code> accepts only numeric constants.</p></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="ide">
+    <h2>Write It Yourself: The RV32I Mini IDE</h2>
+    <p>Now let's write and run a program using the instructions you have learned. Pick an example or edit one yourself, then press <b>Assemble</b> to produce a machine-code listing. Step through line by line with <b>Step</b>, and watch registers turn gold as they change and memory cells light up for reads (indigo) and writes (gold). Multiplication and division (the M extension, Chapter 9) also execute, but the examples in this chapter use only RV32I.</p>
+    <div class="sim" id="r5-ide-sim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>RV32I Mini IDE</h3></div>
+      <div class="sim-controls" style="border-top:0">
+        <div class="control"><span>Example programs</span><div class="segmented" id="r5-example">
+          <button data-value="sum" class="on">Sum</button><button data-value="fibonacci">Fibonacci</button><button data-value="bubble">Bubble sort</button><button data-value="strlen">String length</button><button data-value="overflow">Overflow</button>
+        </div></div>
+      </div>
+      <div class="r5-editor-pad">
+        <textarea id="r5-source" spellcheck="false" aria-label="Assembly source editor"></textarea>
+        <div class="r5-assemble-row">
+          <button class="button primary" id="r5-assemble-button">Assemble</button>
+          <span class="r5-assemble-status" id="r5-assemble-status"></span>
+        </div>
+        <div class="r5-errors" id="r5-errors" hidden></div>
+      </div>
+      <div class="r5-ide-grid">
+        <div class="r5-listing" id="r5-listing"></div>
+        <div class="r5-panel"><div class="r5-panel-title">Registers (gold = just changed)</div><div class="cell-grid r5-register-grid" id="r5-registers"></div></div>
+      </div>
+      <div class="r5-memory-panel">
+        <div class="r5-panel-title">.data memory (from 0x2000) <span class="r5-legend" style="display:inline-flex;margin:0 0 0 8px"><span class="r5-legend-read">Read</span><span class="r5-legend-write">Write</span></span></div>
+        <div class="r5-memory-grid" id="r5-memory"></div>
+      </div>
+      <div class="step-description" id="r5-ide-description"></div>
+      <div class="log-box r5-console" id="r5-console" aria-live="polite"></div>
+      <div class="sim-controls">
+        <div class="control"><span>Run</span><div class="button-row">
+          <button class="button primary" id="r5-step-button">Step</button>
+          <button class="button" id="r5-auto-button">Auto run</button>
+          <button class="button" id="r5-run-button">Run to end</button>
+          <button class="button" id="r5-reset-button">Reset</button>
+        </div></div>
+        <label class="control"><span>Auto-run speed <output id="r5-speed-output"></output></span><input type="range" id="r5-speed" min="1" max="30" value="6"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="key">pc</span><span class="value" id="r5-readout-pc">—</span></div>
+        <div class="stat"><span class="key">Instructions executed</span><span class="value" id="r5-readout-count">0</span></div>
+        <div class="stat"><span class="key">State</span><span class="value" id="r5-readout-state">—</span></div>
+      </div>
+      <div class="sim-note">Pick <b>Bubble sort</b> and press <b>Auto run</b>. The two cells read by <code>lw</code> flash indigo and the cells written by the swapping <code>sw</code> flash gold as the array gets sorted. In <b>String length</b>, <code>lbu</code> reads one byte at a time and stops when it meets 0. Why does the result stay the same if you change <code>lbu</code> to <code>lb</code> in the source? (Hint: this string contains no bytes of 0x80 or above.)</div>
+    </div>
+    <div class="callout tip"><strong>Assembly Syntax Summary</strong><p>One instruction per line; everything after <code>#</code> is a comment, and <code>name:</code> is a label. In the <code>.data</code> section, place data with <code>.word</code>, <code>.half</code>, <code>.byte</code>, <code>.string</code>, and <code>.space</code> (starting at address 0x2000); write instructions in the <code>.text</code> section (starting at address 0). Get data addresses with <code>la</code>. For a system call, put the number in a7 and the argument in a0, then <code>ecall</code>.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>Key Takeaways</h2>
+    <ol>
+      <li>RV32I has <b>40</b> instructions: 21 computational (9 immediate, 10 register, plus <code>lui</code>/<code>auipc</code>), 8 control-flow, 5 loads, 3 stores, and <code>fence</code>, <code>ecall</code>, and <code>ebreak</code>. FENCE.TSO and PAUSE are special encodings of FENCE.</li>
+      <li>Computational instructions differ only in whether they use a <b>sign-extended 12-bit immediate</b> in place of rs2. <code>sltiu</code> also sign-extends its immediate first. NOP is <code>addi x0, x0, 0</code>.</li>
+      <li>Since there are no flags, overflow is <b>checked with branches</b>. Unsigned addition needs one extra <code>bltu</code>; general signed addition adds three: <code>slti</code>, <code>slt</code>, and <code>bne</code>.</li>
+      <li><code>jal</code> (±1 MiB) and <code>jalr</code> leave the return address pc+4 in rd. Whether rd/rs1 is x1 or x5 determines the return-address-stack hint (push/pop).</li>
+      <li>The six branches (±4 KiB) compare two registers directly. For the same bits, <code>blt</code> and <code>bltu</code> can reach different verdicts.</li>
+      <li>Addresses are formed one way only: <b>rs1 + offset</b>. <code>lb</code>/<code>lh</code> sign-extend, <code>lbu</code>/<code>lhu</code> zero-extend, and memory is little-endian. How misaligned accesses are handled is up to the execution environment (EEI).</li>
+      <li>Computational instructions with rd=x0 form the <b>HINT</b> space (about 91% for standard use), and names like <code>mv</code>, <code>li</code>, <code>ret</code>, and <code>call</code> are pseudoinstructions that the assembler expands.</li>
+    </ol>
+  </section>
+
+  <section id="quiz">
+    <h2>Check Your Understanding</h2>
+    <div class="quiz">
+      <div class="quiz-question"><p>Which of the following is <b>not</b> one of RV32I's 40 instructions?</p><div class="options">
+        <button class="option">fence</button>
+        <button class="option">sltiu</button>
+        <button class="option" data-correct>csrrw</button>
+        <button class="option">ebreak</button>
+      </div><div class="quiz-explanation">CSR instructions belong to the Zicsr extension. <code>fence</code>, <code>ecall</code>, and <code>ebreak</code> are in the base.</div></div>
+      <div class="quiz-question"><p>Which pseudoinstruction does the same thing as <code>sltiu rd, rs, 1</code>?</p><div class="options">
+        <button class="option">snez rd, rs</button>
+        <button class="option" data-correct>seqz rd, rs</button>
+        <button class="option">sltz rd, rs</button>
+        <button class="option">not rd, rs</button>
+      </div><div class="quiz-explanation">The only unsigned value less than 1 is 0, so it means "1 if rs is 0." <code>snez</code> is <code>sltu rd, x0, rs</code>.</div></div>
+      <div class="quiz-question"><p>With t0 = −1 and t1 = 1, which branch is <b>taken</b>?</p><div class="options">
+        <button class="option">bltu t0, t1, L</button>
+        <button class="option" data-correct>blt t0, t1, L</button>
+        <button class="option">bge t0, t1, L</button>
+        <button class="option">beq t0, t1, L</button>
+      </div><div class="quiz-explanation">In a signed comparison, −1 &lt; 1, so <code>blt</code> is taken. Viewed as unsigned, −1 is 0xffffffff, the largest number, so <code>bltu</code> is not taken.</div></div>
+      <div class="quiz-question"><p>If the byte at memory address 0x2000 is 0x80, what is t0 after <code>lb t0, 0(a0)</code> (a0 = 0x2000)?</p><div class="options">
+        <button class="option">0x00000080</button>
+        <button class="option" data-correct>0xffffff80</button>
+        <button class="option">0x80000000</button>
+        <button class="option">0x00008000</button>
+      </div><div class="quiz-explanation">The most significant bit of 0x80 is 1, so sign extension sets all of the upper 24 bits to 1 (−128). With <code>lbu</code>, the result would be 0x00000080 (128).</div></div>
+      <div class="quiz-question"><p>What is the official NOP encoding in RISC-V?</p><div class="options">
+        <button class="option">The all-zeros instruction</button>
+        <button class="option" data-correct>addi x0, x0, 0</button>
+        <button class="option">add x0, x0, x0</button>
+        <button class="option">fence</button>
+      </div><div class="quiz-explanation">NOP is <code>addi x0, x0, 0</code> (0x00000013). The all-zeros 32-bit value is deliberately left as an undefined (illegal) instruction, so that a jump into empty memory is caught immediately.</div></div>
+      <div class="quiz-question"><p>What hint does the return-address stack receive for <code>jalr x0, 0(ra)</code>, that is, <code>ret</code>?</p><div class="options">
+        <button class="option">Push</button>
+        <button class="option" data-correct>Pop</button>
+        <button class="option">Pop, then push</button>
+        <button class="option">No action</button>
+      </div><div class="quiz-explanation">rd (x0) is not a link register and rs1 (x1) is, so it is a pop. The predictor therefore predicts the return address of the most recent call as the destination.</div></div>
+      <div class="quiz-question"><p>What is the spec's method for checking the carry out of an unsigned addition of t1 and t2?</p><div class="options">
+        <button class="option">Read the carry flag after add</button>
+        <button class="option" data-correct>add t0, t1, t2 followed by bltu t0, t1, overflow</button>
+        <button class="option">Use addw</button>
+        <button class="option">Catch it in the trap handler</button>
+      </div><div class="quiz-explanation">If the unsigned sum is smaller than an operand, it has wrapped around. A single branch is enough.</div></div>
+      <div class="quiz-question"><p>What happens to an <code>lw</code> from an address that is not 4-byte aligned?</p><div class="options">
+        <button class="option">It always raises an address-misaligned exception</button>
+        <button class="option">The hardware always handles it</button>
+        <button class="option" data-correct>It either completes or raises an exception, depending on the execution environment (EEI)</button>
+        <button class="option">It ignores the low 2 bits and reads</button>
+      </div><div class="quiz-explanation">The spec only pins down that naturally aligned accesses do not raise misaligned exceptions, and leaves misaligned accesses to the EEI. Even when they complete, atomicity is not guaranteed.</div></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2>Further Reading</h2>
+    <ul class="references">
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html" target="_blank" rel="noopener">The RISC-V Instruction Set Manual, Volume I — RV32I Base Integer Instruction Set, Version 2.1</a> (v20260120)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/rv-32-64g.html" target="_blank" rel="noopener">Volume I — RV32/64G Instruction Set Listings</a> (opcode map and instruction listing tables)</li>
+      <li><a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zihintpause.html" target="_blank" rel="noopener">Volume I — Zihintpause Extension</a>, <a href="https://docs.riscv.org/reference/isa/v20260120/unpriv/zihintntl.html" target="_blank" rel="noopener">Zihintntl Extension</a></li>
+      <li><a href="https://github.com/riscv-non-isa/riscv-asm-manual" target="_blank" rel="noopener">RISC-V Assembly Manual</a> (riscv-non-isa) — the standard pseudoinstruction list and assembler directives</li>
+      <li>Andrew Waterman, “Design of the RISC-V Instruction Set Architecture,” PhD dissertation, UC Berkeley (2016) — why flags were dropped, and the rationale behind the branch design</li>
+      <li>David Patterson, Andrew Waterman, <i>The RISC-V Reader: An Open Architecture Atlas</i> (2017), Chapter 2, RV32I</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* ---------------------------------------------------------------------------
+   Overflow-check code box: shows the spec's sequences verbatim, with syntax highlighting.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const OVERFLOW_SOURCE = [
+    "# (1) Unsigned add: carry if the sum is less than an operand",
+    "        add  t0, t1, t2",
+    "        bltu t0, t1, overflow",
+    "",
+    "# (2) Signed add, when the added value is known to be positive",
+    "        addi t0, t1, +imm",
+    "        blt  t0, t1, overflow",
+    "",
+    "# (3) Signed add, general case",
+    "        add  t0, t1, t2",
+    "        slti t3, t2, 0       # t3 = (t2 < 0)",
+    "        slt  t4, t0, t1      # t4 = (sum < t1)",
+    "        bne  t3, t4, overflow",
+  ].join("\n");
+  document.getElementById("r5-overflow-code").innerHTML = window.Riscv.highlightAssembly(OVERFLOW_SOURCE);
+})();
+
+/* ---------------------------------------------------------------------------
+   Figure 5-2: add / addi toggle. Dims the unused path to emphasize the difference.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const MODES = {
+    r: { instruction: "add  a0, a1, a2", operation: "funct3=000 · funct7=0000000 → add", result: "a0 = a1 + a2" },
+    i: { instruction: "addi a0, a1, 100", operation: "funct3=000 → add (funct7 bits hold the immediate)", result: "a0 = a1 + 100" },
+  };
+  const svg = document.getElementById("r5-alu-svg");
+  window.RiscvBook.segmented("r5-alu-mode", (mode) => {
+    const description = MODES[mode];
+    svg.dataset.mode = mode;
+    document.getElementById("r5-alu-instruction").textContent = description.instruction;
+    document.getElementById("r5-alu-operation").textContent = description.operation;
+    document.getElementById("r5-alu-result").textContent = description.result;
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Branch evaluator: places two values on signed and unsigned number lines and shows which of the six branches are taken.
+   The sliders pick a position in a list of "interesting values" rather than a continuous value
+   (so one slider can cover both extremes like −2³¹ and 2³¹−1 and values near 0).
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const MINIMUM_SIGNED = -2147483648;
+  const MAXIMUM_SIGNED = 2147483647;
+  const TWO_TO_THE_32 = 4294967296;
+  const SMALL_RANGE = 10;
+  const VALUE_CHOICES = [MINIMUM_SIGNED, -1000000, -1000, -100];
+  for (let value = -SMALL_RANGE; value <= SMALL_RANGE; value += 1) VALUE_CHOICES.push(value);
+  VALUE_CHOICES.push(100, 1000, 1000000, MAXIMUM_SIGNED);
+
+  const SIDE_MARGIN = 36;
+  const SIGNED_LINE_Y = 82;
+  const UNSIGNED_LINE_Y = 200;
+  const CANVAS_HEIGHT = 282;
+  const MARKER_SIZE = 8;
+  const LABEL_EDGE_PADDING = 52;
+
+  const BRANCHES = [
+    { name: "beq", symbol: "==", isUnsigned: false, test: (first, second) => first === second },
+    { name: "bne", symbol: "≠", isUnsigned: false, test: (first, second) => first !== second },
+    { name: "blt", symbol: "<", isUnsigned: false, test: (first, second) => first < second },
+    { name: "bge", symbol: "≥", isUnsigned: false, test: (first, second) => first >= second },
+    { name: "bltu", symbol: "<ᵤ", isUnsigned: true, test: (first, second) => (first >>> 0) < (second >>> 0) },
+    { name: "bgeu", symbol: "≥ᵤ", isUnsigned: true, test: (first, second) => (first >>> 0) >= (second >>> 0) },
+  ];
+
+  let firstValue = 0;
+  let secondValue = 0;
+
+  const formatSigned = (value) => (value < 0 ? "−" + Math.abs(value) : String(value));
+
+  function drawNumberLine(context, width, colors, lineY, title, tickLabels, toFraction) {
+    const left = SIDE_MARGIN;
+    const right = width - SIDE_MARGIN;
+    book.drawText(context, title, left, lineY - 54, { size: 13, bold: true, color: colors.dim });
+    context.strokeStyle = colors.border;
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(left, lineY);
+    context.lineTo(right, lineY);
+    context.stroke();
+    tickLabels.forEach(([fraction, label]) => {
+      const x = left + (right - left) * fraction;
+      context.strokeStyle = colors.faint;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(x, lineY - 5);
+      context.lineTo(x, lineY + 5);
+      context.stroke();
+      let align = "center";
+      if (fraction === 0) align = "left";
+      if (fraction === 1) align = "right";
+      book.drawText(context, label, x, lineY + 27, { size: 11, color: colors.faint, align, mono: true });
+    });
+    // Draw rs1 above the line and rs2 below it so they do not overlap even at the same position
+    const markers = [
+      { value: firstValue, color: colors.teal, isAbove: true, name: "t0" },
+      { value: secondValue, color: colors.violet, isAbove: false, name: "t1" },
+    ];
+    markers.forEach((marker) => {
+      const x = left + (right - left) * toFraction(marker.value);
+      const direction = marker.isAbove ? -1 : 1;
+      context.fillStyle = marker.color;
+      context.beginPath();
+      context.moveTo(x, lineY + direction * 3);
+      context.lineTo(x - MARKER_SIZE, lineY + direction * (3 + MARKER_SIZE * 1.6));
+      context.lineTo(x + MARKER_SIZE, lineY + direction * (3 + MARKER_SIZE * 1.6));
+      context.closePath();
+      context.fill();
+      const labelX = book.clamp(x, left + LABEL_EDGE_PADDING, right - LABEL_EDGE_PADDING);
+      const labelY = marker.isAbove ? lineY - 28 : lineY + 46;
+      const shownValue = toFraction === signedFraction ? formatSigned(marker.value) : String(marker.value >>> 0);
+      book.drawText(context, marker.name + " = " + shownValue, labelX, labelY, { size: 12.5, bold: true, color: marker.color, align: "center", mono: true });
+    });
+  }
+
+  function signedFraction(value) {
+    return (value - MINIMUM_SIGNED) / (TWO_TO_THE_32 - 1);
+  }
+  function unsignedFraction(value) {
+    return (value >>> 0) / (TWO_TO_THE_32 - 1);
+  }
+
+  const canvasHandle = book.createCanvas(document.getElementById("r5-branch-canvas"), (context, width, height, colors) => {
+    drawNumberLine(context, width, colors, SIGNED_LINE_Y, "Signed view · blt / bge", [[0, "−2³¹"], [0.5, "0"], [1, "2³¹−1"]], signedFraction);
+    drawNumberLine(context, width, colors, UNSIGNED_LINE_Y, "Unsigned view · bltu / bgeu", [[0, "0"], [0.5, "2³¹"], [1, "2³²−1"]], unsignedFraction);
+  }, { aspectRatio: 0.3, minimumHeight: CANVAS_HEIGHT, maximumHeight: CANVAS_HEIGHT });
+
+  function renderTable() {
+    let takenCount = 0;
+    const rows = BRANCHES.map((branch) => {
+      const isTaken = branch.test(firstValue, secondValue);
+      if (isTaken) takenCount += 1;
+      let leftText = formatSigned(firstValue);
+      let rightText = formatSigned(secondValue);
+      if (branch.isUnsigned) {
+        leftText = String(firstValue >>> 0);
+        rightText = String(secondValue >>> 0);
+      }
+      const resultHtml = isTaken ? '<span class="pill ok">taken → branch</span>' : '<span class="pill">not taken</span>';
+      return '<tr class="' + (isTaken ? "r5-taken" : "") + '"><td>' + branch.name + '</td><td class="r5-condition">' + leftText + " " + branch.symbol + " " + rightText + "</td><td>" + resultHtml + "</td></tr>";
+    });
+    document.getElementById("r5-branch-rows").innerHTML = rows.join("");
+    document.getElementById("r5-branch-first-hex").textContent = book.toHex(firstValue >>> 0);
+    document.getElementById("r5-branch-second-hex").textContent = book.toHex(secondValue >>> 0);
+    document.getElementById("r5-branch-count").textContent = takenCount + " / 6";
+  }
+
+  function update() {
+    canvasHandle.redraw();
+    renderTable();
+  }
+
+  const firstSlider = book.range("r5-branch-first", (index) => { firstValue = VALUE_CHOICES[index]; update(); }, (index) => formatSigned(VALUE_CHOICES[index]));
+  const secondSlider = book.range("r5-branch-second", (index) => { secondValue = VALUE_CHOICES[index]; update(); }, (index) => formatSigned(VALUE_CHOICES[index]));
+  document.querySelectorAll("#r5-branch-sim button[data-first]").forEach((button) => {
+    button.addEventListener("click", () => {
+      firstSlider.set(Number(button.dataset.first));
+      secondSlider.set(Number(button.dataset.second));
+    });
+  });
+})();
+
+/* ---------------------------------------------------------------------------
+   Load extension explorer: shows how lb/lbu/lh/lhu/lw fill the register from 8 bytes of memory.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const BASE_ADDRESS = 0x2000;
+  const WINDOW_SIZE = 8;
+  const BITS_PER_BYTE = 8;
+  const REGISTER_BYTES = 4;
+  const LOADS = {
+    lb: { size: 1, isSigned: true },
+    lbu: { size: 1, isSigned: false },
+    lh: { size: 2, isSigned: true },
+    lhu: { size: 2, isSigned: false },
+    lw: { size: 4, isSigned: true },
+  };
+  let memoryBytes = [0x9c, 0xff, 0x7f, 0x80, 0x34, 0x12, 0xcd, 0xab];
+  let instructionName = "lb";
+  let offset = 0;
+  const offsetInput = document.getElementById("r5-load-offset");
+  const description = document.getElementById("r5-load-description");
+  const hexByte = (value) => value.toString(16).padStart(2, "0");
+
+  function parseBytes(text) {
+    const parts = text.trim().split(/[\s,]+/).filter((part) => part.length);
+    if (parts.length !== WINDOW_SIZE) return null;
+    const values = parts.map((part) => (/^(0x)?[0-9a-f]{1,2}$/i.test(part) ? parseInt(part.replace(/^0x/i, ""), 16) : NaN));
+    if (values.some((value) => Number.isNaN(value))) return null;
+    return values;
+  }
+
+  function render() {
+    const load = LOADS[instructionName];
+    // Positions past the size would fall outside the window, so lower the slider's maximum
+    const maximumOffset = WINDOW_SIZE - load.size;
+    offsetInput.max = String(maximumOffset);
+    if (offset > maximumOffset) offset = maximumOffset;
+    offsetInput.value = String(offset);
+    document.getElementById("r5-load-offset-output").textContent = "+" + offset;
+    const isAligned = offset % load.size === 0;
+
+    // Little-endian: the byte at the lower address is the lower-order part of the value
+    let rawValue = 0;
+    for (let index = load.size - 1; index >= 0; index -= 1) rawValue = rawValue * 256 + memoryBytes[offset + index];
+    const loadedBitCount = load.size * BITS_PER_BYTE;
+    const signBit = Math.floor(rawValue / Math.pow(2, loadedBitCount - 1)) % 2;
+    let registerValue = rawValue;
+    if (load.isSigned && signBit === 1 && load.size < REGISTER_BYTES) registerValue = rawValue - Math.pow(2, loadedBitCount);
+    const unsignedRegister = registerValue >>> 0;
+    const signedRegister = registerValue | 0;
+    const isExtendedWithOnes = load.isSigned && signBit === 1;
+
+    document.getElementById("r5-load-memory").innerHTML = memoryBytes.map((byte, index) => {
+      const isSelected = index >= offset && index < offset + load.size;
+      let className = "r5-byte";
+      if (isSelected) className += isAligned ? " r5-selected" : " r5-misaligned";
+      return '<div class="' + className + '"><small>' + (BASE_ADDRESS + index).toString(16) + "</small><b>" + hexByte(byte) + "</b></div>";
+    }).join("");
+    document.getElementById("r5-load-arrow").textContent = "↓ " + instructionName + " t0, " + offset + "(a0)   a0 = 0x2000 → address 0x" + (BASE_ADDRESS + offset).toString(16);
+
+    const registerHtml = [];
+    for (let byteIndex = REGISTER_BYTES - 1; byteIndex >= 0; byteIndex -= 1) {
+      const byteValue = Math.floor(unsignedRegister / Math.pow(256, byteIndex)) % 256;
+      const className = byteIndex < load.size ? "r5-byte r5-loaded" : "r5-byte r5-extended";
+      const highBit = byteIndex * BITS_PER_BYTE + 7;
+      const lowBit = byteIndex * BITS_PER_BYTE;
+      registerHtml.push('<div class="' + className + '"><small>t0[' + highBit + ":" + lowBit + "]</small><b>" + hexByte(byteValue) + "</b></div>");
+    }
+    document.getElementById("r5-load-register").innerHTML = registerHtml.join("");
+
+    const binaryText = book.toBinary(unsignedRegister, 32);
+    let binaryHtml = "";
+    for (let position = 0; position < 32; position += 1) {
+      const bitNumber = 31 - position;
+      const className = bitNumber < loadedBitCount ? "r5-loaded-bit" : "r5-extended-bit";
+      binaryHtml += '<span class="' + className + '">' + binaryText[position] + "</span>";
+      if (bitNumber % BITS_PER_BYTE === 0 && bitNumber !== 0) binaryHtml += " ";
+    }
+    document.getElementById("r5-load-binary").innerHTML = binaryHtml;
+
+    document.getElementById("r5-load-hex").textContent = book.toHex(unsignedRegister);
+    document.getElementById("r5-load-signed").textContent = String(signedRegister);
+    document.getElementById("r5-load-unsigned").textContent = String(unsignedRegister);
+    document.getElementById("r5-load-alignment").textContent = isAligned ? "naturally aligned" : "misaligned";
+
+    let text;
+    if (load.size === REGISTER_BYTES) {
+      text = "<code>lw</code> fills all 32 bits directly, so there are no bits to extend. Notice that the first byte in memory (0x" + hexByte(memoryBytes[offset]) + ") lands in the lowest byte of the register.";
+    } else if (isExtendedWithOnes) {
+      text = "The most significant bit of the value read is <b>1</b>, and <code>" + instructionName + "</code> sign-extends, so the upper " + (32 - loadedBitCount) + " bits are all filled with 1s. The result is therefore the negative number " + signedRegister + ".";
+    } else if (load.isSigned) {
+      text = "The most significant bit of the value read is 0, so even with sign extension the upper " + (32 - loadedBitCount) + " bits are filled with 0s. For positive values, sign extension and zero extension give the same result.";
+    } else {
+      text = "<code>" + instructionName + "</code> zero-extends, so the upper " + (32 - loadedBitCount) + " bits are filled with 0s regardless of the most significant bit. The result is always 0 or greater.";
+    }
+    if (!isAligned) text += ' <b style="color:var(--warn)">This is a misaligned access.</b> This result is what you get when the execution environment supports misaligned accesses; if it does not, an address-misaligned exception occurs.';
+    description.innerHTML = text;
+  }
+
+  book.segmented("r5-load-instruction", (value) => { instructionName = value; render(); });
+  book.range("r5-load-offset", (value) => { offset = value; render(); }, (value) => "+" + value);
+  document.getElementById("r5-load-bytes").addEventListener("change", (event) => {
+    const parsed = parseBytes(event.target.value);
+    if (!parsed) {
+      description.innerHTML = '<b style="color:var(--bad)">Enter 8 bytes in hex, separated by spaces.</b> Example: 9c ff 7f 80 34 12 cd ab';
+      return;
+    }
+    memoryBytes = parsed;
+    render();
+  });
+  render();
+})();
+
+/* ---------------------------------------------------------------------------
+   RV32I mini IDE: uses assemble / Machine from riscv.js to edit, assemble, and run on a single screen.
+--------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+  const book = window.RiscvBook;
+  const Riscv = window.Riscv;
+  const REGISTER_COUNT = 32;
+  const RUN_TO_END_LIMIT = 200000;
+  const MILLISECONDS_PER_SECOND = 1000;
+  const MEMORY_ROW_BYTES = 4;
+  const MEMORY_MINIMUM_BYTES = 32;
+  const MEMORY_MAXIMUM_BYTES = 128;
+  const FIRST_PRINTABLE_CHARACTER = 0x20;
+  const LAST_PRINTABLE_CHARACTER = 0x7e;
+
+  const PROGRAMS = {
+    sum: [
+      "# Add the numbers 1 through 10 and print the sum",
+      "        li   a0, 0          # sum",
+      "        li   t0, 1          # i = 1",
+      "        li   t1, 10         # end value",
+      "loop:   add  a0, a0, t0     # sum += i",
+      "        addi t0, t0, 1      # i += 1",
+      "        ble  t0, t1, loop   # repeat while i <= 10",
+      "        li   a7, 1          # call 1: print integer",
+      "        ecall",
+      "        li   a7, 10         # call 10: exit",
+      "        ecall",
+    ],
+    fibonacci: [
+      "# Print the first 12 Fibonacci numbers separated by spaces",
+      "        li   s0, 0          # F(n)",
+      "        li   s1, 1          # F(n+1)",
+      "        li   s2, 12         # count remaining",
+      "loop:   mv   a0, s0",
+      "        li   a7, 1          # print integer",
+      "        ecall",
+      "        li   a0, ' '",
+      "        li   a7, 11         # print character",
+      "        ecall",
+      "        add  t0, s0, s1     # next term",
+      "        mv   s0, s1",
+      "        mv   s1, t0",
+      "        addi s2, s2, -1",
+      "        bnez s2, loop",
+      "        li   a7, 10",
+      "        ecall",
+    ],
+    bubble: [
+      "# Bubble-sort the integer array in .data, then print it",
+      ".data",
+      "array:  .word 29, -3, 17, 5, 88, 0, -41, 12",
+      ".text",
+      "        la   s0, array      # start address of the array",
+      "        li   s1, 8          # number of elements",
+      "outer:  addi s1, s1, -1     # pairs to compare this pass",
+      "        blez s1, print",
+      "        mv   t0, s0         # pointer",
+      "        mv   t1, s1         # comparisons remaining",
+      "inner:  lw   t2, 0(t0)",
+      "        lw   t3, 4(t0)",
+      "        ble  t2, t3, noswap # already in order: leave as is",
+      "        sw   t3, 0(t0)      # swap the two values",
+      "        sw   t2, 4(t0)",
+      "noswap: addi t0, t0, 4",
+      "        addi t1, t1, -1",
+      "        bnez t1, inner",
+      "        j    outer",
+      "print:  mv   t0, s0",
+      "        li   t1, 8",
+      "show:   lw   a0, 0(t0)",
+      "        li   a7, 1",
+      "        ecall",
+      "        li   a0, ' '",
+      "        li   a7, 11",
+      "        ecall",
+      "        addi t0, t0, 4",
+      "        addi t1, t1, -1",
+      "        bnez t1, show",
+      "        li   a7, 10",
+      "        ecall",
+    ],
+    strlen: [
+      "# Count the length of a null-terminated string with lbu",
+      ".data",
+      "text:   .string \"Hello, RISC-V!\"",
+      ".text",
+      "        la   a0, text",
+      "        li   a7, 4          # call 4: print string",
+      "        ecall",
+      "        la   t0, text",
+      "        li   t1, 0          # length",
+      "count:  lbu  t2, 0(t0)      # read one byte, zero-extended",
+      "        beqz t2, done       # stop at the 0 byte",
+      "        addi t1, t1, 1",
+      "        addi t0, t0, 1",
+      "        j    count",
+      "done:   li   a0, ' '",
+      "        li   a7, 11",
+      "        ecall",
+      "        mv   a0, t1",
+      "        li   a7, 1",
+      "        ecall",
+      "        li   a7, 10",
+      "        ecall",
+    ],
+    overflow: [
+      "# The spec's overflow check for signed addition",
+      ".data",
+      "okText:   .string \"ok \"",
+      "overText: .string \"overflow \"",
+      ".text",
+      "        li   t1, 0x7fffffff # largest positive number",
+      "        li   t2, 1",
+      "        add  t0, t1, t2     # the result wraps to a negative",
+      "        slti t3, t2, 0      # t3 = (t2 < 0)",
+      "        slt  t4, t0, t1     # t4 = (sum < t1)",
+      "        bne  t3, t4, over   # overflow if they differ",
+      "        la   a0, okText",
+      "        j    report",
+      "over:   la   a0, overText",
+      "report: li   a7, 4",
+      "        ecall",
+      "        mv   a0, t0         # print the wrapped result too",
+      "        li   a7, 1",
+      "        ecall",
+      "        # Unsigned addition is checked with a single branch",
+      "        li   t1, -1         # 0xffffffff",
+      "        li   t2, 2",
+      "        add  t0, t1, t2",
+      "        bltu t0, t1, carry  # carry if the sum is less than an operand",
+      "        j    finish",
+      "carry:  li   a0, ' '",
+      "        li   a7, 11",
+      "        ecall",
+      "        li   a0, 'C'        # mark the Carry",
+      "        ecall",
+      "finish: li   a7, 10",
+      "        ecall",
+    ],
+  };
+
+  const sourceInput = document.getElementById("r5-source");
+  const assembleStatus = document.getElementById("r5-assemble-status");
+  const errorBox = document.getElementById("r5-errors");
+  const listing = document.getElementById("r5-listing");
+  const registerGrid = document.getElementById("r5-registers");
+  const memoryGrid = document.getElementById("r5-memory");
+  const description = document.getElementById("r5-ide-description");
+  const consoleBox = document.getElementById("r5-console");
+  const stepButton = document.getElementById("r5-step-button");
+  const autoButton = document.getElementById("r5-auto-button");
+  const runButton = document.getElementById("r5-run-button");
+  const resetButton = document.getElementById("r5-reset-button");
+
+  const machine = new Riscv.Machine();
+  let program = null;
+  let lastRecord = null;
+  let autoTimer = null;
+  let stepsPerSecond = 6;
+  let memoryLength = MEMORY_MINIMUM_BYTES;
+
+  const escapeHtml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  function setRunControlsEnabled(isEnabled) {
+    [stepButton, autoButton, runButton, resetButton].forEach((button) => { button.disabled = !isEnabled; });
+  }
+
+  function assembleSource() {
+    stopAuto();
+    const result = Riscv.assemble(sourceInput.value);
+    assembleStatus.classList.remove("r5-stale");
+    if (result.errors.length) {
+      program = null;
+      errorBox.hidden = false;
+      // The assembler collects errors in two passes, so re-sort them by line number
+      const sortedErrors = result.errors.slice().sort((first, second) => first.line - second.line);
+      errorBox.innerHTML = sortedErrors.map((error) => "<div><b>Line " + error.line + "</b> · " + escapeHtml(error.message) + "</div>").join("");
+      assembleStatus.textContent = result.errors.length + (result.errors.length === 1 ? " error" : " errors") + " — fix and assemble again";
+      listing.innerHTML = '<div class="r5-empty">Cannot run: there are assembly errors.</div>';
+      setRunControlsEnabled(false);
+      description.innerHTML = "Check the line numbers in the error list at the top left and fix the source.";
+      return;
+    }
+    program = result;
+    errorBox.hidden = true;
+    const dataBytes = Math.max(0, program.dataEnd - Riscv.DATA_BASE_ADDRESS);
+    const roundedBytes = Math.ceil(dataBytes / (MEMORY_ROW_BYTES * 2)) * MEMORY_ROW_BYTES * 2;
+    memoryLength = book.clamp(roundedBytes, MEMORY_MINIMUM_BYTES, MEMORY_MAXIMUM_BYTES);
+    assembleStatus.textContent = program.words.length + " instructions · " + dataBytes + " bytes of data";
+    listing.innerHTML = program.words.map((entry) => {
+      const pseudoClass = entry.isPseudoExpansion ? " r5-pseudo" : "";
+      return '<div class="r5-row' + pseudoClass + '" data-address="' + entry.address + '" title="' + escapeHtml(entry.source) + '"><span class="r5-address">' + entry.address.toString(16).padStart(4, "0") + '</span><span class="r5-machine-code">' + entry.word.toString(16).padStart(8, "0") + '</span><span class="r5-text">' + escapeHtml(entry.text) + "</span></div>";
+    }).join("");
+    setRunControlsEnabled(true);
+    resetMachine();
+  }
+
+  function resetMachine() {
+    stopAuto();
+    if (!program) return;
+    machine.load(program);
+    lastRecord = null;
+    description.innerHTML = "Press <b>Step</b> to start executing from the instruction at pc 0x00000000. Teal lines are the expansions of pseudoinstructions.";
+    render();
+  }
+
+  function renderRegisters() {
+    const changedNumber = lastRecord && lastRecord.registerWrite ? lastRecord.registerWrite.number : -1;
+    let html = "";
+    for (let number = 0; number < REGISTER_COUNT; number += 1) {
+      const value = machine.registers[number];
+      let className = "cell";
+      if (number === changedNumber && number !== 0) className += " changed";
+      else if (value === 0) className += " zero";
+      html += '<div class="' + className + '"><div class="cell-name"><span>x' + number + "</span><span>" + Riscv.ABI_NAMES[number] + '</span></div><div class="cell-value">' + value + '</div><div class="cell-name">' + book.toHex(value >>> 0) + "</div></div>";
+    }
+    registerGrid.innerHTML = html;
+  }
+
+  function isInsideAccess(address, access) {
+    if (!access) return false;
+    return address >= access.address && address < access.address + access.size;
+  }
+
+  function renderMemory() {
+    const readAccess = lastRecord ? lastRecord.memoryRead : null;
+    const writeAccess = lastRecord ? lastRecord.memoryWrite : null;
+    let html = "";
+    for (let rowStart = 0; rowStart < memoryLength; rowStart += MEMORY_ROW_BYTES) {
+      const rowAddress = Riscv.DATA_BASE_ADDRESS + rowStart;
+      let cells = "";
+      for (let byteIndex = 0; byteIndex < MEMORY_ROW_BYTES; byteIndex += 1) {
+        const address = rowAddress + byteIndex;
+        const byte = machine.memory[address];
+        let className = "r5-memory-byte";
+        if (isInsideAccess(address, writeAccess)) className += " r5-write";
+        else if (isInsideAccess(address, readAccess)) className += " r5-read";
+        let character = "";
+        if (byte >= FIRST_PRINTABLE_CHARACTER && byte <= LAST_PRINTABLE_CHARACTER) character = escapeHtml(String.fromCharCode(byte));
+        cells += '<span class="' + className + '">' + byte.toString(16).padStart(2, "0") + "<small>" + character + "</small></span>";
+      }
+      const word = machine.readMemory(rowAddress, MEMORY_ROW_BYTES, true);
+      html += '<div class="r5-memory-row"><span class="r5-memory-address">' + rowAddress.toString(16) + "</span>" + cells + '<span class="r5-memory-word">' + word + "</span></div>";
+    }
+    memoryGrid.innerHTML = html;
+  }
+
+  function renderConsole() {
+    let html = escapeHtml(machine.output);
+    if (lastRecord && lastRecord.error) html += (html ? "\n" : "") + '<span class="r5-console-error">⚠ ' + escapeHtml(lastRecord.error) + "</span>";
+    else if (machine.isHalted) html += (html ? "\n" : "") + '<span class="r5-console-status">— Program exited (' + machine.instructionCount + " instructions executed) —</span>";
+    if (!html) html = '<span class="r5-console-status">Output: characters printed with ecall appear here.</span>';
+    consoleBox.innerHTML = html;
+  }
+
+  function render() {
+    const isFinished = machine.isHalted;
+    listing.querySelectorAll(".r5-row").forEach((row) => {
+      const isCurrent = Number(row.dataset.address) === machine.pc && !isFinished;
+      row.classList.toggle("r5-current", isCurrent);
+      // Scroll only inside the listing box to keep the current line visible (so the whole page does not jump)
+      if (isCurrent) {
+        const rowTop = row.offsetTop - listing.offsetTop;
+        if (rowTop < listing.scrollTop || rowTop > listing.scrollTop + listing.clientHeight - row.offsetHeight) listing.scrollTop = rowTop - listing.clientHeight / 2;
+      }
+    });
+    renderRegisters();
+    renderMemory();
+    renderConsole();
+    document.getElementById("r5-readout-pc").textContent = book.toHex(machine.pc);
+    document.getElementById("r5-readout-count").textContent = machine.instructionCount;
+    let state = "Ready";
+    if (lastRecord && lastRecord.error) state = "Stopped on error";
+    else if (isFinished) state = "Exited";
+    else if (autoTimer) state = "Auto-running";
+    else if (machine.instructionCount > 0) state = "Paused";
+    document.getElementById("r5-readout-state").textContent = state;
+    stepButton.disabled = !program || isFinished;
+    autoButton.disabled = !program || isFinished;
+    runButton.disabled = !program || isFinished;
+  }
+
+  function describe(record) {
+    if (!record) return;
+    if (record.error) { description.innerHTML = "⚠️ " + escapeHtml(record.error); return; }
+    let text = "Executed <code>" + escapeHtml(record.text) + "</code> at <b>" + book.toHex(record.pc) + "</b>. ";
+    if (record.registerWrite && record.registerWrite.number !== 0) {
+      text += Riscv.ABI_NAMES[record.registerWrite.number] + ": " + record.registerWrite.before + " → <b>" + record.registerWrite.after + "</b>. ";
+    }
+    if (record.memoryRead) text += "Read " + record.memoryRead.size + " bytes from memory 0x" + record.memoryRead.address.toString(16) + ". ";
+    if (record.memoryWrite) text += "Wrote " + record.memoryWrite.size + " bytes to memory 0x" + record.memoryWrite.address.toString(16) + ". ";
+    if (record.isBranch && record.decoded && record.decoded.instruction.format === "B") {
+      text += record.isBranchTaken ? "Branch <b>taken</b> → pc = " + book.toHex(record.nextPc) + ". " : "Branch not taken → next instruction. ";
+    } else if (record.isBranch) {
+      text += "Jump → pc = " + book.toHex(record.nextPc) + ". ";
+    }
+    if (record.decoded && record.decoded.name === "ecall") text += machine.isHalted ? "The program ended with the exit system call." : "Handled system call (a7=" + machine.registers[17] + ").";
+    description.innerHTML = text;
+  }
+
+  function step() {
+    if (!program || machine.isHalted) { stopAuto(); return; }
+    lastRecord = machine.step();
+    describe(lastRecord);
+    if (machine.isHalted) stopAuto();
+    render();
+  }
+
+  function stopAuto() {
+    if (autoTimer) clearInterval(autoTimer);
+    autoTimer = null;
+    autoButton.textContent = "Auto run";
+  }
+  function startAuto() {
+    stopAuto();
+    autoTimer = setInterval(step, MILLISECONDS_PER_SECOND / stepsPerSecond);
+    autoButton.textContent = "Pause";
+    render();
+  }
+
+  function runToEnd() {
+    stopAuto();
+    if (!program) return;
+    let record = null;
+    let count = 0;
+    while (!machine.isHalted && count < RUN_TO_END_LIMIT) {
+      record = machine.step();
+      count += 1;
+    }
+    lastRecord = record;
+    if (!machine.isHalted) {
+      description.innerHTML = "Stopped after executing " + RUN_TO_END_LIMIT.toLocaleString("en-US") + " instructions without finishing. Check for an infinite loop.";
+    } else {
+      describe(record);
+    }
+    render();
+  }
+
+  stepButton.addEventListener("click", () => { stopAuto(); step(); });
+  autoButton.addEventListener("click", () => { if (autoTimer) { stopAuto(); render(); } else startAuto(); });
+  runButton.addEventListener("click", runToEnd);
+  resetButton.addEventListener("click", resetMachine);
+  document.getElementById("r5-assemble-button").addEventListener("click", assembleSource);
+  sourceInput.addEventListener("input", () => {
+    assembleStatus.textContent = "Source changed — press Assemble again";
+    assembleStatus.classList.add("r5-stale");
+  });
+  book.range("r5-speed", (value) => { stepsPerSecond = value; if (autoTimer) startAuto(); }, (value) => value + " instr/s");
+  book.segmented("r5-example", (name) => {
+    sourceInput.value = PROGRAMS[name].join("\n");
+    assembleSource();
+  });
+})();
+</script>
+</body>
+</html>
